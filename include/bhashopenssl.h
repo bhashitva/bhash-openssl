@@ -95,6 +95,7 @@ enum {
     BHASH_EPOLL_PEER_CLOSED = 8192,
     BHASH_EPOLL_HANDSHAKE_TIMEOUT = 65536,
     BHASH_EPOLL_IDLE_TIMEOUT = 131072,
+    BHASH_EPOLL_SHUTDOWN_TIMEOUT = 262144,
     BHASH_EPOLL_INTERRUPTED = -9
 };
 typedef struct {
@@ -145,11 +146,31 @@ int64_t bhash_tls13_epoll_add_timed(bhash_epoll loop, bhash_tls13 connection,
                                     uint64_t interests, uint64_t token,
                                     int64_t handshake_timeout_ms, int64_t idle_timeout_ms);
 /*
- * Advance an already registered handshake and update its interest mask.
+ * Advance an already registered handshake or drain and update its interest mask.
  * Returns the same results as bhash_tls13_step or -1 on an epoll error.
- * The application drives data operations and deletes completed watches.
+ * During drain, CLOSED means both close_notify messages were exchanged
+ * and the watch was removed. An I/O or TLS error also removes the watch.
+ * On deadline expiration wait reports SHUTDOWN_TIMEOUT and removes the watch.
  */
 int64_t bhash_tls13_epoll_step(bhash_epoll loop, bhash_tls13 connection, uint64_t token);
+/*
+ * Start draining one registered TLS connection after finishing application
+ * work. The loop drives any pending handshake, flushes queued ciphertext,
+ * sends close_notify and waits for the peer's authenticated close_notify.
+ * Late inbound application data is consumed by the drain. Retrying the
+ * request can only shorten its deadline. Returns 1 or -1. timeout_ms must
+ * be 1 to 2147483647. Use epoll_step on readiness until a terminal result.
+ */
+int64_t bhash_tls13_epoll_drain(bhash_epoll loop, bhash_tls13 connection, int64_t timeout_ms);
+/*
+ * Stop new registrations and start draining all registered TLS connections.
+ * Optionally remove one registered raw listener by fd, or pass -1. The
+ * caller owns and closes listeners and connection BIOs. Remove any other
+ * listeners before entering drain. Returns 1 or -1.
+ */
+int64_t bhash_epoll_drain(bhash_epoll loop, int64_t listener, int64_t timeout_ms);
+/* Number of TLS watches still registered or -1 for an invalid loop. */
+int64_t bhash_epoll_tls_pending(bhash_epoll loop);
 
 /* Accepts memory BIOs. Returns an owning handle or zero on failure or EOF. */
 bhash_pem bhash_pem_read(bhash_bio bio);

@@ -507,6 +507,22 @@ watch. Free the TLS handle and BIO to close a socket owned by the BIO.
 A TLS operation that checks an expired deadline before the loop delivers
 the event returns `BHASH_TLS13_TIMEOUT`. [Linux clock and epoll wait](https://man7.org/linux/man-pages/man2/epoll_wait.2.html)
 
+To drain an individual TLS connection after its application work finishes,
+call `bhash_tls13_epoll_drain`. To drain the loop, call `bhash_epoll_drain`
+with its registered listener fd, or pass `-1` after removing the listeners
+yourself. The loop stops new registrations. It leaves descriptors open
+for their owners to close.
+
+For each draining connection, call `bhash_tls13_epoll_step` on readiness.
+It advances any pending handshake, flushes queued ciphertext, sends one
+`close_notify`, and waits for the peer's authenticated `close_notify`.
+The drain consumes any late application records. `BHASH_TLS13_CLOSED`
+means the two-way shutdown finished and the watch was removed. If the
+deadline expires first, `bhash_epoll_wait` reports
+`BHASH_EPOLL_SHUTDOWN_TIMEOUT` and removes the watch. An earlier handshake
+deadline still caps an unfinished handshake. Use `bhash_epoll_tls_pending`
+to check when the loop has no remaining TLS watches. [OpenSSL TLS shutdown](https://docs.openssl.org/3.5/man3/SSL_shutdown/)
+
 ## Build and verify
 
 On Linux x86-64, install a JDK 17 or newer, LLVM Clang 18, GNU binutils, and a C
