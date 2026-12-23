@@ -12,9 +12,10 @@ import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-/** Adapts the Bhash scalar LLVM backend to a runtime-free Linux static library. */
+/** Adapts the Bhash scalar LLVM backend to freestanding native objects. */
 class EmitStatic {
     private static final String TARGET = "x86_64-unknown-linux-gnu";
+    private static final String WINDOWS = "x86_64-pc-windows-msvc";
     private static final Pattern FUNCTION = Pattern.compile(
             "(?ms)^define internal (?:i64|i1|void) @bfn(\\d+)\\([^\\n]*\\n.*?^}");
     private static final Pattern REFERENCE = Pattern.compile("@bfn(\\d+)\\b");
@@ -123,10 +124,61 @@ class EmitStatic {
         for (String path : args[0].split(",")) {
             sources.add(new SourceFile(path, Files.readString(Path.of(path))));
         }
+        boolean windows = args.length == 4 && args[3].equals("windows");
+        var primitives = new HashMap<>(PRIMITIVES);
+        var declarations = new StringBuilder();
+        if (windows) {
+            addWindowsImports(sources, primitives, declarations);
+            primitives.put("विंडोजहै", "i1 () { ret i1 true }\n");
+            declarations.append("@bhash_winsock_once = internal global i64 0, align 8\n");
+            primitives.put("विंडोजसॉकेटस्थिति", """
+                i64 () {
+                  %address = ptrtoint ptr @bhash_winsock_once to i64
+                  ret i64 %address
+                }
+                """);
+            primitives.put("यूनिक्समिलीसमय", """
+                i64 () {
+                  %time = alloca i64, align 8
+                  %address = ptrtoint ptr %time to i64
+                  call void @GetSystemTimePreciseAsFileTime(i64 %address)
+                  %ticks = load i64, ptr %time, align 8
+                  %millis = udiv i64 %ticks, 10000
+                  %unix = sub i64 %millis, 11644473600000
+                  ret i64 %unix
+                }
+                """);
+            primitives.put("एकदिशमिलीसमय", """
+                i64 () {
+                  %counts = alloca i64, align 8
+                  %frequency = alloca i64, align 8
+                  %a = ptrtoint ptr %counts to i64
+                  %b = ptrtoint ptr %frequency to i64
+                  %read = call i32 @QueryPerformanceCounter(i64 %a)
+                  %rate = call i32 @QueryPerformanceFrequency(i64 %b)
+                  %read_ok = icmp ne i32 %read, 0
+                  %rate_ok = icmp ne i32 %rate, 0
+                  %ok = and i1 %read_ok, %rate_ok
+                  br i1 %ok, label %convert, label %invalid
+                convert:
+                  %ticks = load i64, ptr %counts, align 8
+                  %hz = load i64, ptr %frequency, align 8
+                  %sec = udiv i64 %ticks, %hz
+                  %remainder = urem i64 %ticks, %hz
+                  %whole = mul i64 %sec, 1000
+                  %scaled = mul i64 %remainder, 1000
+                  %part = udiv i64 %scaled, %hz
+                  %millis = add i64 %whole, %part
+                  ret i64 %millis
+                invalid:
+                  ret i64 -1
+                }
+                """);
+        }
         var library = ManagedEmitter.libraryCore(sources, NativeExports.read(Path.of(args[1])));
         var ir = LlvmEmitter.emit(library.program(), "", false, "{}");
-        if (!ir.contains("target triple = \"" + TARGET + "\"")) {
-            throw new IllegalStateException("Run the Bhash compiler on Linux x86-64");
+        if (!ir.contains("target triple = \"x86_64-")) {
+            throw new IllegalStateException("Run the Bhash compiler on an x86-64 host");
         }
 
         var functions = new HashMap<Integer, String>();
@@ -134,6 +186,15 @@ class EmitStatic {
         while (matches.find()) functions.put(Integer.parseInt(matches.group(1)), matches.group());
         var names = new HashMap<Integer, String>();
         for (var function : library.program().functions()) names.put(function.id(), function.name());
+        if (windows) {
+            int adapter = functionId(names, "विंडोजप्रणालीकॉल");
+            primitives.put("लिनक्सप्रणालीकॉल", """
+                i64 (i64 %number, i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f) {
+                  %result = call i64 @bfnADAPTER(i64 %number, i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f)
+                  ret i64 %result
+                }
+                """.replace("ADAPTER", Integer.toString(adapter)));
+        }
         var symbols = new HashMap<Integer, String>();
         var queue = new ArrayDeque<Integer>();
         for (var export : library.exports()) {
@@ -141,21 +202,23 @@ class EmitStatic {
             queue.add(export.function().id());
         }
 
-        var output = new StringBuilder("""
-            target triple = "x86_64-unknown-linux-gnu"
-            declare hidden i64 @bhash_linux_syscall(i64, i64, i64, i64, i64, i64, i64)
-            """);
+        var output = new StringBuilder("target triple = \"")
+            .append(windows ? WINDOWS : TARGET).append("\"\n");
+        if (windows) output.append(declarations);
+        else output.append("declare hidden i64 @bhash_linux_syscall(i64, i64, i64, i64, i64, i64, i64)\n");
         var seen = new HashSet<Integer>();
         while (!queue.isEmpty()) {
             int id = queue.remove();
             if (!seen.add(id)) continue;
             String function = functions.get(id);
             if (function == null) throw new IllegalStateException("Unsupported Bhash function " + names.get(id));
-            String primitive = PRIMITIVES.get(names.get(id));
+            String primitive = primitives.get(names.get(id));
             if (primitive != null) {
                 int split = primitive.indexOf(' ');
-                output.append("define internal ").append(primitive, 0, split)
+                output.append(symbols.containsKey(id) ? "define " : "define internal ").append(primitive, 0, split)
                       .append(" @bfn").append(id).append(primitive.substring(split + 1));
+                var references = REFERENCE.matcher(primitive);
+                while (references.find()) queue.add(Integer.parseInt(references.group(1)));
                 continue;
             }
             function = scalarBody(function, names.get(id));
@@ -170,6 +233,50 @@ class EmitStatic {
             return symbol == null ? match.group() : "@" + symbol;
         });
         Files.writeString(Path.of(args[2]), result);
+    }
+
+    private static int functionId(Map<Integer, String> names, String name) {
+        return names.entrySet().stream().filter(entry -> entry.getValue().equals(name))
+            .findFirst().orElseThrow(() -> new IllegalStateException("Missing function " + name)).getKey();
+    }
+
+    // Windows x64 places integer and pointer arguments in the same eight-byte
+    // ABI slots. The return kind preserves pointer width and 32-bit signedness.
+    private static void addWindowsImports(ArrayList<SourceFile> sources,
+            Map<String, String> primitives, StringBuilder declarations) throws Exception {
+        var stubs = new StringBuilder();
+        for (String line : Files.readAllLines(Path.of("tools/winapi.txt"))) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            var parts = line.split("\\s+");
+            String symbol = parts[0];
+            String name = parts[1];
+            String kind = parts[2];
+            int arity = Integer.parseInt(parts[3]);
+            String returns = kind.equals("void") ? "void" : kind.equals("wide") ? "i64" : "i32";
+            var arguments = new ArrayList<String>();
+            var types = new ArrayList<String>();
+            var bhashParameters = new ArrayList<String>();
+            for (int i = 0; i < arity; i++) {
+                arguments.add("i64 %arg" + i);
+                types.add("i64");
+                bhashParameters.add("कखगघङचछज".substring(i, i + 1) + ": पूर्णांक");
+            }
+            String params = String.join(", ", arguments);
+            declarations.append("declare dllimport ").append(returns).append(" @").append(symbol)
+                .append('(').append(String.join(", ", types)).append(")\n");
+            stubs.append("फलन ").append(name).append('(').append(String.join(", ", bhashParameters))
+                .append(") -> पूर्णांक { लौटाओ 0; }\n");
+            String call = "call " + returns + " @" + symbol + "(" + params + ")\n";
+            String body = switch (kind) {
+                case "void" -> "  " + call + "  ret i64 0\n";
+                case "wide" -> "  %result = " + call + "  ret i64 %result\n";
+                case "signed", "unsigned" -> "  %raw = " + call + "  %result = "
+                    + (kind.equals("signed") ? "sext" : "zext") + " i32 %raw to i64\n  ret i64 %result\n";
+                default -> throw new IllegalArgumentException("Unsupported Windows return kind " + kind);
+            };
+            primitives.put(name, "i64 (" + params + ") {\n" + body + "}\n");
+        }
+        sources.add(new SourceFile("winapi.bhash", stubs.toString()));
     }
 
     private static String scalarBody(String function, String name) {

@@ -1,0 +1,198 @@
+param(
+    [string] $CompilerJar = $env:BHASH_COMPILER_JAR,
+    [string] $OpenSsl = $env:OPENSSL_CLI,
+    [string] $LlvmBin = $env:BHASH_LLVM_BIN,
+    [string] $SdkLib = $env:BHASH_WINDOWS_SDK_UM_LIB
+)
+$ErrorActionPreference = 'Stop'
+if (!$OpenSsl) { $OpenSsl = (Get-Command openssl.exe -ErrorAction Stop).Source }
+$OpenSsl = (Resolve-Path -LiteralPath $OpenSsl).Path
+if (!$LlvmBin) {
+    $clangCommand = Get-Command clang.exe -ErrorAction SilentlyContinue
+    if ($clangCommand) { $LlvmBin = Split-Path $clangCommand.Source }
+    else { $LlvmBin = Join-Path $env:ProgramFiles 'LLVM/bin' }
+}
+function Invoke-Checked([string] $Program, [string[]] $Arguments) {
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Program exited with status $LASTEXITCODE." }
+}
+function Assert-Condition([bool] $Condition, [string] $Message) {
+    if (!$Condition) { throw $Message }
+}
+function Wait-Success([Diagnostics.Process] $Process) {
+    if (!$Process.WaitForExit(17000)) { throw "Process $($Process.Id) timed out." }
+    if ($Process.ExitCode -ne 0) { throw "Process $($Process.Id) exited with status $($Process.ExitCode)." }
+}
+
+$version = Invoke-Checked $OpenSsl @('version')
+Assert-Condition ($version -like 'OpenSSL 3.5.*') 'Set OPENSSL_CLI to an OpenSSL 3.5 executable.'
+& (Join-Path $PSScriptRoot 'build-windows.ps1') -CompilerJar $CompilerJar -LlvmBin $LlvmBin -SdkLib $SdkLib -TestDrivers
+
+$output = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../build/windows')).Path
+$pki = Join-Path $output 'bhash-openssl.exe'
+$peer = Join-Path $output 'peer.exe'
+$smoke = Join-Path $output 'smoke.exe'
+$reference = Join-Path $output 'reference.exe'
+$referenceServer = $null
+$nativeClient = $null
+$nativeServer = $null
+$oldOpenSslConfig = $env:OPENSSL_CONF
+$oldCaFile = $env:SSL_CERT_FILE
+$oldCaDir = $env:SSL_CERT_DIR
+$stage = Join-Path $output ('verification ' + [char]0x03A9 + ' ' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage | Out-Null
+Push-Location $stage
+try {
+    $env:OPENSSL_CONF = 'NUL'
+    Invoke-Checked $smoke @()
+    $readobj = Join-Path $LlvmBin 'llvm-readobj.exe'
+    $systemDlls = @('bcrypt.dll','kernel32.dll','ws2_32.dll','advapi32.dll','crypt32.dll','shell32.dll')
+    foreach ($exe in @($pki,$smoke,$peer,$reference)) {
+        $inspection = Invoke-Checked $readobj @('--file-headers','--coff-imports',$exe)
+        Assert-Condition (($inspection -join ' ') -match 'IMAGE_FILE_MACHINE_AMD64') "Unexpected machine type in $exe"
+        $dlls = @($inspection | ForEach-Object {
+            if ($_ -match '^\s+Name:\s+(\S+\.dll)\s*$') { $Matches[1] }
+        })
+        Assert-Condition ($dlls.Count -gt 0) "Missing dependency inspection for $exe"
+        foreach ($dll in $dlls) {
+            Assert-Condition ($systemDlls -contains $dll) "Unexpected dependency $dll in $exe"
+        }
+    }
+    $nm = Join-Path $LlvmBin 'llvm-nm.exe'
+    $undefined = Invoke-Checked $nm @('--undefined-only','--format=posix',(Join-Path $output 'bhashopenssl.lib'))
+    foreach ($line in $undefined) {
+        if ($line -match '^(\S+)\s+U(\s|$)') {
+            Assert-Condition ($Matches[1].StartsWith('__imp_')) "Unexpected library import $($Matches[1])"
+        }
+    }
+    'Windows x86-64 smoke and system-only PE imports passed'
+
+    Invoke-Checked $pki @('genrsa','-out','root.key','2048')
+    Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
+    Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')
+    Invoke-Checked $pki @('genrsa','-out','leaf.key','2048')
+    Invoke-Checked $pki @('req','-new','-key','leaf.key','-subj','/CN=localhost','-out','leaf.csr')
+    foreach ($label in @('first','second','third')) {
+        Invoke-Checked $pki @('x509','-req','-db','db','-in','leaf.csr','-CA','root.pem',
+            '-CAkey','root.key','-out',"$label.pem")
+    }
+    Assert-Condition ((Get-Acl -LiteralPath root.key).AreAccessRulesProtected) 'The private key inherited its directory ACL.'
+    foreach ($label in @('first','second')) {
+        Invoke-Checked $pki @('ca','-revoke',"$label.pem",'-CA','root.pem','-db','db')
+    }
+    Invoke-Checked $pki @('ca','-gencrl','-CA','root.pem','-CAkey','root.key','-db','db','-out','revoked.crl')
+    Invoke-Checked $OpenSsl @('crl','-in','revoked.crl','-CAfile','root.pem','-verify','-noout')
+    $crlText = Invoke-Checked $OpenSsl @('crl','-in','revoked.crl','-noout','-text')
+    Assert-Condition (@($crlText | Where-Object { $_ -match '\bSerial Number:' }).Count -eq 2) 'The CRL did not contain both revocations.'
+    Invoke-Checked $OpenSsl @('verify','-CAfile','root.pem','-CRLfile','revoked.crl','-crl_check','third.pem')
+    & $pki verify -CAfile root.pem -CRLfile revoked.crl -crl_check first.pem
+    Assert-Condition ($LASTEXITCODE -eq 2) 'Bhash did not report the revoked certificate.'
+
+    [IO.File]::WriteAllText((Join-Path $stage 'password.txt'),'windows-test-password')
+    $capath = (New-Item -ItemType Directory -Path (Join-Path $stage 'hashed trust')).FullName
+    $hashName = (Invoke-Checked $OpenSsl @('x509','-in','root.pem','-noout','-subject_hash')).Trim()
+    Copy-Item -LiteralPath root.pem -Destination (Join-Path $capath "$hashName.0")
+    Invoke-Checked $pki @('pkcs12','-export','-chain','-inkey','leaf.key','-in','third.pem',
+        '-CApath',$capath,'-passout','file:password.txt','-out','bhash.p12')
+    Invoke-Checked $OpenSsl @('pkcs12','-in','bhash.p12','-passin','file:password.txt','-nocerts','-noenc','-out','reference.key')
+    Invoke-Checked $OpenSsl @('pkcs12','-in','bhash.p12','-passin','file:password.txt','-nokeys','-cacerts','-out','reference-root.pem')
+    Invoke-Checked $OpenSsl @('verify','-CAfile','reference-root.pem','third.pem')
+    Invoke-Checked $OpenSsl @('pkcs12','-export','-inkey','leaf.key','-in','third.pem','-certfile','root.pem',
+        '-passout','file:password.txt','-out','reference.p12')
+    Invoke-Checked $pki @('pkcs12','-in','reference.p12','-passin','file:password.txt','-noenc','-out','bhash-import.pem')
+    $expected = Invoke-Checked $OpenSsl @('pkey','-in','leaf.key','-pubout')
+    foreach ($recovered in @('reference.key','bhash-import.pem')) {
+        $actual = Invoke-Checked $OpenSsl @('pkey','-in',$recovered,'-pubout')
+        Assert-Condition (($expected -join ' ') -ceq ($actual -join ' ')) 'The PFX key changed during exchange.'
+    }
+    Assert-Condition (@(Select-String -LiteralPath bhash-import.pem -SimpleMatch '-----BEGIN CERTIFICATE-----').Count -eq 2) 'The PFX import lost a certificate.'
+    $env:SSL_CERT_FILE = $null
+    $env:SSL_CERT_DIR = $null
+    & $pki pkcs12 -export -chain -inkey leaf.key -in third.pem -passout file:password.txt -out untrusted.p12
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Windows system trust accepted the uninstalled test CA.'
+    Assert-Condition (!(Test-Path -LiteralPath untrusted.p12)) 'The rejected export wrote a file.'
+    $env:SSL_CERT_FILE = Join-Path $stage 'root.pem'
+    $env:SSL_CERT_DIR = ''
+    Invoke-Checked $pki @('pkcs12','-export','-chain','-inkey','leaf.key','-in','third.pem',
+        '-passout','file:password.txt','-out','default.p12')
+    'Windows CA database, CRL, PKCS#12 and trust override passed'
+    $sslDirectory = Split-Path $OpenSsl
+    $sslDll = Get-ChildItem -LiteralPath $sslDirectory -Filter 'libssl-3*.dll' | Select-Object -First 1
+    $checkedReferenceClient = $false
+    if ($sslDll) {
+        $cryptoDll = Join-Path $sslDirectory ($sslDll.Name -replace '^libssl','libcrypto')
+        if (Test-Path -LiteralPath $cryptoDll) {
+            Invoke-Checked $reference @($cryptoDll,$sslDll.FullName)
+            $checkedReferenceClient = $true
+            "Windows Bhash TLS 1.3 server memory BIO interoperated with $version"
+        }
+    }
+    if (!$checkedReferenceClient) { 'The OpenSSL server memory-BIO check requires the SSL and crypto DLLs beside openssl.exe.' }
+
+    $reserve = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $reserve.Start()
+    $port = $reserve.LocalEndpoint.Port
+    $reserve.Stop()
+    $psk = '01' + ('00' * 31)
+    $tlsArguments = @('-tls1_3','-groups','X25519','-ciphersuites','TLS_CHACHA20_POLY1305_SHA256',
+        '-psk',$psk,'-psk_identity','windows-interop')
+    $launch = @{
+        FilePath = $OpenSsl; WorkingDirectory = $stage; WindowStyle = 'Hidden'; PassThru = $true
+        ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-nocert','-www') + $tlsArguments
+        RedirectStandardOutput = Join-Path $stage 'server.log'
+        RedirectStandardError = Join-Path $stage 'server.err'
+    }
+    $referenceServer = Start-Process @launch
+    $listening = $false
+    for ($i = 0; $i -lt 60 -and !$listening -and !$referenceServer.HasExited; $i++) {
+        $probe = [Net.Sockets.TcpClient]::new()
+        try { $probe.Connect([Net.IPAddress]::Loopback,$port); $listening = $true }
+        catch [Net.Sockets.SocketException] { Start-Sleep -Milliseconds 25 }
+        finally { $probe.Dispose() }
+    }
+    Assert-Condition $listening 'The OpenSSL server did not start listening.'
+    Invoke-Checked $peer @('client',"$port")
+    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+
+    $portPath = Join-Path $stage 'listen.port'
+    $launch = @{
+        FilePath = $peer; WorkingDirectory = $stage; WindowStyle = 'Hidden'; PassThru = $true
+        ArgumentList = 'server'; RedirectStandardOutput = $portPath
+    }
+    $nativeServer = Start-Process @launch
+    $port = 0
+    for ($i = 0; $i -lt 100 -and !$port -and !$nativeServer.HasExited; $i++) {
+        if (Test-Path -LiteralPath $portPath) {
+            [void][int]::TryParse((Get-Content -LiteralPath $portPath -Raw),[ref]$port)
+        }
+        if (!$port) { Start-Sleep -Milliseconds 25 }
+    }
+    Assert-Condition ($port -gt 0) 'The Bhash server did not start listening.'
+    $launch = @{
+        FilePath = $peer; WorkingDirectory = $stage; WindowStyle = 'Hidden'; PassThru = $true
+        ArgumentList = @('peer',"$port")
+        RedirectStandardOutput = Join-Path $stage 'client.out'
+        RedirectStandardError = Join-Path $stage 'client.err'
+    }
+    $nativeClient = Start-Process @launch
+    Wait-Success $nativeServer
+    Wait-Success $nativeClient
+    "Windows TLS 1.3 loopback passed with both Bhash roles and a reference server ($version)"
+} catch {
+    foreach ($log in @('server.err','client.err')) {
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 12 }
+    }
+    throw
+} finally {
+    foreach ($process in @($nativeClient,$nativeServer,$referenceServer)) {
+        if ($process -and !$process.HasExited) { $process.Kill(); $process.WaitForExit() }
+    }
+    $env:OPENSSL_CONF = $oldOpenSslConfig
+    $env:SSL_CERT_FILE = $oldCaFile
+    $env:SSL_CERT_DIR = $oldCaDir
+    Pop-Location
+    if ([IO.Path]::GetFullPath($stage).StartsWith($output + [IO.Path]::DirectorySeparatorChar,
+        [StringComparison]::OrdinalIgnoreCase)) {
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    }
+}

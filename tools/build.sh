@@ -9,18 +9,7 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
 fi
 : "${BHASH_COMPILER_JAR:?Set BHASH_COMPILER_JAR to the Bhash 0.33.1 compiler JAR}"
 mkdir -p build
-sources=src/memory.bhash,src/bio.bhash,src/bio_tcp.bhash,src/tcp.bhash,src/pem.bhash,src/tls_hash.bhash,src/tls_curve.bhash,src/tls_aead.bhash
-sources+=,src/rsa_verify.bhash,src/x509_der.bhash,src/x509_verify.bhash,src/tls_x509.bhash
-sources+=,src/tls_client.bhash,src/tls_app.bhash,src/tls_session.bhash,src/tls_early.bhash,src/tls_server.bhash
-sources+=,src/sha512.bhash,src/ed25519.bhash,src/tls_server_x509.bhash
-sources+=,src/tls_server_session.bhash,src/tls_server_early.bhash,src/tls_server_mtls.bhash
-sources+=,src/tls_server_stateless.bhash
-sources+=,src/tls_server_ticket_store.bhash
-sources+=,src/tls_server_replay_store.bhash
-sources+=,src/tls_server_pha.bhash
-sources+=,src/tls_server_retry.bhash,src/tls_server_cookie.bhash
-sources+=,src/tls_client_retry.bhash
-sources+=,src/epoll.bhash,src/epoll_timeouts.bhash,src/epoll_drain.bhash
+sources=$(paste -sd, src/library_sources.txt)
 java -Dfile.encoding=UTF-8 --class-path "$BHASH_COMPILER_JAR" tools/EmitStatic.java \
     "$sources" src/exports.txt build/bhashopenssl.ll
 clang-18 --target=x86_64-unknown-linux-gnu -O2 -fPIC -mllvm -disable-loop-idiom-all \

@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-/* Linux x86-64 only. Addresses are exact uintptr_t casts of C pointers. */
+/* Linux and Windows x86-64. Addresses are exact uintptr_t casts of C pointers. */
 typedef uintptr_t bhash_bio;
 typedef uintptr_t bhash_pem;
 typedef uintptr_t bhash_tls13;
@@ -21,8 +21,10 @@ bhash_bio bhash_bio_new(void);
 /* The caller keeps length bytes live until the view is freed. */
 bhash_bio bhash_bio_new_view(uintptr_t bytes, int64_t length);
 /*
- * Wraps an already connected TCP socket. Set the desired blocking mode
- * before creating the BIO and keep it while live. close_on_free is 0 to
+ * Wraps an already connected TCP socket. On Linux, set the desired blocking
+ * mode before creating the BIO. On Windows, pass the native Winsock SOCKET
+ * as fd. A successful wrap sets it to nonblocking. Keep the mode while the
+ * BIO is live. close_on_free is 0 to
  * borrow or 1 to take ownership on success. On failure the caller retains
  * the fd.
  * read can return a short count, 0 on peer EOF, or -1 on error. write
@@ -73,12 +75,12 @@ typedef struct {
 int64_t bhash_tcp_connect(const bhash_tcp_endpoint *peer, int64_t *fd_out);
 int64_t bhash_tcp_connect_finish(int64_t fd);
 /*
- * Returns a nonblocking, close-on-exec listener fd or -1 on error.
+ * Returns a nonblocking, non-inheritable listener fd or -1 on error.
  * backlog must be positive. An all-zero address binds all interfaces in
  * the selected family. Discover a kernel-assigned port with local_port.
  */
 int64_t bhash_tcp_listen(const bhash_tcp_endpoint *local, int64_t backlog);
-/* Returns an owning, nonblocking, close-on-exec fd, WANT_READ, or -1. */
+/* Returns an owning, nonblocking, non-inheritable fd, WANT_READ, or -1. */
 int64_t bhash_tcp_accept(int64_t listener);
 int64_t bhash_tcp_local_port(int64_t fd); /* Host-order port or -1. */
 /* Closes a raw fd. Returns 1 on success or -1 on error. */
@@ -103,8 +105,9 @@ typedef struct {
     uint64_t events;
 } bhash_epoll_event;
 /*
- * Level-triggered epoll loop. batch_capacity is 1 to 4096 and caps one
- * wait's event batch. It does not limit the number of watched fds.
+ * Level-triggered readiness loop using epoll on Linux and WSAPoll on Windows.
+ * batch_capacity is 1 to 4096 and caps one wait's event batch.
+ * Windows supports up to 4096 registrations per loop.
  * Serialize loop operations. Freeing the loop leaves watched fds open.
  */
 bhash_epoll bhash_epoll_new(int64_t batch_capacity);
@@ -276,7 +279,7 @@ int64_t bhash_tls13_server_enable_stateless_tickets(bhash_tls13 server, uintptr_
 bhash_tls13_server_ticket_keyring bhash_tls13_server_ticket_keyring_new(uintptr_t keys,
                                                                        int64_t key_count);
 /*
- * Creates a process-local ring with independent keys from Linux getrandom.
+ * Creates a process-local ring with independent keys from the OS entropy API.
  * Both durations are 1 to 604800 seconds, with retention_seconds at most
  * three times rotation_seconds. A key seals tickets for one rotation
  * interval and can open them for the additional retention interval.

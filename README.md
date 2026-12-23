@@ -1,6 +1,6 @@
 # Bhash OpenSSL milestone
 
-The Linux x86-64 static archive provides memory and TCP socket BIOs, a generic
+The Linux and Windows x86-64 static libraries provide memory and TCP socket BIOs, a generic
 PEM reader, and TLS 1.3 client and server handshakes with encrypted reads and
 writes. These features are implemented in Bhash. The C ABI is declared in
 [bhashopenssl.h](include/bhashopenssl.h).
@@ -690,6 +690,47 @@ executable.
 
 ```sh
 OPENSSL_CLI=/absolute/path/to/openssl bash tools/verify_pki.sh
+```
+
+## Windows x86-64
+
+Install a JDK 17 or newer, LLVM with `clang`, `lld-link`, and `llvm-lib`, and
+the Windows SDK. Use the Bhash 0.33.1 compiler JAR from an x86-64 Windows host.
+
+```powershell
+$env:BHASH_COMPILER_JAR = 'C:\path\to\bhash-compiler.jar'
+./tools/build-windows.ps1
+./build/windows/bhash-openssl.exe -help
+```
+
+The build writes `build/windows/bhashopenssl.lib` and
+`build/windows/bhash-openssl.exe`. Link the static library with the Windows
+SDK import libraries `kernel32.lib`, `bcrypt.lib`, `ws2_32.lib`,
+`advapi32.lib`, `crypt32.lib`, and `shell32.lib`. The native CLI uses a
+freestanding entry point and Windows system DLLs.
+
+The C ABI uses Winsock `SOCKET` values for TCP handles. Wrap an already
+connected socket with `bhash_bio_new_tcp`; it sets the socket to nonblocking.
+The existing `bhash_epoll_*` API uses `WSAPoll` on Windows, with up to
+4096 socket registrations per loop. Use Windows 10 version 2004 or later
+for Winsock connect-failure notification.
+
+The PKI CLI takes Unicode paths. Private outputs and CA database directories
+use protected Windows ACLs. The CA database serializes writers through a
+sidecar lock and publishes state with write-through replacement.
+For default PKCS#12 chain building, the CLI uses the current user and local
+machine `ROOT` stores and consults their `Disallowed` stores. Explicit
+`-CAfile` and `-CApath` options select PEM trust sources. In the default mode,
+`SSL_CERT_FILE` and `SSL_CERT_DIR` can select PEM sources instead. Windows
+uses semicolons between entries in `SSL_CERT_DIR`.
+
+Run the native smoke, PE import, PKI, and TLS loopback checks with an OpenSSL
+3.5 executable for Windows. The Windows Bhash server's memory-BIO check
+loads the reference SSL and crypto DLLs from the executable's directory.
+
+```powershell
+$env:OPENSSL_CLI = 'C:\path\to\openssl.exe'
+./tools/verify-windows.ps1
 ```
 
 ## Build and verify
