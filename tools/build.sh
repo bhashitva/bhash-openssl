@@ -20,7 +20,7 @@ sources+=,src/tls_server_replay_store.bhash
 sources+=,src/tls_server_pha.bhash
 sources+=,src/tls_server_retry.bhash,src/tls_server_cookie.bhash
 sources+=,src/tls_client_retry.bhash
-sources+=,src/epoll.bhash
+sources+=,src/epoll.bhash,src/epoll_timeouts.bhash
 java -Dfile.encoding=UTF-8 --class-path "$BHASH_COMPILER_JAR" tools/EmitStatic.java \
     "$sources" src/exports.txt build/bhashopenssl.ll
 clang-18 --target=x86_64-unknown-linux-gnu -O2 -fPIC -mllvm -disable-loop-idiom-all \

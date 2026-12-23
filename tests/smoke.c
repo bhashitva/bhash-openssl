@@ -144,8 +144,18 @@ int bhash_smoke_main(void)
     assert(event.token == 1 && (event.events & BHASH_EPOLL_READ) != 0);
     int64_t accepted = bhash_tcp_accept(listener);
     assert(accepted >= 0 && bhash_tcp_connect_finish(client) == 1);
-    assert(bhash_tcp_close(accepted) == 1 && bhash_tcp_close(client) == 1);
     assert(bhash_epoll_ctl(loop, BHASH_EPOLL_DELETE, listener, 0, 0) == 1);
+    const unsigned char key[32] = {1}, entropy[64] = {2}, identity[] = "timeout";
+    bhash_bio wire = bhash_bio_new_tcp(accepted, 1);
+    assert(wire);
+    bhash_tls13 server = bhash_tls13_server_new((uintptr_t)key, (uintptr_t)identity, sizeof(identity) - 1,
+                                               (uintptr_t)entropy, wire, wire);
+    assert(server && bhash_tls13_epoll_add_timed(loop, server, BHASH_EPOLL_READ, 2, 20, 0) == 1);
+    assert(bhash_epoll_wait(loop, &event, 1, -1) == 1);
+    assert(event.token == 2 && event.events == BHASH_EPOLL_HANDSHAKE_TIMEOUT);
+    bhash_tls13_free(server);
+    bhash_bio_free(wire);
+    assert(bhash_tcp_close(client) == 1);
     bhash_epoll_free(loop);
     assert(bhash_tcp_close(listener) == 1);
     return 0;

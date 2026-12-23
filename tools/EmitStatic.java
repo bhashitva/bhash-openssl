@@ -66,12 +66,25 @@ class EmitStatic {
               ret void
             }
             """),
-        Map.entry("यूनिक्समिलीसमय", """
+        Map.entry("यूनिक्समिलीसमय", clockMillis(0)),
+        Map.entry("एकदिशमिलीसमय", clockMillis(1)),
+        Map.entry("टिकटभंडारणलिखो", """
+            i64 (i64 %writer, i64 %context, i64 %address, i64 %size) {
+              %callback = inttoptr i64 %writer to ptr
+              %source = inttoptr i64 %address to ptr
+              %result = call i64 %callback(i64 %context, ptr %source, i64 %size)
+              ret i64 %result
+            }
+            """)
+    );
+
+    private static String clockMillis(int clockId) {
+        return """
             i64 () {
             entry:
               %ts = alloca [2 x i64], align 8
               %address = ptrtoint ptr %ts to i64
-              %read = call i64 @bhash_linux_syscall(i64 228, i64 0, i64 %address, i64 0, i64 0, i64 0, i64 0)
+              %read = call i64 @bhash_linux_syscall(i64 228, i64 CLOCK_ID, i64 %address, i64 0, i64 0, i64 0, i64 0)
               %ok = icmp eq i64 %read, 0
               br i1 %ok, label %validate, label %invalid
             validate:
@@ -90,16 +103,8 @@ class EmitStatic {
             invalid:
               ret i64 -1
             }
-            """),
-        Map.entry("टिकटभंडारणलिखो", """
-            i64 (i64 %writer, i64 %context, i64 %address, i64 %size) {
-              %callback = inttoptr i64 %writer to ptr
-              %source = inttoptr i64 %address to ptr
-              %result = call i64 %callback(i64 %context, ptr %source, i64 %size)
-              ret i64 %result
-            }
-            """)
-    );
+            """.replace("CLOCK_ID", Integer.toString(clockId));
+    }
 
     public static void main(String[] args) throws Exception {
         var sources = new ArrayList<SourceFile>();

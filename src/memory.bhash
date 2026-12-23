@@ -8,6 +8,7 @@
 फलन शब्दलिखो(पता: पूर्णांक, मानकमान: पूर्णांक) -> शून्य {}
 फलन बाइटमिटाओ(पता: पूर्णांक) -> शून्य {}
 फलन यूनिक्समिलीसमय() -> पूर्णांक { लौटाओ -1; }
+फलन एकदिशमिलीसमय() -> पूर्णांक { लौटाओ -1; }
 
 // Each allocation has a private anonymous mapping. A 16-byte prefix
 // stores the size and keeps the returned address aligned.

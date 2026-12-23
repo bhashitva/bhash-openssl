@@ -8,7 +8,7 @@ bash tools/build.sh
 cc -std=c17 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -fno-pie \
     -nostdlib -static -no-pie -Iinclude tests/smoke.c tests/smoke_start.S build/libbhashopenssl.a \
     -Wl,-Map,build/smoke.map -o build/smoke
-build/smoke
+timeout 15s build/smoke
 readelf -h build/bhashopenssl.o > build/elf-header.txt
 grep -E 'Machine:.*X86-64' build/elf-header.txt
 nm --undefined-only --format=posix -A build/libbhashopenssl.a > build/archive-imports.txt

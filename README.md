@@ -491,6 +491,22 @@ The loopback test drives four concurrent connections in one loop, with Bhash
 acting as both TLS client and server. One peer delays its handshake until
 another connection has finished.
 
+For per-connection deadlines, use `bhash_tls13_epoll_add_timed` with a
+handshake timeout and an idle timeout in milliseconds. Zero disables
+the corresponding timeout. The handshake budget starts at registration
+and continues until `bhash_tls13_step` succeeds, including HelloRetryRequest
+and pending handshake output. Once the handshake completes, successful
+application reads and writes refresh the idle deadline. Socket readiness
+and retries leave the deadline alone.
+
+The loop uses the Linux monotonic clock and limits each wait to the nearest
+deadline, even when the caller asks to wait indefinitely. A timeout
+produces the connection's token with `BHASH_EPOLL_HANDSHAKE_TIMEOUT` or
+`BHASH_EPOLL_IDLE_TIMEOUT`, invalidates the TLS connection, and removes its
+watch. Free the TLS handle and BIO to close a socket owned by the BIO.
+A TLS operation that checks an expired deadline before the loop delivers
+the event returns `BHASH_TLS13_TIMEOUT`. [Linux clock and epoll wait](https://man7.org/linux/man-pages/man2/epoll_wait.2.html)
+
 ## Build and verify
 
 On Linux x86-64, install a JDK 17 or newer, LLVM Clang 18, GNU binutils, and a C

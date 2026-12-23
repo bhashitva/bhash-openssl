@@ -93,6 +93,8 @@ enum {
     BHASH_EPOLL_ERROR = 8,
     BHASH_EPOLL_HANGUP = 16,
     BHASH_EPOLL_PEER_CLOSED = 8192,
+    BHASH_EPOLL_HANDSHAKE_TIMEOUT = 65536,
+    BHASH_EPOLL_IDLE_TIMEOUT = 131072,
     BHASH_EPOLL_INTERRUPTED = -9
 };
 typedef struct {
@@ -128,6 +130,20 @@ int64_t bhash_epoll_wait(bhash_epoll loop, bhash_epoll_event *events, int64_t ca
  */
 int64_t bhash_tls13_epoll_ctl(bhash_epoll loop, int64_t operation, bhash_tls13 connection,
                               int64_t result, uint64_t interests, uint64_t token);
+/*
+ * Add a TLS watch with per-connection monotonic deadlines in milliseconds.
+ * Each timeout is 0 (disabled) or 1 to 2147483647. The handshake budget
+ * runs from registration to a successful step. Thereafter successful
+ * application reads and writes refresh the idle deadline. Readiness,
+ * retries, and handshake progress do not extend a deadline.
+ * Modify or delete using bhash_tls13_epoll_ctl. On expiration wait emits
+ * the watch token and one timeout event bit, invalidates TLS, and removes
+ * the watch. Free the TLS handle and BIO to release the socket.
+ * Returns 1 on registration or -1 on failure.
+ */
+int64_t bhash_tls13_epoll_add_timed(bhash_epoll loop, bhash_tls13 connection,
+                                    uint64_t interests, uint64_t token,
+                                    int64_t handshake_timeout_ms, int64_t idle_timeout_ms);
 /*
  * Advance an already registered handshake and update its interest mask.
  * Returns the same results as bhash_tls13_step or -1 on an epoll error.
@@ -401,6 +417,7 @@ int64_t bhash_tls13_step(bhash_tls13 connection);
 enum {
     BHASH_TLS13_ERROR = -1,
     BHASH_TLS13_CLOSED = -2,
+    BHASH_TLS13_TIMEOUT = -10,
     BHASH_TLS13_RETRY_COOKIE = 2,
     BHASH_TLS13_WANT_READ = BHASH_BIO_WANT_READ,
     BHASH_TLS13_WANT_WRITE = BHASH_BIO_WANT_WRITE
