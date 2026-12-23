@@ -193,6 +193,57 @@ EOF
     cmp pfx-leaf.pem openssl-leaf-only.pem
     cmp pfx-ca.pem openssl-ca-only.pem
     "$reference" verify -x509_strict -CAfile root.pem -untrusted openssl-ca-only.pem openssl-leaf-only.pem
+
+    # Build the same chain with both implementations from unordered candidates.
+    cat upper.pem db-third.pem lower.pem > untrusted.pem
+    auto_export() {
+        "$pki" pkcs12 -export -chain -inkey server.key -passout file:password "$@"
+    }
+    auto_export -in pfx-leaf.pem -CAfile root.pem -untrusted untrusted.pem -out bhash-auto.p12
+    "$reference" pkcs12 -export -chain -inkey server.key -in pfx-leaf.pem \
+        -CAfile root.pem -untrusted untrusted.pem -passout file:password -out openssl-auto.p12
+    "$pki" pkcs12 -in openssl-auto.p12 -passin file:password -nokeys -out bhash-auto-certs.pem
+    cmp pfx-certs.pem bhash-auto-certs.pem
+    "$reference" pkcs12 -in bhash-auto.p12 -passin file:password -nokeys -out openssl-auto-certs.pem
+    awk '/^-----BEGIN CERTIFICATE-----$/, /^-----END CERTIFICATE-----$/' openssl-auto-certs.pem > auto-certs.pem
+    cmp pfx-certs.pem auto-certs.pem
+    "$reference" pkcs12 -in bhash-auto.p12 -passin file:password -nocerts -noenc -out openssl-auto.key
+
+    # A matching cross-signature with a dead end must leave another route available.
+    "$pki" req -x509 -new -key server.key -subj /CN=OtherRoot -out other-root.pem
+    "$reference" x509 -req -in lower.csr -CA other-root.pem -CAkey server.key -set_serial 103 \
+        -out lower-cross.pem -days 30 -extfile <(printf '%s\n' 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+            'keyUsage=critical,keyCertSign,cRLSign' 'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid')
+    cat lower-cross.pem untrusted.pem > cross-candidates.pem
+    auto_export -in pfx-leaf.pem -CAfile root.pem -untrusted cross-candidates.pem -out bhash-cross.p12
+    "$pki" pkcs12 -in bhash-cross.p12 -passin file:password -nokeys -out cross-certs.pem
+    cmp pfx-certs.pem cross-certs.pem
+    auto_export -in server-root.pem -CAfile root.pem -out bhash-direct.p12
+    "$pki" pkcs12 -in bhash-direct.p12 -passin file:password -nokeys -cacerts -out direct-ca.pem
+    cmp root.pem direct-ca.pem
+
+    cat lower.pem intermediate.pem > blocked-pathlen.pem
+    "$reference" x509 -in pfx-leaf.pem -outform DER -out bad-chain.der
+    flip_byte bad-chain.der "$(($(stat -c %s bad-chain.der) - 1))"
+    {
+        printf '%s\n' '-----BEGIN CERTIFICATE-----'
+        base64 -w 64 bad-chain.der
+        printf '%s\n' '-----END CERTIFICATE-----'
+    } > bad-chain.pem
+    for label in missing pathlen wrong-root bad-signature; do
+        case $label in
+            missing) leaf=pfx-leaf.pem; anchors=root.pem; candidates=upper.pem ;;
+            pathlen) leaf=pfx-leaf.pem; anchors=root.pem; candidates=blocked-pathlen.pem ;;
+            wrong-root) leaf=pfx-leaf.pem; anchors=other-root.pem; candidates=pfx-ca.pem ;;
+            bad-signature) leaf=bad-chain.pem; anchors=root.pem; candidates=untrusted.pem ;;
+        esac
+        if auto_export -in "$leaf" -CAfile "$anchors" -untrusted "$candidates" -out "$label.p12"; then
+            echo "Accepted an invalid chain ($label)" >&2
+            exit 1
+        fi
+        [[ ! -e $label.p12 ]]
+    done
+
     if "$pki" pkcs12 -export -inkey root.key -in pfx-leaf.pem -certfile pfx-ca.pem \
         -passout file:password -out mismatch.p12; then
         echo 'Accepted a leaf certificate for a different private key' >&2
@@ -207,7 +258,7 @@ EOF
     fi
     [[ ! -e malformed.p12 ]]
     "$reference" pkey -in server.key -pubout -out expected.pub
-    for key in openssl-import.key openssl-chain.key bhash-import.key bhash-key-only.pem; do
+    for key in openssl-import.key openssl-chain.key openssl-auto.key bhash-import.key bhash-key-only.pem; do
         "$reference" pkey -in "$key" -check -noout
         "$reference" pkey -in "$key" -pubout -out actual.pub
         cmp expected.pub actual.pub

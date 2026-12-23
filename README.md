@@ -636,6 +636,24 @@ bhash-openssl pkcs12 -in server.p12 -out imported-chain.pem -passin file:passwor
 bhash-openssl req -new -key server.p12 -passin file:password.txt -subj /CN=example.com -out server-pfx.csr
 ```
 
+Use `-chain` to build a path from the matching certificate to a self-signed
+root in `-CAfile`. Supply candidate intermediates in `-untrusted`, in any
+order. The bundle carries the selected intermediates and root in path order.
+Certificates in `-certfile` can still be appended explicitly.
+
+```sh
+bhash-openssl pkcs12 -export -chain -inkey server.key -in server-intermediate.crt \
+    -CAfile root_ca.pem -untrusted intermediate.pem -out server-chain.p12 \
+    -passout file:password.txt
+```
+
+Chain building uses the explicit, local PEM trust file. The verifier checks
+SHA-256 certificate signatures with RSA PKCS#1 v1.5 or ECDSA P-256, along
+with certificate validity, issuer names and key identifiers, CA key usage,
+and path length constraints. Issuer and subject names match by DER encoding.
+The 32-certificate and 60,000-byte bounds also apply to the combined candidate
+set for chain building.
+
 Import writes the key, matching certificate, and CA certificates to one PEM
 file. Use `-nocerts` for the key, `-nokeys` for certificates, and `-clcerts`
 or `-cacerts` to select the leaf or CA certificates. `-noenc` is required
