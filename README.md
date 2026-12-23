@@ -692,6 +692,24 @@ executable.
 OPENSSL_CLI=/absolute/path/to/openssl bash tools/verify_pki.sh
 ```
 
+## Encrypting files
+
+The Linux and Windows x86-64 CLIs support salted AES-256-CBC encryption and
+decryption. Without `-pass`, the CLI prompts for a passphrase without echo and
+asks for confirmation when encrypting.
+
+```text
+bhash-openssl enc -aes-256-cbc -salt -in plaintext.txt -out encrypted.bin
+bhash-openssl enc -d -aes-256-cbc -in encrypted.bin -out plaintext.txt
+```
+
+For scripts, use `-pass file:path` to read the first line of a passphrase file.
+The CLI always uses PBKDF2-HMAC-SHA256 with an eight-byte salt and 10,000
+iterations by default. Use `-iter N` to set the same custom count for both
+encryption and decryption. When exchanging files with OpenSSL, use
+`openssl enc -aes-256-cbc -pbkdf2` with the matching iteration count. The CBC
+file format provides confidentiality without authenticating the ciphertext.
+
 ## Windows x86-64
 
 Install a JDK 17 or newer, LLVM with `clang`, `lld-link`, and `llvm-lib`, and

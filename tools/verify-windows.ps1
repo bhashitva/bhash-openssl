@@ -94,6 +94,28 @@ try {
     }
     'Windows x86-64 smoke and system-only PE imports passed'
 
+    $enc = @('-aes-256-cbc','-salt','-pass','file:enc.pass')
+    [IO.File]::WriteAllText((Join-Path $stage 'enc.pass'), ('a' * 90) + "`r`n")
+    Invoke-Checked $OpenSsl @('rand','-out','plaintext','16400')
+    Invoke-Checked $pki (@('enc') + $enc + @('-in','plaintext','-out','bhash.enc'))
+    Invoke-Checked $OpenSsl (@('enc','-d','-pbkdf2') + $enc + @('-in','bhash.enc','-out','openssl.dec'))
+    $plainHash = (Get-FileHash -LiteralPath plaintext).Hash
+    Assert-Condition ((Get-FileHash -LiteralPath openssl.dec).Hash -eq $plainHash) 'OpenSSL decrypted different bytes.'
+    Invoke-Checked $OpenSsl (@('enc','-iter','12345') + $enc + @('-in','plaintext','-out','openssl.enc'))
+    Invoke-Checked $pki (@('enc','-d','-iter','12345') + $enc + @('-in','openssl.enc','-out','bhash.dec'))
+    Assert-Condition ((Get-FileHash -LiteralPath bhash.dec).Hash -eq $plainHash) 'Bhash decrypted different bytes.'
+    [IO.File]::WriteAllBytes((Join-Path $stage 'empty'), [byte[]]@())
+    Invoke-Checked $pki (@('enc','-pbkdf2') + $enc + @('-in','empty','-out','empty.enc'))
+    Invoke-Checked $pki (@('enc','-d') + $enc + @('-in','empty.enc','-out','empty.dec'))
+    Assert-Condition ((Get-Item -LiteralPath empty.dec).Length -eq 0) 'Extra bytes in the decrypted empty file.'
+    $ciphertext = [IO.File]::ReadAllBytes((Join-Path $stage 'bhash.enc'))
+    [Array]::Resize([ref]$ciphertext, $ciphertext.Length - 1)
+    [IO.File]::WriteAllBytes((Join-Path $stage 'truncated.enc'), $ciphertext)
+    & $pki enc -d @enc -in truncated.enc -out bhash.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted truncated ciphertext.'
+    Assert-Condition ((Get-FileHash -LiteralPath bhash.dec).Hash -eq $plainHash) 'Failed decryption changed the output.'
+    'Windows AES-256-CBC enc interoperated with OpenSSL'
+
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
     Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')

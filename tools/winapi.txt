@@ -14,6 +14,9 @@ WideCharToMultiByte देशीसंकीर्ण signed 8
 MultiByteToWideChar देशीविस्तृत signed 6
 GetEnvironmentVariableW देशीवातावरण unsigned 3
 GetStdHandle देशीमानकसंचिका wide 1
+GetConsoleMode देशीटर्मिनलविधि unsigned 2
+SetConsoleMode देशीटर्मिनलविधिलेख unsigned 2
+ReadConsoleW देशीटर्मिनलपठन unsigned 5
 ExitProcess देशीनिकास void 1
 Sleep देशीविराम void 1
 CreateFileW देशीफाइलखोल wide 7

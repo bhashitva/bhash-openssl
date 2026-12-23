@@ -23,6 +23,26 @@ trap 'rm -rf -- "$stage"' EXIT
 (
     cd "$stage"
     umask 022
+    enc=(-aes-256-cbc -salt -pass file:enc.pass)
+    printf '%090d\n' 1 > enc.pass
+    dd if=/dev/urandom of=plaintext bs=16400 count=1 status=none
+    "$pki" enc "${enc[@]}" -in plaintext -out bhash.enc
+    "$reference" enc -d -pbkdf2 "${enc[@]}" -in bhash.enc -out openssl.dec
+    cmp plaintext openssl.dec
+    "$reference" enc -iter 12345 "${enc[@]}" -in plaintext -out openssl.enc
+    "$pki" enc -d -iter 12345 "${enc[@]}" -in openssl.enc -out bhash.dec
+    cmp plaintext bhash.dec
+    : > empty
+    "$pki" enc "${enc[@]}" -pbkdf2 -in empty -out empty.enc
+    "$pki" enc -d "${enc[@]}" -in empty.enc -out empty.dec
+    [[ ! -s empty.dec ]]
+    head -c -1 bhash.enc > truncated.enc
+    if "$pki" enc -d "${enc[@]}" -in truncated.enc -out bhash.dec; then
+        echo 'Accepted truncated ciphertext' >&2
+        exit 1
+    fi
+    cmp plaintext bhash.dec
+    echo 'AES-256-CBC enc interoperated with OpenSSL'
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048
         [[ $(stat -c %a "$name.key") == 600 ]]
