@@ -1,0 +1,430 @@
+#ifndef BHASHOPENSSL_H
+#define BHASHOPENSSL_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Linux x86-64 only. Addresses are exact uintptr_t casts of C pointers. */
+typedef uintptr_t bhash_bio;
+typedef uintptr_t bhash_pem;
+typedef uintptr_t bhash_tls13;
+typedef uintptr_t bhash_tls13_session;
+typedef uintptr_t bhash_tls13_server_sessions;
+typedef uintptr_t bhash_tls13_server_replay_cache;
+typedef uintptr_t bhash_tls13_server_ticket_keyring;
+
+bhash_bio bhash_bio_new(void);
+/* The caller keeps length bytes live until the view is freed. */
+bhash_bio bhash_bio_new_view(uintptr_t bytes, int64_t length);
+/*
+ * Wraps an already connected TCP socket. Set the desired blocking mode
+ * before creating the BIO and keep it while live. close_on_free is 0 to
+ * borrow or 1 to take ownership on success. On failure the caller retains
+ * the fd.
+ * read can return a short count, 0 on peer EOF, or -1 on error. write
+ * sends the full count unless an error occurs, then returns the partial
+ * count or -1 if no bytes were sent. On a nonblocking socket, no progress
+ * returns WANT_READ or WANT_WRITE as appropriate. pending reports bytes
+ * queued by TCP for receive or -1 on error. set_eof and reset return 0
+ * for TCP BIOs.
+ */
+bhash_bio bhash_bio_new_tcp(int64_t fd, int64_t close_on_free);
+void bhash_bio_free(bhash_bio bio);
+int64_t bhash_bio_pending(bhash_bio bio);
+int64_t bhash_bio_set_eof(bhash_bio bio, int64_t code);
+int64_t bhash_bio_reset(bhash_bio bio);
+int64_t bhash_bio_read(bhash_bio bio, uintptr_t dest, int64_t count);
+int64_t bhash_bio_write(bhash_bio bio, uintptr_t source, int64_t count);
+enum {
+    BHASH_BIO_WANT_READ = -7,
+    BHASH_BIO_WANT_WRITE = -8
+};
+/*
+ * Flush queued TLS output on a nonblocking TCP BIO. Returns 1 when
+ * drained, WANT_WRITE while blocked, or -1 on error. Memory BIOs and
+ * blocking TCP BIOs return 1.
+ */
+int64_t bhash_bio_flush(bhash_bio bio);
+
+enum {
+    BHASH_TCP_IPV4 = 4,
+    BHASH_TCP_IPV6 = 6,
+    BHASH_TCP_WANT_READ = BHASH_BIO_WANT_READ,
+    BHASH_TCP_WANT_WRITE = BHASH_BIO_WANT_WRITE
+};
+typedef struct {
+    uint8_t address[16]; /* Network-order bytes. IPv4 uses the first four. */
+    uint16_t port;       /* Host order. Zero requests an ephemeral listen port. */
+    uint16_t family;     /* BHASH_TCP_IPV4 or BHASH_TCP_IPV6. */
+    uint32_t scope_id;   /* Host order, for scoped IPv6 addresses. */
+} bhash_tcp_endpoint;
+
+/*
+ * Starts a nonblocking TCP connection. Returns 1 if connected, WANT_WRITE
+ * if pending, or -1 on error. The caller owns the fd written to fd_out on
+ * 1 or WANT_WRITE. On error fd_out receives -1. After writable readiness,
+ * call connect_finish until 1 or -1. The caller also closes the descriptor
+ * when connect_finish fails. A pending descriptor cannot be wrapped in a BIO.
+ */
+int64_t bhash_tcp_connect(const bhash_tcp_endpoint *peer, int64_t *fd_out);
+int64_t bhash_tcp_connect_finish(int64_t fd);
+/*
+ * Returns a nonblocking, close-on-exec listener fd or -1 on error.
+ * backlog must be positive. An all-zero address binds all interfaces in
+ * the selected family. Discover a kernel-assigned port with local_port.
+ */
+int64_t bhash_tcp_listen(const bhash_tcp_endpoint *local, int64_t backlog);
+/* Returns an owning, nonblocking, close-on-exec fd, WANT_READ, or -1. */
+int64_t bhash_tcp_accept(int64_t listener);
+int64_t bhash_tcp_local_port(int64_t fd); /* Host-order port or -1. */
+/* Closes a raw fd. Returns 1 on success or -1 on error. */
+int64_t bhash_tcp_close(int64_t fd);
+
+/* Accepts memory BIOs. Returns an owning handle or zero on failure or EOF. */
+bhash_pem bhash_pem_read(bhash_bio bio);
+void bhash_pem_free(bhash_pem pem);
+/* Accessors require a live handle. Result addresses remain valid until free. */
+uintptr_t bhash_pem_name(bhash_pem pem);
+uintptr_t bhash_pem_header(bhash_pem pem);
+uintptr_t bhash_pem_data(bhash_pem pem);
+int64_t bhash_pem_length(bhash_pem pem);
+
+/*
+ * Starts an external-PSK TLS 1.3 client and queues its ClientHello.
+ * psk addresses a 32-byte high-entropy PSK. entropy addresses 64 fresh bytes
+ * from a trusted random source. The identity must contain 1 to 128 bytes.
+ * The caller owns the buffers and BIOs. Pass the same connected TCP BIO
+ * as input and output. For memory BIOs, use distinct handles, with empty writable
+ * output and writable input for incremental feeds. Nonblocking TCP
+ * constructors queue output for step or bio_flush.
+ * Returns zero on failure.
+ */
+bhash_tls13 bhash_tls13_new(uintptr_t psk, uintptr_t identity, int64_t identity_length,
+                           uintptr_t entropy, bhash_bio input, bhash_bio output);
+enum {
+    BHASH_TLS13_CLIENT_DEFER_KEY_SHARE = 1,
+    BHASH_TLS13_CLIENT_EARLY_DATA = 2 /* bhash_tls13_resume_ex only */
+};
+/* With DEFER_KEY_SHARE, send an empty key_share and generate the X25519
+ * share when the server requests it. Options 0 match bhash_tls13_new. */
+bhash_tls13 bhash_tls13_new_ex(uintptr_t psk, uintptr_t identity, int64_t identity_length,
+                              uintptr_t entropy, bhash_bio input, bhash_bio output,
+                              int64_t options);
+/*
+ * Starts a server waiting for ClientHello. Supply a 32-byte external PSK,
+ * its 1- to 128-byte binary identity, and 64 fresh bytes of trusted entropy
+ * for each connection. BIO ownership rules match bhash_tls13_new.
+ * Uses TLS 1.3 with PSK-DHE, X25519, and TLS_CHACHA20_POLY1305_SHA256.
+ */
+bhash_tls13 bhash_tls13_server_new(uintptr_t psk, uintptr_t identity, int64_t identity_length,
+                                  uintptr_t entropy, bhash_bio input, bhash_bio output);
+typedef struct {
+    uintptr_t der;
+    int64_t length;
+} bhash_tls13_der_certificate;
+
+/*
+ * Starts a certificate-authenticated server waiting for ClientHello. The array
+ * is in leaf-first order, with its optional intermediates. The leaf must have
+ * an Ed25519 public key matching the supplied 32-byte raw Ed25519 seed.
+ * The certificate list supports Ed25519 and SHA-256 with RSA PKCS #1 v1.5
+ * certificate signatures and up to 16000 encoded list bytes.
+ * Certificate and seed buffers are read only during this call. Entropy and BIO
+ * requirements match bhash_tls13_server_new. Returns zero on invalid input.
+ */
+bhash_tls13 bhash_tls13_server_new_x509(uintptr_t certificates, int64_t certificate_count,
+                                       uintptr_t ed25519_seed, uintptr_t entropy,
+                                       bhash_bio input, bhash_bio output);
+/*
+ * Creates an in-memory server ticket cache with 1 to 1024 entries and a
+ * ticket lifetime of 1 to 604800 seconds. Returns zero on failure.
+ */
+bhash_tls13_server_sessions bhash_tls13_server_sessions_new(int64_t capacity,
+                                                            int64_t lifetime_seconds);
+void bhash_tls13_server_sessions_free(bhash_tls13_server_sessions sessions);
+/*
+ * Enables 1-RTT ticket resumption on an X.509 server before its ClientHello
+ * is processed, including servers configured for mutual TLS. The caller
+ * owns the cache. Keep it alive until attached connections are freed and
+ * serialize bhash_tls13_step and bhash_tls13_read across those connections.
+ * Returns 1 on success, 0 otherwise.
+ */
+int64_t bhash_tls13_server_enable_resumption(bhash_tls13 server,
+                                             bhash_tls13_server_sessions sessions);
+/*
+ * Creates a process-local 0-RTT replay cache with 1 to 1024 entries.
+ * generation addresses 32 fresh random bytes, copied during the call.
+ * Generate new bytes for every new cache, including after a restart.
+ * Keep the cache alive until attached connections are freed and serialize
+ * bhash_tls13_step across all attached connections. Returns zero on failure.
+ */
+bhash_tls13_server_replay_cache bhash_tls13_server_replay_cache_new(int64_t capacity,
+                                                                   uintptr_t generation);
+void bhash_tls13_server_replay_cache_free(bhash_tls13_server_replay_cache replay);
+/*
+ * Enables stateless tickets on an X.509 server before ClientHello. ticket_key
+ * addresses 32 secret random bytes dedicated to stateless session tickets,
+ * copied during the call. Lifetime is 1 to 604800 seconds. Share the key
+ * across connections under the same service/authentication policy.
+ * Mutually exclusive with bhash_tls13_server_enable_resumption.
+ * Optional replay protects 0-RTT. Pass zero for 1-RTT resumption only.
+ * Returns 1 on success, 0 on failure.
+ */
+int64_t bhash_tls13_server_enable_stateless_tickets(bhash_tls13 server, uintptr_t ticket_key,
+                                                     int64_t lifetime_seconds,
+                                                     bhash_tls13_server_replay_cache replay);
+/*
+ * Copies 1 to 4 distinct, contiguous 32-byte secret random keys dedicated
+ * to stateless tickets. The first key seals new tickets. All listed keys
+ * can open a ticket. Creation returns zero on failure. set_keys replaces
+ * the entire list and returns 1 on success or 0 without making changes.
+ * Serialize set_keys with bhash_tls13_step, bhash_tls13_read, and other
+ * updates on this ring. Keep it alive until attached connections are freed.
+ */
+bhash_tls13_server_ticket_keyring bhash_tls13_server_ticket_keyring_new(uintptr_t keys,
+                                                                       int64_t key_count);
+/*
+ * Creates a process-local ring with independent keys from Linux getrandom.
+ * Both durations are 1 to 604800 seconds, with retention_seconds at most
+ * three times rotation_seconds. A key seals tickets for one rotation
+ * interval and can open them for the additional retention interval.
+ * Ticket operations maintain the ring automatically. Optional maintain
+ * also advances an idle ring. Serialize it with step and read on connections
+ * using the ring. Creation returns zero on failure. maintain returns 1 if
+ * the ring has a current sealing key, 0 otherwise. set_keys applies to
+ * manual rings only.
+ */
+bhash_tls13_server_ticket_keyring bhash_tls13_server_ticket_keyring_new_auto(int64_t rotation_seconds,
+                                                                            int64_t retention_seconds);
+/*
+ * Commit an opaque snapshot atomically and durably, replacing the previous
+ * snapshot. Return 1 after success or 0 on failure. The snapshot buffer is
+ * valid only during the call. Do not reenter the ring or its connections.
+ */
+typedef int64_t (*bhash_tls13_server_ticket_store)(uintptr_t context,
+                                                   const unsigned char *snapshot, int64_t size);
+/*
+ * Creates or restores a persistent stateless-ticket 0-RTT replay cache.
+ * capacity is 1 to 1024. Supply a dedicated 32-byte wrapping key. Pass
+ * snapshot = 0 and size = 0 only for a fresh cache, or pass the last
+ * durably committed snapshot with the same capacity and key. A fresh
+ * cache creates a random generation. Returns zero on failure.
+ * A claim must commit before early data is accepted. Keep one live
+ * writer per replay store and serialize attached bhash_tls13_step calls.
+ * Do not restore an older snapshot. If the latest state is lost, start
+ * a fresh cache so older tickets cannot send early data. The wrapping
+ * key is copied and the callback/context must outlive the cache.
+ */
+bhash_tls13_server_replay_cache bhash_tls13_server_replay_cache_new_persistent(
+    int64_t capacity, uintptr_t wrapping_key, uintptr_t snapshot, int64_t size,
+    bhash_tls13_server_ticket_store store, uintptr_t context);
+/*
+ * Creates or restores an automatic ring backed by caller-owned storage.
+ * wrapping_key addresses a dedicated 32-byte secret retained across
+ * restarts. Pass snapshot = 0 and size = 0 for initial creation only.
+ * Otherwise load the latest snapshot and pass its address and size, using
+ * the same durations and wrapping key as before. The inputs are used during
+ * the call and the wrapping key is copied. Keep store/context available
+ * until the ring is freed. Use one ring writer per store.
+ * Returns zero on invalid state, clock rollback at startup, or an initial
+ * commit failure. Tickets under new keys are issued only after commit.
+ * With a volatile replay cache, each ring instance starts a fresh 0-RTT
+ * generation. Attach a restored persistent replay cache to keep eligible
+ * unused tickets usable for early data across restarts.
+ */
+bhash_tls13_server_ticket_keyring bhash_tls13_server_ticket_keyring_new_persistent(
+    int64_t rotation_seconds, int64_t retention_seconds, uintptr_t wrapping_key,
+    uintptr_t snapshot, int64_t size, bhash_tls13_server_ticket_store store, uintptr_t context);
+int64_t bhash_tls13_server_ticket_keyring_maintain(bhash_tls13_server_ticket_keyring keyring);
+int64_t bhash_tls13_server_ticket_keyring_set_keys(bhash_tls13_server_ticket_keyring keyring,
+                                                   uintptr_t keys, int64_t key_count);
+void bhash_tls13_server_ticket_keyring_free(bhash_tls13_server_ticket_keyring keyring);
+/*
+ * Enables stateless tickets on an X.509 server before ClientHello, borrowing
+ * the keyring and optional replay cache. Lifetime is 1 to 604800 seconds.
+ * Mutually exclusive with the other ticket enable functions. Returns 1
+ * on success or 0 on failure.
+ */
+int64_t bhash_tls13_server_enable_stateless_ticket_keyring(bhash_tls13 server,
+                                                            bhash_tls13_server_ticket_keyring keyring,
+                                                            int64_t lifetime_seconds,
+                                                            bhash_tls13_server_replay_cache replay);
+/*
+ * Require a stateless HelloRetryRequest cookie before negotiating a server
+ * handshake. Call before ClientHello. cookie_key addresses 32 secret random
+ * bytes dedicated to retry cookies. peer_binding addresses 32 bytes supplied
+ * by the transport to bind the cookie to the peer, service, and policy. Both
+ * buffers are used only during the call. Returns 1 on success, 0 on failure.
+ */
+int64_t bhash_tls13_server_enable_stateless_retry(bhash_tls13 server, uintptr_t cookie_key,
+                                                  uintptr_t peer_binding);
+/*
+ * Opt in on a ticket-enabled server before processing ClientHello. The
+ * limit (0 to 65536 bytes, default 0) is advertised in new tickets. Accepting
+ * early data also requires a valid ticket with a nonzero advertised limit
+ * at or below this connection's limit. A positive limit with stateless tickets
+ * requires an attached replay cache. This also applies to tickets issued
+ * after post-handshake authentication. Returns 1 on success, 0 on failure.
+ */
+int64_t bhash_tls13_server_set_early_data(bhash_tls13 server, int64_t limit);
+/*
+ * Require a directly issued RSA client certificate on an X.509 server.
+ * Call before processing ClientHello. Supply one self-signed RSA CA in
+ * DER form and trusted UTC Unix time in seconds. The CA is read only during
+ * this call. With server tickets enabled, resumption can carry forward the
+ * authenticated client identity under this same CA. Returns 1 on success,
+ * 0 on failure.
+ */
+int64_t bhash_tls13_server_require_client_cert(bhash_tls13 server, uintptr_t ca_der,
+                                               int64_t ca_length, int64_t unix_time);
+/*
+ * Copy 32 bytes of SHA-256 over the authenticated leaf's DER. Returns 1
+ * after a full or resumed mTLS handshake or successful post-handshake
+ * authentication, or 0 without writing otherwise.
+ * The application can use the fingerprint in its authorization policy.
+ */
+int64_t bhash_tls13_server_client_cert_sha256(bhash_tls13 server, uintptr_t dest);
+/* Enable transcript retention on an X.509 server before ClientHello.
+ * Returns 1 on success or 0 on failure. The client must also offer support. */
+int64_t bhash_tls13_server_enable_post_handshake_auth(bhash_tls13 server);
+enum {
+    BHASH_TLS13_POST_HANDSHAKE_AUTH_UNAVAILABLE = 0,
+    BHASH_TLS13_POST_HANDSHAKE_AUTH_READY = 1,
+    BHASH_TLS13_POST_HANDSHAKE_AUTH_PENDING = 2,
+    BHASH_TLS13_POST_HANDSHAKE_AUTH_AUTHENTICATED = 3
+};
+/* The status is ERROR (-1) on failure or if a pending request is interrupted. */
+int64_t bhash_tls13_server_post_handshake_auth_status(bhash_tls13 server);
+/*
+ * Queue a required CertificateRequest on an established, opted-in connection.
+ * Pass a trusted self-signed RSA CA in DER, trusted UTC Unix time in seconds,
+ * and a pointer to 24 fresh bytes from a trusted random source. Only one
+ * request can be pending. Returns 1 if queued, 0 if unavailable or invalid,
+ * or ERROR (-1) on an output failure. Drain output and drive the response
+ * with bhash_tls13_read, then check the status before authorizing requests.
+ * With resumption enabled, successful authentication can queue a ticket.
+ */
+int64_t bhash_tls13_server_request_client_cert(bhash_tls13 server, uintptr_t ca_der,
+                                               int64_t ca_length, int64_t unix_time,
+                                               uintptr_t entropy);
+/*
+ * Copy the 32-byte fingerprint inherited from the original client certificate
+ * when mTLS resumption accepted early data. This can return 1 before Finished.
+ * Returns 0 without writing for other handshakes, rejection, or failure.
+ * Authorize only replay-safe early operations using this identity.
+ */
+int64_t bhash_tls13_server_early_client_cert_sha256(bhash_tls13 server, uintptr_t dest);
+/*
+ * Starts a TLS 1.3 client with a caller-trusted, self-signed CA certificate
+ * in DER form and an exact ASCII DNS reference name. The CA must sign the
+ * server certificate directly. Pass trusted UTC Unix time in seconds.
+ * Trust anchor and DNS bytes are only read during this call. Entropy and BIO
+ * requirements are the same as for bhash_tls13_new. Returns zero on failure.
+ */
+bhash_tls13 bhash_tls13_new_x509(uintptr_t ca_der, int64_t ca_length, uintptr_t dns_name,
+                                int64_t dns_length, int64_t unix_time, uintptr_t entropy,
+                                bhash_bio input, bhash_bio output);
+/* Supports DEFER_KEY_SHARE. Options 0 match bhash_tls13_new_x509. */
+bhash_tls13 bhash_tls13_new_x509_ex(uintptr_t ca_der, int64_t ca_length, uintptr_t dns_name,
+                                   int64_t dns_length, int64_t unix_time, uintptr_t entropy,
+                                   bhash_bio input, bhash_bio output, int64_t options);
+/*
+ * Returns 0 when more input is needed, 1 when the handshake is locally
+ * complete, 2 when a stateless retry is queued, or -1 on failure. On 2, drain
+ * the output BIO and continue on this handle or on a fresh server with the
+ * same cookie key, binding, and handshake policy. Preserve unread input and
+ * supply fresh connection entropy to a replacement handle.
+ * Drain memory output after every call, including
+ * when the server has queued its flight while waiting for Client Finished
+ * or a HelloRetryRequest while waiting for a second ClientHello. A client
+ * can also queue a second ClientHello in response to a HelloRetryRequest.
+ * A nonblocking TCP BIO returns WANT_READ or WANT_WRITE when the step
+ * must be retried. For a stateless retry (2), flush its queued output as
+ * needed before waiting for the second ClientHello.
+ */
+int64_t bhash_tls13_step(bhash_tls13 connection);
+enum {
+    BHASH_TLS13_ERROR = -1,
+    BHASH_TLS13_CLOSED = -2,
+    BHASH_TLS13_RETRY_COOKIE = 2,
+    BHASH_TLS13_WANT_READ = BHASH_BIO_WANT_READ,
+    BHASH_TLS13_WANT_WRITE = BHASH_BIO_WANT_WRITE
+};
+/*
+ * After a successful step, read up to count authenticated plaintext bytes.
+ * Returns the byte count, 0 when more wire input is needed, CLOSED after
+ * authenticated peer close_notify, or ERROR. A nonblocking TCP BIO can
+ * return WANT_READ or WANT_WRITE. A zero-length read returns 0.
+ * Reads may queue KeyUpdate responses or alerts in the output BIO.
+ * TCP EOF without close_notify returns ERROR. With memory BIOs the caller
+ * handles transport EOF as truncation when close_notify has not arrived.
+ */
+int64_t bhash_tls13_read(bhash_tls13 connection, uintptr_t dest, int64_t count);
+/*
+ * Queue one application record and return the plaintext byte count accepted,
+ * up to 16384. Repeat as needed and drain the output BIO in order. Returns
+ * CLOSED after local shutdown or ERROR on failure. WANT_WRITE means no
+ * new plaintext was accepted. A positive count consumes that plaintext,
+ * even if ciphertext still needs bio_flush. A zero-length write queues nothing.
+ */
+int64_t bhash_tls13_write(bhash_tls13 connection, uintptr_t source, int64_t count);
+/* Send close_notify once. Retry on WANT_WRITE until 1, or stop on ERROR. */
+int64_t bhash_tls13_shutdown(bhash_tls13 connection);
+/*
+ * Transfer ownership of the newest usable ticket processed by read().
+ * Returns zero if no ticket is pending. The ticket outlives its connection.
+ */
+bhash_tls13_session bhash_tls13_take_session(bhash_tls13 client);
+/*
+ * Queue a resumption-only ClientHello using a ticket from the same authenticated
+ * service and trust policy. Entropy and BIO requirements match bhash_tls13_new.
+ * A ClientHello successfully queued consumes the ticket. The caller still
+ * frees the session handle. Returns zero if unusable or setup fails. A peer
+ * that declines the offered PSK causes the subsequent handshake step to fail.
+ */
+bhash_tls13 bhash_tls13_resume(bhash_tls13_session session, uintptr_t entropy,
+                               bhash_bio input, bhash_bio output);
+/* Supports DEFER_KEY_SHARE and EARLY_DATA. With EARLY_DATA, see
+ * bhash_tls13_resume_early. Options 0 match bhash_tls13_resume. */
+bhash_tls13 bhash_tls13_resume_ex(bhash_tls13_session session, uintptr_t entropy,
+                                  bhash_bio input, bhash_bio output, int64_t options);
+/* Returns the ticket's 0-RTT byte allowance, or zero for an unusable ticket. */
+int64_t bhash_tls13_session_max_early_data(bhash_tls13_session session);
+/*
+ * Opt in to 0-RTT with a ticket that advertises an allowance. Input, output,
+ * ticket ownership, and entropy follow bhash_tls13_resume. Returns zero if
+ * the ticket has no allowance or setup fails. Send only replay-safe data.
+ */
+bhash_tls13 bhash_tls13_resume_early(bhash_tls13_session session, uintptr_t entropy,
+                                     bhash_bio input, bhash_bio output);
+/*
+ * Queue one early record before the first bhash_tls13_step call. Returns up
+ * to 16384 accepted plaintext bytes, 0 when the allowance is exhausted or
+ * count is zero, or ERROR. Drain the ClientHello and early records in order.
+ */
+int64_t bhash_tls13_write_early(bhash_tls13 client, uintptr_t source, int64_t count);
+/*
+ * After calling step, read buffered, accepted 0-RTT plaintext. Returns the
+ * byte count, 0 when no early bytes are available, or ERROR on a failed
+ * connection or invalid arguments. Bytes can arrive before Client Finished.
+ * Handle only replay-safe operations in this data. Use read() for 1-RTT data.
+ */
+int64_t bhash_tls13_read_early(bhash_tls13 server, uintptr_t dest, int64_t count);
+enum {
+    BHASH_TLS13_EARLY_NOT_OFFERED = 0,
+    BHASH_TLS13_EARLY_PENDING = 1,
+    BHASH_TLS13_EARLY_ACCEPTED = 2,
+    BHASH_TLS13_EARLY_REJECTED = 3
+};
+/* Acceptance or rejection is reported only after Finished. No automatic resend. */
+int64_t bhash_tls13_early_status(bhash_tls13 connection);
+void bhash_tls13_session_free(bhash_tls13_session session);
+void bhash_tls13_free(bhash_tls13 connection);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

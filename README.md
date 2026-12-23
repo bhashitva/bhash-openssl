@@ -1,0 +1,595 @@
+# Bhash OpenSSL milestone
+
+The Linux x86-64 static archive provides memory and TCP socket BIOs, a generic
+PEM reader, and TLS 1.3 client and server handshakes with encrypted reads and
+writes. These features are implemented in Bhash. The C ABI is declared in
+[bhashopenssl.h](include/bhashopenssl.h).
+
+- The memory BIO supports growable, writable buffers and borrowed read-only
+  views, with read, write, pending-byte count, reset, and configurable EOF
+  return values. Views take an explicit nonnegative length. Callers own the
+  backing bytes for the lifetime of the view.
+- The PEM reader returns the label, legacy header text, and decoded bytes.
+  It reads consecutive blocks from the same BIO. Labels and headers are
+  NUL-terminated. The payload is opaque, with a separate byte count.
+  The caller frees the owning PEM handle after using these values.
+- The PEM API covers generic framing and base64 decoding. The public symbols
+  have a project-specific ABI. PEM decryption and the OpenSSL error queue are
+  outside this milestone.
+
+## TLS 1.3 client handshake
+
+Both client modes use ephemeral X25519 and `TLS_CHACHA20_POLY1305_SHA256`.
+The caller supplies 64 fresh bytes from a trusted random source for each
+connection and two distinct memory BIOs.
+[TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html) ·
+[OpenSSL PSK callback](https://docs.openssl.org/3.5/man3/SSL_CTX_set_psk_client_callback/)
+
+1. Call `bhash_tls13_new_x509` with a trusted CA certificate in DER, the
+   expected DNS name, and trusted UTC Unix time in seconds. Call
+   `bhash_tls13_new` for the external 32-byte PSK and binary identity mode.
+   Take the ClientHello bytes from the output BIO.
+2. Write peer bytes into the input BIO and call `bhash_tls13_step`. A return
+   value of `0` means it needs more bytes. Drain any queued output, including
+   a second ClientHello after HelloRetryRequest. A return value of `-1` means
+   the handshake failed.
+3. On `1`, drain the client Finished from the output BIO and deliver it to
+   the peer. The handle is ready for application reads and writes.
+
+The X.509 mode validates a single server leaf issued directly by the configured
+self-signed CA. The server may include a copy of that CA in its certificate
+list. The client verifies both certificate signatures, certificate dates,
+issuer and subject linkage, CA constraints, key usage and extended key usage
+when applicable, and an exact case-insensitive DNS SAN. The CA must declare
+critical CA basic constraints and the certificate-signing key usage. The
+client rejects unsupported critical extensions and requires TLS
+`CertificateVerify` with `rsa_pss_rsae_sha256`. The profile uses 2048-, 3072-,
+or 4096-bit RSA keys with exponent 65537 and SHA-256 with RSA PKCS #1 v1.5
+certificate signatures. [X.509](https://www.rfc-editor.org/rfc/rfc5280.html) ·
+[DNS service identity](https://www.rfc-editor.org/rfc/rfc9525.html) ·
+[PKCS #1](https://www.rfc-editor.org/rfc/rfc8017.html)
+
+The client verifies the server Finished before writing its own Finished.
+Intermediate chains, system trust stores, revocation checking, wildcard and IP
+identities are outside the handshake profile.
+
+### Client HelloRetryRequest
+
+The client handles one retry, including a server cookie, with its existing
+TLS 1.3 cipher suite and X25519 group. The default constructors send an
+X25519 share immediately. To defer it, pass
+`BHASH_TLS13_CLIENT_DEFER_KEY_SHARE` to `bhash_tls13_new_ex`,
+`bhash_tls13_new_x509_ex`, or `bhash_tls13_resume_ex`. An empty first
+`key_share` lets the server request X25519 in its retry. The client echoes
+the cookie, updates the transcript and any PSK binder, and sends the second
+ClientHello in one TLS record.
+
+A retry rejects 0-RTT. The client discards unsent early records, completes
+the framing of any record already partly drained from its output BIO, and
+continues at 1-RTT. Applications use `bhash_tls13_early_status` to decide
+whether to retry early requests. [TLS 1.3 HelloRetryRequest](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.1.4)
+
+## TLS 1.3 server handshake
+
+Both server modes use a fresh X25519 share and
+`TLS_CHACHA20_POLY1305_SHA256`. The server verifies Client Finished before
+enabling 1-RTT application I/O. X.509 servers can require a client certificate,
+enable ticket resumption, or combine both. Both resumption modes can opt in
+to 0-RTT.
+
+1. Call `bhash_tls13_server_new_x509` with a leaf-first DER certificate array
+   and its matching raw 32-byte Ed25519 private seed. For external PSK, call
+   `bhash_tls13_server_new` with a provisioned 32-byte PSK and its binary
+   identity. Both constructors take 64 fresh bytes from a trusted random
+   source and two distinct memory BIOs.
+2. Feed client records into the input BIO and call `bhash_tls13_step`. Drain
+   the output BIO after every step. A return value of `0` may mean the
+   server's flight is queued and the server is waiting for Client Finished.
+3. A return value of `1` means the server has authenticated Client Finished
+   and the handle is ready for encrypted reads and writes. On `-1`, the
+   handshake has failed. The output BIO may contain a TLS alert.
+
+The X.509 constructor checks that the seed matches the leaf key, copies the
+certificate list, and uses Ed25519 for TLS `CertificateVerify`. Supply any
+intermediate certificates after the leaf. The peer verifies the chain and
+service identity against its own trust configuration. The server profile
+supports Ed25519 and SHA-256 with RSA PKCS #1 v1.5 certificate signatures and
+up to 16,000 bytes in the encoded certificate list.
+[TLS 1.3 certificate authentication](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4) ·
+[Ed25519](https://www.rfc-editor.org/rfc/rfc8032.html) ·
+[Ed25519 X.509 identifiers](https://www.rfc-editor.org/rfc/rfc8410.html)
+
+The external-PSK constructor selects `psk_dhe_ke` and verifies the client binder
+before sending ServerHello.
+[TLS 1.3 PSK handshake](https://www.rfc-editor.org/rfc/rfc8446.html#section-2.2)
+
+### Server HelloRetryRequest
+
+If the client supports X25519 and offers a `key_share` extension without an
+X25519 share, the server sends one HelloRetryRequest asking for that share.
+Continue to drain the output BIO and feed the second ClientHello through
+`bhash_tls13_step` using the same connection. The retry uses the TLS 1.3
+synthetic `message_hash` transcript for certificate authentication,
+external PSK, and ticket resumption. A retry discards any in-flight 0-RTT
+records and resumes a valid ticket at 1-RTT. By default the server keeps
+retry state in memory.
+[TLS 1.3 HelloRetryRequest](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.1.4)
+
+#### Stateless retry cookies
+
+Call `bhash_tls13_server_enable_stateless_retry` before ClientHello with a
+32-byte secret from a trusted random source and a 32-byte binding supplied
+by the transport for the peer, service, and handshake policy. In this mode
+the server sends a cookie retry even if the client already supplied an
+X25519 share. The HMAC-SHA256 cookie authenticates the retry transcript and
+expires after 60 seconds. It contains no private key material.
+
+When `bhash_tls13_step` returns `BHASH_TLS13_RETRY_COOKIE`, drain the output
+BIO. Continue with the same handle or free it and attach the BIOs to a new
+server configured with the same key, binding, and handshake policy. Keep
+unread input and supply fresh entropy to a replacement handle. The binding
+must identify the same peer when the transport dispatches the second
+ClientHello. Ticket resumption consumes its ticket when the second
+ClientHello binder verifies. A retry discards in-flight early data.
+[TLS 1.3 cookie extension](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.2)
+
+### Mutual TLS
+
+1. Create an X.509 server with `bhash_tls13_server_new_x509`. Before processing
+   ClientHello, call `bhash_tls13_server_require_client_cert` with a trusted
+   self-signed RSA CA in DER and the current trusted UTC Unix time in seconds.
+2. Configure the client to trust the Bhash server certificate's issuer and
+   present an RSA leaf directly signed by the configured client CA using
+   SHA-256 with RSA PKCS #1 v1.5. The leaf must have `digitalSignature` key
+   usage and `clientAuth` extended key usage. The TLS handshake signature
+   uses `rsa_pss_rsae_sha256`. The client may send a copy of the configured
+   CA after its leaf.
+3. Drive the handshake with `bhash_tls13_step`. After it returns `1`, call
+   `bhash_tls13_server_client_cert_sha256` to copy the authenticated leaf's
+   SHA-256 fingerprint into a 32-byte buffer for application authorization.
+
+The client certificate and CA DER are limited to 8,192 bytes each, subject to
+the connection's shared 32 KiB handshake transcript limit.
+
+For mTLS resumption, attach the same ticket cache or configure the same
+stateless ticket key, then configure the client CA on each connection before
+processing ClientHello. The ticket binds the authenticated leaf fingerprint to the exact client CA,
+server certificate chain, and ClientHello server name. After a successful
+resumed handshake, the fingerprint API returns the original identity, and
+replacement tickets carry that same identity. Reapply application
+authorization to the fingerprint on each connection.
+
+Mutual TLS ticket validity is capped by
+the original client certificate, client CA, and server credential deadlines,
+and replacement tickets inherit that cap. An unusable ticket triggers a full
+handshake under the connection's current trust policy. Discard the session
+cache or rotate the stateless ticket key to invalidate outstanding tickets
+in the corresponding mode.
+[TLS 1.3 CertificateRequest](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.3.2) ·
+[TLS 1.3 CertificateVerify](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.3)
+
+### Post-handshake client authentication
+
+1. Call `bhash_tls13_server_enable_post_handshake_auth` on an X.509 server
+   before processing ClientHello. The client must also offer
+   `post_handshake_auth`. An OpenSSL client can call
+   `SSL_set_post_handshake_auth(ssl, 1)` before connecting.
+2. After the initial handshake, call `bhash_tls13_server_request_client_cert`
+   with the client CA in DER, the current trusted Unix time in seconds, and
+   24 fresh bytes from a trusted random source. The request uses the same
+   directly issued RSA client certificate profile as initial mTLS.
+3. Drain the output BIO, feed the peer's response, and use
+   `bhash_tls13_read` to process it. Wait for
+   `BHASH_TLS13_POST_HANDSHAKE_AUTH_AUTHENTICATED` before authorizing work
+   that requires the new identity. Use `bhash_tls13_server_client_cert_sha256`
+   to read the verified fingerprint.
+
+The server processes one request at a time and can make another after success.
+Application records remain readable while the server waits for the client's
+certificate. The fingerprint
+accessor continues to report any previously authenticated identity until
+the new exchange completes. A missing or invalid certificate fails the
+connection.
+
+When server tickets are enabled, a successful post-handshake exchange queues
+a new ticket if the certificate validity window permits it. Drain the
+output BIO after reading the response so the client receives the ticket.
+Each ticket binds the fingerprint verified by that exchange to the exact
+client CA, server certificate chain, and ClientHello server name. Its lifetime
+is capped by the connection's existing deadline and the client leaf and CA
+expiration dates. Earlier tickets retain the identity they had when issued.
+To resume with the post-handshake identity, use the same cache or stateless
+ticket key and configure the same CA using
+`bhash_tls13_server_require_client_cert` on the new server before ClientHello.
+
+For 0-RTT with a post-authentication ticket, set the early-data limit using
+`bhash_tls13_server_set_early_data` before ClientHello on both the issuing
+and redeeming connections. The early identity API returns the fingerprint
+from the completed post-handshake exchange that issued that ticket. The
+ticket-age and replay checks described below also apply.
+[TLS 1.3 post-handshake authentication](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6.2) ·
+[TLS 1.3 NewSessionTicket](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6.1) ·
+[OpenSSL client opt-in](https://docs.openssl.org/3.5/man3/SSL_CTX_set_verify/)
+
+### Server tickets
+
+1. Create a `bhash_tls13_server_sessions_new` cache for the service with a
+   capacity of 1 to 1,024 entries and a ticket lifetime of 1 to 604,800 seconds.
+2. Call `bhash_tls13_server_enable_resumption` on each new X.509 connection
+   before processing ClientHello. Share the same cache across those connections
+   and serialize calls to `bhash_tls13_step` and `bhash_tls13_read` that use it.
+3. Drain the output BIO after Client Finished. For clients offering PSK with
+   DHE, the server can queue one encrypted `NewSessionTicket` at this point,
+   including after a resumed handshake.
+
+The cache is caller-owned, process-local, and bounded. Free it after the
+attached connections are freed. A valid binder consumes its ticket, and the
+resumed handshake uses fresh X25519 keys. Tickets are scoped to the configured
+certificate chain and the ClientHello server name. Unknown, consumed, expired,
+evicted, or out-of-scope tickets fall back to a certificate handshake. A failed
+binder for a selected ticket aborts the handshake. The ticket lifetime is capped
+by the supplied certificates' validity and the original handshake's seven-day
+resumption window.
+[TLS 1.3 NewSessionTicket](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6.1)
+
+### Stateless server tickets
+
+Call `bhash_tls13_server_enable_stateless_tickets` before ClientHello with a
+dedicated 32-byte secret from a cryptographic random source and a lifetime of
+1 to 604,800 seconds. Configure the same key on connections in the same
+service and authentication policy. Tickets carry encrypted and authenticated
+session state, including any verified client fingerprint and its deadline.
+The server can redeem them repeatedly at 1-RTT without a session cache.
+Replacing the single key invalidates tickets sealed under the old key.
+
+For rotation, attach a `bhash_tls13_server_ticket_keyring_new` ring with
+`bhash_tls13_server_enable_stateless_ticket_keyring`. The ring holds up to four
+distinct 32-byte keys. The first key seals new tickets and every listed key
+can open tickets, including tickets from the single-key API. Install a new
+key first and retain the previous key until its outstanding tickets no
+longer need to resume. Remove a key from the list to retire it immediately
+for subsequent ticket lookups. Existing connections use the current first
+key for any later ticket issuance, including after post-handshake client
+authentication. Serialize `bhash_tls13_server_ticket_keyring_set_keys` with
+`bhash_tls13_step` and `bhash_tls13_read` on connections using the ring.
+Keep the same replay cache through rotation so a retained key cannot make
+already accepted early data eligible again.
+
+For automatic rotation, create the shared ring with
+`bhash_tls13_server_ticket_keyring_new_auto(rotation_seconds, retention_seconds)`
+and attach it with the same keyring API. The process-local ring reads each
+key independently using the Linux `getrandom` system call. The active key stops sealing
+tickets at the end of the rotation interval and is erased after the
+additional retention interval. Both durations are 1 to 604,800 seconds.
+Retention can be at most three rotation intervals so the ring fits four
+keys. Advertised ticket lifetimes are capped at the sealing key's retirement.
+
+Ticket lookup and issuance erase expired keys on demand. Issuance also
+generates a fresh key when rotation is due, including on connections that
+issue tickets after post-handshake authentication. Call
+`bhash_tls13_server_ticket_keyring_maintain` from an existing timer if an idle
+ring needs to retire keys on schedule. Serialize it with attached
+`bhash_tls13_step` and `bhash_tls13_read` calls. If randomness is unavailable
+at rotation, ticket issuance pauses while valid tickets under retained keys
+can still resume. If the clock moves backward, issuance and resumption pause
+until it catches up. Use the same live replay cache throughout rotation.
+
+For persistence across restarts, use
+`bhash_tls13_server_ticket_keyring_new_persistent` in place of the automatic
+ring constructor. Supply a dedicated 32-byte wrapping key that your
+application keeps across restarts and a callback that atomically and durably
+replaces the previous snapshot. Store the wrapping key separately. Pass the
+latest snapshot back to the constructor at restart with the same key and
+rotation settings. Pass a null snapshot only when initializing a new store.
+The ring authenticates the snapshot and keeps the original UTC rotation and
+retirement deadlines. Use a single writer per store and keep the system UTC
+clock accurate across restarts.
+
+The callback runs synchronously on initial creation, rotation, and
+retirement. A new ticket key is used for issuance only after the callback
+confirms a durable write. If a commit fails, ticket issuance pauses and
+retries at the next issuance or maintenance call. Valid tickets under
+previously committed keys can still resume. On Linux, a file-backed callback
+can write and sync a temporary file in the same directory, rename it over
+the current snapshot, then sync the directory. [Linux fsync documentation](https://man7.org/linux/man-pages/man2/fsync.2.html)
+
+With a volatile replay cache, the persistent ring adds a per-instance
+generation. Pre-restart tickets can resume at 1-RTT with the original
+mTLS identity and their 0-RTT is rejected.
+
+### Persistent 0-RTT replay protection
+
+To keep unused tickets eligible for 0-RTT across restarts, attach a
+`bhash_tls13_server_replay_cache_new_persistent` cache when issuing and
+redeeming stateless tickets. Use a separate snapshot and 32-byte wrapping
+key for the replay cache. Restore the latest committed replay snapshot
+alongside the ticket key ring. The snapshot preserves the replay generation,
+the clock high-water mark, and the accepted ticket IDs through expiry.
+
+Use one authoritative live cache per replay snapshot and serialize the
+attached handshake steps. The durable callback must atomically replace the
+latest snapshot before it reports success. The server waits for that
+commit before signaling early-data acceptance or exposing early plaintext.
+Commit failures, cache saturation, and duplicate tickets reject 0-RTT while
+allowing valid 1-RTT resumption. A claim committed just before an interrupted
+handshake remains consumed. If the latest replay state is lost, initialize a
+fresh generation. Restoring an older snapshot can reopen claims absent from
+that snapshot.
+
+For process-local 0-RTT, create a `bhash_tls13_server_replay_cache_new` cache with 1 to
+1,024 entries and a fresh random 32-byte generation. Attach the same live
+cache to connections that issue or accept early data for those tickets and
+serialize their `bhash_tls13_step` calls. The process-local cache records each
+accepted ticket through expiry. A full cache, a backward clock step, or a
+different cache generation rejects early data and allows 1-RTT resumption
+when the ticket is otherwise valid. Use a fresh generation for each cache,
+including after a restart. Across processes, only the cache that issued the
+ticket's generation can accept its early data. Pass zero for the cache when
+only 1-RTT resumption is required.
+
+### Server 0-RTT early data
+
+1. After enabling resumption, call `bhash_tls13_server_set_early_data` before
+   processing ClientHello. A limit between 1 and 65,536 bytes advertises
+   early data in newly issued tickets. Zero is the default and disables
+   early data on that connection.
+2. Feed input and call `bhash_tls13_step` as usual. Call
+   `bhash_tls13_read_early` to drain authenticated early records separately
+   from 1-RTT application data. Bytes can become available before Client
+   Finished. Use them only for replay-safe operations.
+3. After Finished, `bhash_tls13_early_status` reports whether the offer was
+   accepted or rejected. On rejection, the server discards the early flight.
+   The client decides whether to retry the request over 1-RTT.
+
+The server accepts early data only with the first offered PSK identity, a
+valid ticket scoped to the service, a compatible byte allowance, and a
+client ticket age within ten seconds of the server's estimate. After validating
+the binder and before signaling acceptance, the server consumes the stateful
+ticket or marks the stateless ticket in its replay cache.
+Accepted plaintext is capped by the ticket allowance. Rejection uses bounded
+trial decryption to find the first handshake record.
+[TLS 1.3 early data negotiation](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.10) ·
+[TLS 1.3 single-use tickets](https://www.rfc-editor.org/rfc/rfc8446.html#section-8.1)
+
+For mTLS, configure the client CA and set an early-data limit on the
+ticket-issuing and redeeming connections. After a handshake step, use
+`bhash_tls13_server_early_client_cert_sha256` to retrieve the ticket's
+authenticated client fingerprint before authorizing replay-safe early work.
+The fingerprint belongs to the original mTLS handshake. The regular
+`bhash_tls13_server_client_cert_sha256` API becomes available after
+Finished. A rejected early flight exposes neither early plaintext nor an
+early identity. If the ticket still qualifies for 1-RTT resumption, the
+regular API returns the inherited fingerprint after Finished.
+
+### Encrypted application data
+
+- `bhash_tls13_write` queues a record with up to 16,384 plaintext bytes and
+  returns the byte count accepted. Repeat for larger inputs. Drain the output
+  BIO in order, including a queued client Finished if present.
+- Feed peer ciphertext to the input BIO. `bhash_tls13_read` returns up to the
+  requested number of authenticated bytes, `0` if more wire input is needed,
+  `BHASH_TLS13_CLOSED` on authenticated peer closure, or
+  `BHASH_TLS13_ERROR` on failure. It preserves unread plaintext between calls.
+  Drain the output BIO after reads as well, since a read may queue a KeyUpdate
+  response or an alert.
+- `bhash_tls13_shutdown` queues one encrypted `close_notify` for the write
+  side. Drain it and keep reading until the peer closes its side. A transport
+  EOF before an authenticated `close_notify` indicates truncation. Free the
+  TLS handle before the BIOs.
+
+Both roles handle peer KeyUpdate. Client application reads also process
+authenticated session tickets.
+[TLS 1.3 record protection and alerts](https://www.rfc-editor.org/rfc/rfc8446.html#section-5)
+
+### Client session resumption
+
+1. Feed server records into the input BIO and call `bhash_tls13_read` with a
+   positive buffer length. A read can process a ticket and return `0` when
+   there is no application plaintext. `bhash_tls13_take_session` transfers
+   ownership of the newest usable ticket, including after authenticated
+   closure. The handle can outlive the connection that obtained it.
+2. For the same authenticated service and trust policy, call
+   `bhash_tls13_resume` with that handle, fresh entropy, and new BIOs. The
+   client reuses the original DNS name when present and offers the ticket
+   with a fresh X25519 share. Free the ticket handle with
+   `bhash_tls13_session_free`.
+3. Drive `bhash_tls13_step` and application reads and writes as usual. If the
+   peer declines the ticket, the resumption handshake fails. Use the full
+   handshake constructor on a new connection if you want to retry.
+
+The client consumes a ticket when it queues the resumption ClientHello. It
+checks ticket age using the Linux realtime clock and limits resumption to the
+original authentication window, including the certificate validity deadline
+in X.509 mode. Tickets larger than 8,192 bytes are ignored. The API keeps
+tickets in memory. The ordinary `bhash_tls13_resume` path uses 1-RTT application data.
+[TLS 1.3 tickets and PSK age](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6.1)
+
+### Client 0-RTT early data
+
+1. Check `bhash_tls13_session_max_early_data` for the ticket's byte allowance.
+   For a positive allowance, call `bhash_tls13_resume_early` to opt in.
+2. Before the first `bhash_tls13_step`, call `bhash_tls13_write_early` to
+   queue data. Each call accepts at most 16,384 bytes and stays within the
+   cumulative ticket allowance. Drain the ClientHello and early records in
+   order.
+3. Complete the handshake with `bhash_tls13_step`. After it returns `1`,
+   check `bhash_tls13_early_status` for the authenticated acceptance or
+   rejection. Drain the final handshake flight and use the normal 1-RTT I/O
+   APIs. If the server rejects early data, the application decides whether to
+   resend it explicitly. A handshake failure leaves the outcome of any early
+   bytes already sent unknown.
+
+TLS 1.3 early data is replayable and lacks forward secrecy. Use it only for
+operations whose replay is safe for the application.
+[TLS 1.3 early-data security properties](https://www.rfc-editor.org/rfc/rfc8446.html#section-2.3)
+
+## TCP socket BIO
+
+Use the nonblocking TCP APIs with a `bhash_tcp_endpoint` for a numeric
+IPv4 or IPv6 address. Populate the address bytes in network order and set
+the port in host order. IPv6 also supports a scope ID.
+
+- Call `bhash_tcp_connect` to start a client connection. If it returns
+  `BHASH_TCP_WANT_WRITE`, wait for writability or a socket error and call
+  `bhash_tcp_connect_finish`. Wrap the descriptor in a BIO when the result
+  is 1. Close it with `bhash_tcp_close` if connection completion fails.
+- Call `bhash_tcp_listen` to bind and listen. Use port zero to let Linux
+  select a port, then read it with `bhash_tcp_local_port`. Call
+  `bhash_tcp_accept` until it returns `BHASH_TCP_WANT_READ`, then wait for
+  listener readability. Each successful accept returns its own socket.
+
+The connection APIs create nonblocking, close-on-exec descriptors. The
+caller owns each returned descriptor until it closes it or transfers it to
+a BIO. [Linux connect](https://man7.org/linux/man-pages/man2/connect.2.html) · [Linux accept](https://man7.org/linux/man-pages/man2/accept.2.html)
+
+Call `bhash_bio_new_tcp(fd, close_on_free)` with an already connected IPv4 or
+IPv6 TCP socket. When using a caller-provided socket, set its blocking mode
+before constructing the BIO. Pass 1 to transfer ownership to the BIO after successful
+construction or 0 to retain ownership. Pass the same BIO as input and
+output to the TLS client or server constructor. Free the TLS connection
+before freeing the BIO.
+
+TLS reads assemble full records from the stream. A blocking socket sends
+records directly. A nonblocking socket retains partial input records and
+queues ciphertext that the socket has not yet accepted. Socket errors
+and TCP EOF before an authenticated TLS `close_notify`
+surface as `BHASH_TLS13_ERROR`. With a raw socket BIO,
+`bhash_bio_pending` reports queued wire bytes and a zero read indicates EOF.
+Use a memory BIO for PEM decoding. While a TCP BIO is attached to TLS, use
+the TLS operations for data and `bhash_bio_flush` for queued wire output.
+
+For nonblocking TLS, wait for readability on `BHASH_TLS13_WANT_READ` or
+writability on `BHASH_TLS13_WANT_WRITE`, then retry the same operation.
+Handshake steps and reads flush queued output before waiting for input,
+so either operation can return `WANT_WRITE`. A positive TLS write consumes
+that many plaintext bytes. Use `bhash_bio_flush` to finish sending any
+remaining ciphertext. Retry a TLS write on `WANT_WRITE` with the same
+unsent plaintext. Retry `bhash_tls13_shutdown` on `WANT_WRITE` until it returns
+1. After `BHASH_TLS13_RETRY_COOKIE`, flush the HelloRetryRequest before
+waiting for the next ClientHello. Raw nonblocking BIO I/O uses
+`BHASH_BIO_WANT_READ` and `BHASH_BIO_WANT_WRITE` for the same readiness events.
+
+## Build and verify
+
+On Linux x86-64, install a JDK 17 or newer, LLVM Clang 18, GNU binutils, and a C
+compiler. Use the Bhash 0.33.1 compiler JAR.
+
+```sh
+export BHASH_COMPILER_JAR=/absolute/path/to/bhash-compiler.jar
+bash tools/build.sh
+```
+
+The archive is written to `build/libbhashopenssl.a`. It can be linked from a
+freestanding Linux x86-64 executable or an ordinary C program. Use
+`include/bhashopenssl.h` for the public interface.
+
+The build calls the Bhash compiler's frontend and scalar LLVM emitter. Its
+build-only Java adapter publishes the declared scalar exports and lowers the
+scalar primitives to LLVM loads, stores, and calls to a small Linux x86-64
+syscall bridge. Bhash manages allocation through anonymous memory mappings
+and implements overlap-safe copying. The library uses direct Linux syscalls
+for the realtime clock and secure random bytes. The build combines the
+Bhash code and syscall bridge into one archive member with no undefined
+symbols. [Linux syscall ABI](https://man7.org/linux/man-pages/man2/syscall.2.html)
+
+To run the differential tests, configure and build a separate OpenSSL 3.5
+source tree using `./Configure linux-x86_64 no-shared no-tests` and
+`make build_libs`. Then run:
+
+```sh
+export OPENSSL_REFERENCE=/absolute/path/to/configured/openssl-3.5-source
+bash tools/verify.sh
+```
+
+The suite checks the archive's imports and exports and links and runs a
+freestanding smoke test without C startup files or default libraries. It
+checks that the executable has no undefined symbols, ELF interpreter, or
+dynamic library entries. It compares BIO read, write, reset, and
+EOF behavior and compares PEM results against `PEM_read_bio`. The PEM suite
+includes hand-written fixtures and 512 blocks generated by the reference
+OpenSSL. The TLS suite transfers records between the Bhash client and an
+OpenSSL server through memory BIOs. It tests transport fragmentation,
+ServerHello split across TLS records, an altered authenticated record,
+and a wrong PSK. It also tests certificate handshakes with OpenSSL, including
+wrong names, wrong CA keys, invalid dates, missing DNS SAN, incompatible key
+purpose, and unsupported critical extensions. The fixtures are checked with
+OpenSSL's X.509 validator as well. The application-data suite covers both
+authentication modes, multi-record binary transfers, partial reads, record
+padding and fragmentation, KeyUpdate, and orderly shutdown. It checks that a
+tampered record yields no plaintext and that OpenSSL receives a
+`bad_record_mac` alert. The ticket tests confirm OpenSSL reports resumed
+connections after both authentication modes. They also cover replacement
+tickets, application traffic after resumption, expiration, and server rejection.
+The 0-RTT tests cover the advertised byte limit, acceptance and policy
+rejection, an empty early-data flight, and continued 1-RTT traffic with
+OpenSSL replay protection enabled. The reciprocal tests run a Bhash server
+against an OpenSSL client, with and without the compatibility session ID.
+They cover fragmented ClientHello, application data, KeyUpdate, and closure,
+and rejection of an unknown PSK identity, wrong PSK, missing X25519 share,
+and corrupted Client Finished. The certificate server tests verify Ed25519
+handshakes with directly trusted and intermediate issuers, encrypted
+application traffic, and rejection of an untrusted CA, wrong hostname,
+omitted issuer, incompatible signature negotiation, and mismatched seed.
+The server ticket tests check OpenSSL's session reuse result, encrypted traffic
+after resumption, replacement tickets, and fallback after ticket reuse, expiry,
+eviction, cache changes, or a change in certificate or server name. They also
+verify that a bad binder fails the handshake and that an expired certificate
+suppresses ticket issuance.
+The server 0-RTT tests cover fragmented delivery before Client Finished,
+empty and multi-record early flights, byte limits, a reused ticket, policy and
+age rejection, and continued 1-RTT traffic.
+The mutual TLS tests use an OpenSSL client to authenticate with a directly
+issued certificate, check the leaf fingerprint and encrypted data exchange,
+and verify rejection for a missing certificate, an untrusted issuer, expiry,
+and invalid key usage or extended key usage.
+The mTLS resumption tests confirm that OpenSSL can reuse a ticket without
+presenting a fresh client certificate, that Bhash restores the original
+fingerprint on resumed connections and replacements, and that a reused ticket,
+a different client CA, or the original certificate's expiry triggers a full
+handshake. They also check that a server-only ticket requires fresh client
+authentication when offered to an mTLS server using the same cache.
+The mTLS early-data tests verify the inherited fingerprint before Finished,
+including with replacement tickets. They replay an exact first flight on a
+second connection sharing the cache while the original handshake is still
+open. They also check age and policy rejection with continued 1-RTT
+resumption, fallback under a different client CA, and rejection after the
+original client certificate expires.
+Post-handshake authentication tests cover delayed and repeated client
+authentication, a resumed connection, fragmented certificate records, a
+client traffic KeyUpdate, and rejection when the certificate is missing or
+untrusted. They also check that a client must offer the extension.
+The post-authentication ticket tests verify distinct ticket nonces and
+resumption with the fingerprint from each successful certificate exchange.
+They also cover the certificate lifetime cap and scope separation from
+server-only tickets.
+The post-authentication 0-RTT tests verify each ticket's identity before
+Finished and replay the exact first flight on a second connection sharing
+the cache. They cover early-data rejection after expiry or a CA change and
+continued 1-RTT resumption after age or policy rejection.
+The server retry tests use an OpenSSL client that offers a P-256 share first
+and supplies X25519 after HelloRetryRequest. They cover certificate and
+external-PSK handshakes, a changed second ClientHello, an invalid retry binder,
+and ticket resumption after rejecting in-flight early data.
+The stateless retry tests complete OpenSSL handshakes on replacement server
+handles, for both cookie-only and X25519 retries. They also cover ticket
+resumption with in-flight early data and rejection of modified, expired, or
+wrong-peer cookies and a changed second ClientHello.
+The client retry tests use an OpenSSL server to request X25519, a cookie,
+or both. They cover a fragmented retry, a duplicate retry, external PSK
+binders, ticket resumption, and 0-RTT rejection with partly drained records.
+The OpenSSL resumption retry fixture uses stateless tickets so the reference
+server can process the ticket in both ClientHello messages. In a separate
+OpenSSL 3.5.9 comparison, `SSL_stateless` rejected the PSK binder when it
+required a cookie during ticket resumption with OpenSSL at both ends.
+The interoperability executables link OpenSSL as a test dependency.
+
+The verification script runs native OpenSSL interoperability cases against
+the production archive. The loopback tests use OpenSSL 3.5 with Bhash as
+both the TLS client and server and cover blocking and nonblocking I/O,
+multi-record application traffic, `close_notify`, and TCP truncation.
+The full suite uses the same compiled
+Bhash code and syscall bridge. It wraps the bridge in the test
+executable to simulate clock changes and allocation and entropy failures.
+Build output includes `archive-imports.txt`, `exports.txt`,
+`smoke-imports.txt`, `smoke.map`, `smoke-program-headers.txt`, and
+`smoke-dynamic.txt`.
