@@ -523,6 +523,129 @@ deadline expires first, `bhash_epoll_wait` reports
 deadline still caps an unfinished handshake. Use `bhash_epoll_tls_pending`
 to check when the loop has no remaining TLS watches. [OpenSSL TLS shutdown](https://docs.openssl.org/3.5/man3/SSL_shutdown/)
 
+## Certificate authority CLI
+
+Build the Linux x86-64 `bhash-openssl` executable with the same toolchain as
+the archive. The CLI uses the Bhash implementations of RSA, SHA-256, DER, and
+PEM. OpenSSL is used by the interoperability tests.
+
+```sh
+export BHASH_COMPILER_JAR=/absolute/path/to/bhash-compiler.jar
+bash tools/build_pki.sh
+export PATH="$PWD/build:$PATH"
+```
+
+Create a root CA, a server key and CSR, and a certificate with DNS and IPv4
+subject alternative names. Run the example in Bash for process substitution.
+
+```bash
+bhash-openssl genrsa -out root_ca.key 2048
+bhash-openssl req -x509 -new -nodes -key root_ca.key -sha256 -days 1024 \
+    -subj /CN=RootCA -out root_ca.pem
+bhash-openssl genrsa -out server.key 2048
+bhash-openssl req -new -key server.key -subj /CN=example.com -out server.csr
+bhash-openssl x509 -req -in server.csr -CA root_ca.pem -CAkey root_ca.key \
+    -CAcreateserial -out server.crt -days 825 -sha256 \
+    -extfile <(printf 'subjectAltName=DNS:example.com,IP:127.0.0.1\n')
+bhash-openssl verify -CAfile root_ca.pem -verify_hostname example.com \
+    -verify_ip 127.0.0.1 server.crt
+```
+
+For an intermediate CA, request a CA certificate with `pathlen:0`. Sign the
+server CSR with the intermediate and supply both CA certificates when
+verifying the server certificate.
+
+```bash
+bhash-openssl genrsa -out intermediate.key 2048
+bhash-openssl req -new -key intermediate.key -subj /CN=IntermediateCA -out intermediate.csr
+bhash-openssl x509 -req -in intermediate.csr -CA root_ca.pem -CAkey root_ca.key \
+    -out intermediate.pem -days 825 -sha256 \
+    -extfile <(printf 'basicConstraints=critical,CA:TRUE,pathlen:0\n')
+bhash-openssl x509 -req -in server.csr -CA intermediate.pem -CAkey intermediate.key \
+    -out server-intermediate.crt -days 365 -sha256 \
+    -extfile <(printf 'subjectAltName=DNS:example.com,IP:127.0.0.1\n')
+bhash-openssl verify -CAfile root_ca.pem -untrusted intermediate.pem server-intermediate.crt
+```
+
+Create a signed CRL that revokes the intermediate-issued server certificate,
+then verify the certificate using that CRL. The last command exits with status
+`2` for a revoked certificate and status `1` if verification otherwise fails.
+`-crl_check_all` also checks the intermediate and requires both issuers' CRLs
+in the PEM file passed to `-CRLfile`.
+
+```sh
+bhash-openssl crl -CA intermediate.pem -CAkey intermediate.key \
+    -revoke server-intermediate.crt -days 7 -out intermediate.crl
+bhash-openssl verify -CAfile root_ca.pem -untrusted intermediate.pem \
+    -CRLfile intermediate.crl -crl_check server-intermediate.crt
+```
+
+The CLI supports RSA-2048 with SHA-256, unencrypted PEM private keys, a
+`/CN=...` subject, and explicit chains of up to one intermediate. Private keys
+are created with mode `0600` and output files must be new. The
+`-CAcreateserial` option uses random certificate serial numbers and creates no
+serial file. The extension file supports `basicConstraints` and
+`subjectAltName`. Hostname verification compares explicit DNS SAN entries
+case-insensitively.
+
+CRL verification uses local full, direct CRLs. The `crl` command signs
+standalone CRLs with up to one revoked certificate. Use the CA database for
+ongoing issuance and CRLs with multiple revocations.
+
+### Persistent issuance and revocation
+
+Initialize a database for the issuer. Add `-db` to each issuance command
+that should register a certificate. A revoke operation matches the exact
+certificate and retains its first revocation time across repeated calls.
+
+```sh
+bhash-openssl ca -init -db intermediate-db -CA intermediate.pem
+bhash-openssl x509 -req -db intermediate-db -in first.csr -CA intermediate.pem \
+    -CAkey intermediate.key -out first.crt -days 365
+bhash-openssl x509 -req -db intermediate-db -in second.csr -CA intermediate.pem \
+    -CAkey intermediate.key -out second.crt -days 365
+bhash-openssl ca -revoke first.crt -db intermediate-db -CA intermediate.pem
+bhash-openssl ca -revoke second.crt -db intermediate-db -CA intermediate.pem
+bhash-openssl ca -gencrl -db intermediate-db -CA intermediate.pem \
+    -CAkey intermediate.key -out intermediate-current.crl -days 7
+bhash-openssl verify -CAfile root_ca.pem -untrusted intermediate.pem \
+    -CRLfile intermediate-current.crl -crl_check first.crt
+```
+
+Keep one private database directory per issuer certificate on a local Linux
+filesystem. The database holds up to 512 issued certificates, stays locked
+through each update, and tracks increasing CRL numbers. A failed output file
+write can leave a reserved certificate serial or CRL number in the database.
+Revocation checks still run explicitly through the CLI.
+
+### Password-protected PKCS#12 keys
+
+Pass the path to a private password file using `file:`. The file contains
+one line with 1–63 printable ASCII characters. Export creates an encrypted
+key-only archive. Import accepts a single RSA-2048 private key from a supported
+archive, including an OpenSSL archive that also carries certificates.
+`-noenc` explicitly requests an unencrypted PEM export. Both commands create
+private files with mode `0600`.
+
+```sh
+bhash-openssl pkcs12 -export -inkey server.key -out server.p12 -passout file:password.txt
+bhash-openssl pkcs12 -in server.p12 -out imported.key -passin file:password.txt -noenc
+bhash-openssl req -new -key server.p12 -passin file:password.txt -subj /CN=example.com -out server-pfx.csr
+```
+
+`req`, `x509 -req`, `crl`, and `ca -gencrl` also use PKCS#12 keys
+directly when given `-passin`. This profile uses DER PKCS#12 with
+PBES2, PBKDF2-HMAC-SHA256, AES-256-CBC, and an authenticated SHA-256
+MacData field. Export uses 100,000 iterations for encryption and the MAC.
+[OpenSSL 3.5 PKCS#12 options](https://docs.openssl.org/3.5/man1/openssl-pkcs12/)
+
+Run the CLI interoperability and ELF dependency checks with an OpenSSL 3.5
+executable.
+
+```sh
+OPENSSL_CLI=/absolute/path/to/openssl bash tools/verify_pki.sh
+```
+
 ## Build and verify
 
 On Linux x86-64, install a JDK 17 or newer, LLVM Clang 18, GNU binutils, and a C

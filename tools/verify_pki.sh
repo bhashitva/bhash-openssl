@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+export OPENSSL_CONF=/dev/null
+cd "$(dirname "$0")/.."
+
+reference=$(readlink -f "$(command -v "${OPENSSL_CLI:-openssl}")")
+version=$("$reference" version)
+if [[ $version != 'OpenSSL 3.5.'* ]]; then
+    echo "Set OPENSSL_CLI to an OpenSSL 3.5 executable. Found $version" >&2
+    exit 1
+fi
+flip_byte() {
+    local path=$1 offset=$2 previous
+    previous=$(od -An -tu1 -j "$offset" -N 1 "$path")
+    printf '%b' "\\0$(printf '%03o' "$((previous ^ 1))")" |
+        dd of="$path" bs=1 seek="$offset" conv=notrunc status=none
+}
+bash tools/build_pki.sh
+pki=$PWD/build/bhash-openssl
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+(
+    cd "$stage"
+    umask 022
+    for name in root intermediate server; do
+        "$pki" genrsa -out "$name.key" 2048
+        [[ $(stat -c %a "$name.key") == 600 ]]
+        "$reference" pkey -in "$name.key" -check -noout
+    done
+    "$pki" req -x509 -new -nodes -key root.key -sha256 -days 1024 -subj /CN=Root -out root.pem
+    "$pki" req -new -key intermediate.key -subj /CN=Intermediate -out intermediate.csr
+    "$reference" req -in intermediate.csr -verify -noout
+    "$pki" x509 -req -in intermediate.csr -CA root.pem -CAkey root.key -CAcreateserial \
+        -out intermediate.pem -days 825 -sha256 \
+        -extfile <(printf 'basicConstraints=critical,CA:TRUE,pathlen:0\n')
+    "$reference" pkey -in server.key -out server-pkcs8.key
+    "$pki" req -new -key server-pkcs8.key -subj /CN=example.com -out server.csr
+    "$reference" req -in server.csr -verify -noout
+    for issuer in root intermediate; do
+        "$pki" x509 -req -in server.csr -CA "$issuer.pem" -CAkey "$issuer.key" -CAcreateserial \
+            -out "server-$issuer.pem" -days 825 -sha256 \
+            -extfile <(printf 'subjectAltName=DNS:example.com,IP:127.0.0.1\n')
+    done
+    "$reference" verify -x509_strict -CAfile root.pem -verify_hostname example.com server-root.pem
+    path=(-CAfile root.pem -untrusted intermediate.pem)
+    "$reference" verify -x509_strict -purpose sslserver "${path[@]}" -verify_hostname example.com \
+        -verify_ip 127.0.0.1 server-intermediate.pem
+    "$reference" verify -x509_strict -purpose sslclient "${path[@]}" server-intermediate.pem
+    "$pki" verify "${path[@]}" -verify_hostname EXAMPLE.COM -verify_ip 127.0.0.1 server-intermediate.pem
+    if "$pki" verify "${path[@]}" -verify_hostname other.example server-intermediate.pem; then
+        echo 'Accepted the wrong DNS name' >&2
+        exit 1
+    fi
+    if "$pki" x509 -req -in server.csr -CA root.pem -CAkey intermediate.key -out bad.pem; then
+        echo 'Accepted a mismatched CA key' >&2
+        exit 1
+    fi
+    "$reference" req -in server.csr -outform DER -out bad.der
+    flip_byte bad.der "$(($(stat -c %s bad.der) - 1))"
+    {
+        printf '%s\n' '-----BEGIN CERTIFICATE REQUEST-----'
+        base64 -w 64 bad.der
+        printf '%s\n' '-----END CERTIFICATE REQUEST-----'
+    } > bad.csr
+    if "$pki" x509 -req -in bad.csr -CA root.pem -CAkey root.key -out bad.pem; then
+        echo 'Accepted a CSR with an invalid signature' >&2
+        exit 1
+    fi
+    "$pki" crl -CA root.pem -CAkey root.key -out root.crl
+    "$pki" crl -CA intermediate.pem -CAkey intermediate.key -out clean.crl
+    "$pki" crl -CA intermediate.pem -CAkey intermediate.key -revoke server-intermediate.pem -out revoked.crl
+    "$reference" crl -in revoked.crl -CAfile intermediate.pem -verify -noout
+    cat root.crl clean.crl > bundle.crl
+    "$reference" verify -x509_strict "${path[@]}" -CRLfile bundle.crl -crl_check_all server-intermediate.pem
+    "$pki" verify "${path[@]}" -CRLfile bundle.crl -crl_check_all server-intermediate.pem
+    if "$pki" verify "${path[@]}" -CRLfile root.crl -crl_check server-intermediate.pem; then
+        echo 'Accepted a CRL for the wrong issuer' >&2
+        exit 1
+    fi
+    status=0
+    "$pki" verify "${path[@]}" -CRLfile revoked.crl -crl_check server-intermediate.pem || status=$?
+    [[ $status == 2 ]]
+    if "$reference" verify "${path[@]}" -CRLfile revoked.crl -crl_check server-intermediate.pem > revoked.log 2>&1; then
+        echo 'OpenSSL accepted a revoked certificate' >&2
+        exit 1
+    fi
+    grep -q 'certificate revoked' revoked.log
+
+    cat > ca.cnf <<'EOF'
+[ca]
+default_ca = issuer
+[issuer]
+database = index.txt
+certificate = intermediate.pem
+private_key = intermediate.key
+default_md = sha256
+default_crl_days = 1
+EOF
+    serial=$("$reference" x509 -in server-intermediate.pem -noout -serial)
+    printf 'R\t%s\t%s\t%s\tunknown\t/CN=example.com\n' \
+        "$(date -u -d '+1 day' +%y%m%d%H%M%SZ)" "$(date -u +%y%m%d%H%M%SZ)" \
+        "${serial#serial=}" > index.txt
+    "$reference" ca -config ca.cnf -gencrl -out openssl.crl
+    status=0
+    "$pki" verify "${path[@]}" -CRLfile openssl.crl -crl_check server-intermediate.pem || status=$?
+    [[ $status == 2 ]]
+
+    "$pki" ca -init -db issuer-db -CA intermediate.pem
+    "$pki" ca -gencrl -db issuer-db -CA intermediate.pem -CAkey intermediate.key -out db-clean.crl
+    issuers=()
+    for label in first second third; do
+        "$pki" x509 -req -db issuer-db -in server.csr -CA intermediate.pem \
+            -CAkey intermediate.key -out "db-$label.pem" &
+        issuers+=("$!")
+    done
+    for pid in "${issuers[@]}"; do wait "$pid"; done
+    "$pki" ca -revoke db-first.pem -db issuer-db -CA intermediate.pem &
+    first_revoker=$!
+    "$pki" ca -revoke db-second.pem -db issuer-db -CA intermediate.pem &
+    second_revoker=$!
+    wait "$first_revoker"
+    wait "$second_revoker"
+    "$pki" ca -revoke db-first.pem -db issuer-db -CA intermediate.pem
+    if "$pki" ca -revoke server-intermediate.pem -db issuer-db -CA intermediate.pem; then
+        echo 'Accepted revocation of an untracked certificate' >&2
+        exit 1
+    fi
+    if "$pki" ca -gencrl -db issuer-db -CA root.pem -CAkey root.key -out wrong-issuer.crl; then
+        echo 'Accepted a CA database for a different issuer' >&2
+        exit 1
+    fi
+    "$pki" ca -gencrl -db issuer-db -CA intermediate.pem -CAkey intermediate.key -out db-revoked.crl
+    before=$("$reference" crl -in db-clean.crl -noout -crlnumber)
+    after=$("$reference" crl -in db-revoked.crl -noout -crlnumber)
+    (( ${after#crlNumber=} > ${before#crlNumber=} ))
+    "$reference" crl -in db-revoked.crl -CAfile intermediate.pem -verify -noout
+    "$reference" verify "${path[@]}" -CRLfile db-revoked.crl -crl_check db-third.pem
+    "$pki" verify "${path[@]}" -CRLfile db-revoked.crl -crl_check db-third.pem
+    for label in first second; do
+        status=0
+        "$pki" verify "${path[@]}" -CRLfile db-revoked.crl -crl_check "db-$label.pem" || status=$?
+        [[ $status == 2 ]]
+        if "$reference" verify "${path[@]}" -CRLfile db-revoked.crl -crl_check "db-$label.pem" > revoked.log 2>&1; then
+            echo 'OpenSSL accepted a database-revoked certificate' >&2
+            exit 1
+        fi
+        grep -q 'certificate revoked' revoked.log
+    done
+
+    printf '%s\n' 'pfx-test-password' > password
+    printf '%s\n' 'wrong-password' > wrong-password
+    "$pki" pkcs12 -export -inkey server.key -passout file:password -out bhash.p12
+    [[ $(stat -c %a bhash.p12) == 600 ]]
+    "$reference" pkcs12 -in bhash.p12 -passin file:password -nocerts -noenc -out openssl-import.key
+    "$reference" pkcs12 -export -inkey server.key -in server-intermediate.pem \
+        -certfile intermediate.pem -passout file:password -out openssl.p12
+    "$pki" pkcs12 -in openssl.p12 -passin file:password -noenc -out bhash-import.key
+    [[ $(stat -c %a bhash-import.key) == 600 ]]
+    "$reference" pkey -in server.key -pubout -out expected.pub
+    for name in openssl-import bhash-import; do
+        "$reference" pkey -in "$name.key" -check -noout
+        "$reference" pkey -in "$name.key" -pubout -out actual.pub
+        cmp expected.pub actual.pub
+    done
+    "$pki" req -new -key openssl.p12 -passin file:password -subj /CN=Pkcs12 -out pfx.csr
+    "$reference" req -in pfx.csr -verify -noout
+    "$reference" pkcs12 -export -inkey intermediate.key -nocerts -passout file:password -out issuer.p12
+    "$pki" ca -gencrl -db issuer-db -CA intermediate.pem -CAkey issuer.p12 \
+        -passin file:password -out pfx-signed.crl
+    "$reference" crl -in pfx-signed.crl -CAfile intermediate.pem -verify -noout
+    if "$pki" pkcs12 -in openssl.p12 -passin file:wrong-password -noenc -out wrong.key; then
+        echo 'Accepted the wrong PKCS#12 password' >&2
+        exit 1
+    fi
+    [[ ! -e wrong.key ]]
+    cp openssl.p12 tampered.p12
+    flip_byte tampered.p12 80
+    if "$pki" pkcs12 -in tampered.p12 -passin file:password -noenc -out tampered.key; then
+        echo 'Accepted the tampered PKCS#12 file' >&2
+        exit 1
+    fi
+    [[ ! -e tampered.key ]]
+)
+readelf -W -l "$pki" > build/pki-program-headers.txt
+readelf -d "$pki" > build/pki-dynamic.txt
+if grep -Eq '^[[:space:]]+(INTERP|DYNAMIC)[[:space:]]' build/pki-program-headers.txt ||
+    grep -q '(NEEDED)' build/pki-dynamic.txt; then
+    echo 'Unexpected ELF interpreter or dynamic dependency in bhash-openssl' >&2
+    exit 1
+fi
+echo "PKI interoperability passed with $version"
+echo 'bhash-openssl has no undefined symbols, ELF interpreter, or DT_NEEDED entries'

@@ -23,6 +23,18 @@ class EmitStatic {
     // Target lowering for the signatures in memory.bhash. The clock primitive
     // uses Linux x86-64's two 64-bit timespec fields and CLOCK_REALTIME = 0.
     private static final Map<String, String> PRIMITIVES = Map.ofEntries(
+        Map.entry("पीकेभाग", """
+            i64 (i64 %a, i64 %b) {
+              %q = udiv i64 %a, %b
+              ret i64 %q
+            }
+            """),
+        Map.entry("पीकेबाकी", """
+            i64 (i64 %a, i64 %b) {
+              %r = urem i64 %a, %b
+              ret i64 %r
+            }
+            """),
         Map.entry("लिनक्सप्रणालीकॉल", """
             i64 (i64 %number, i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f) {
               %result = call i64 @bhash_linux_syscall(i64 %number, i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f)
