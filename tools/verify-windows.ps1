@@ -23,9 +23,34 @@ function Wait-Success([Diagnostics.Process] $Process) {
     if (!$Process.WaitForExit(17000)) { throw "Process $($Process.Id) timed out." }
     if ($Process.ExitCode -ne 0) { throw "Process $($Process.Id) exited with status $($Process.ExitCode)." }
 }
+function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath) {
+    $launch = @{
+        FilePath = $Peer; WorkingDirectory = $Stage; WindowStyle = 'Hidden'; PassThru = $true
+        ArgumentList = 'server'; RedirectStandardOutput = $PortPath
+    }
+    $process = Start-Process @launch
+    $port = 0
+    for ($i = 0; $i -lt 100 -and !$port -and !$process.HasExited; $i++) {
+        if (Test-Path -LiteralPath $PortPath) {
+            [void][int]::TryParse((Get-Content -LiteralPath $PortPath -Raw),[ref]$port)
+        }
+        if (!$port) { Start-Sleep -Milliseconds 25 }
+    }
+    if ($port -le 0) {
+        if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        throw 'The Bhash server did not start listening.'
+    }
+    @{ Process = $process; Port = $port }
+}
 
 $version = Invoke-Checked $OpenSsl @('version')
 Assert-Condition ($version -like 'OpenSSL 3.5.*') 'Set OPENSSL_CLI to an OpenSSL 3.5 executable.'
+$sslDll = Get-ChildItem -LiteralPath (Split-Path $OpenSsl) -Filter 'libssl-3*.dll' |
+    Where-Object {
+        Test-Path -LiteralPath (Join-Path $_.DirectoryName ($_.Name -replace '^libssl','libcrypto'))
+    } | Select-Object -First 1
+Assert-Condition ($null -ne $sslDll) 'Place the OpenSSL 3.5 SSL and crypto DLLs beside openssl.exe.'
+$cryptoDll = Join-Path $sslDll.DirectoryName ($sslDll.Name -replace '^libssl','libcrypto')
 & (Join-Path $PSScriptRoot 'build-windows.ps1') -CompilerJar $CompilerJar -LlvmBin $LlvmBin -SdkLib $SdkLib -TestDrivers
 
 $output = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../build/windows')).Path
@@ -116,18 +141,8 @@ try {
     Invoke-Checked $pki @('pkcs12','-export','-chain','-inkey','leaf.key','-in','third.pem',
         '-passout','file:password.txt','-out','default.p12')
     'Windows CA database, CRL, PKCS#12 and trust override passed'
-    $sslDirectory = Split-Path $OpenSsl
-    $sslDll = Get-ChildItem -LiteralPath $sslDirectory -Filter 'libssl-3*.dll' | Select-Object -First 1
-    $checkedReferenceClient = $false
-    if ($sslDll) {
-        $cryptoDll = Join-Path $sslDirectory ($sslDll.Name -replace '^libssl','libcrypto')
-        if (Test-Path -LiteralPath $cryptoDll) {
-            Invoke-Checked $reference @($cryptoDll,$sslDll.FullName)
-            $checkedReferenceClient = $true
-            "Windows Bhash TLS 1.3 server memory BIO interoperated with $version"
-        }
-    }
-    if (!$checkedReferenceClient) { 'The OpenSSL server memory-BIO check requires the SSL and crypto DLLs beside openssl.exe.' }
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName)
+    "Windows Bhash TLS 1.3 server memory BIO interoperated with $version"
 
     $reserve = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     $reserve.Start()
@@ -154,23 +169,11 @@ try {
     Invoke-Checked $peer @('client',"$port")
     if (!$referenceServer.HasExited) { $referenceServer.Kill() }
 
-    $portPath = Join-Path $stage 'listen.port'
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'listen.port')
+    $nativeServer = $listener.Process
     $launch = @{
         FilePath = $peer; WorkingDirectory = $stage; WindowStyle = 'Hidden'; PassThru = $true
-        ArgumentList = 'server'; RedirectStandardOutput = $portPath
-    }
-    $nativeServer = Start-Process @launch
-    $port = 0
-    for ($i = 0; $i -lt 100 -and !$port -and !$nativeServer.HasExited; $i++) {
-        if (Test-Path -LiteralPath $portPath) {
-            [void][int]::TryParse((Get-Content -LiteralPath $portPath -Raw),[ref]$port)
-        }
-        if (!$port) { Start-Sleep -Milliseconds 25 }
-    }
-    Assert-Condition ($port -gt 0) 'The Bhash server did not start listening.'
-    $launch = @{
-        FilePath = $peer; WorkingDirectory = $stage; WindowStyle = 'Hidden'; PassThru = $true
-        ArgumentList = @('peer',"$port")
+        ArgumentList = @('peer',"$($listener.Port)")
         RedirectStandardOutput = Join-Path $stage 'client.out'
         RedirectStandardError = Join-Path $stage 'client.err'
     }
@@ -178,6 +181,12 @@ try {
     Wait-Success $nativeServer
     Wait-Success $nativeClient
     "Windows TLS 1.3 loopback passed with both Bhash roles and a reference server ($version)"
+
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'reference.port')
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)")
+    Wait-Success $nativeServer
+    "$version client and Bhash TLS 1.3 server passed TCP loopback and close_notify"
 } catch {
     foreach ($log in @('server.err','client.err')) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 12 }

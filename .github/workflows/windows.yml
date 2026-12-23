@@ -1,0 +1,44 @@
+name: Windows x86-64 verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify with OpenSSL 3.5.7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-ReleaseAsset($Url, $Path, $Sha256) {
+              Invoke-WebRequest -Uri $Url -OutFile $Path
+              if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Sha256) {
+                  throw "Unexpected SHA-256 for $Path"
+              }
+          }
+          $toolchain = Join-Path $env:RUNNER_TEMP 'bhash-openssl-tools'
+          New-Item -ItemType Directory -Path $toolchain | Out-Null
+          $compilerArchive = Join-Path $toolchain 'bhash.zip'
+          Get-ReleaseAsset 'https://github.com/bhashitva/bhash/releases/download/vscode-0.33.1/bhash-vscode-0.33.1.vsix' $compilerArchive '081e5bdf8e2e355fe98de835779bb1c496173130a32f7f38e44dd6975887a881'
+          Expand-Archive -LiteralPath $compilerArchive -DestinationPath $toolchain
+          $compiler = Join-Path $toolchain 'extension/server/bhash-compiler.jar'
+
+          $gitArchive = Join-Path $toolchain 'portable-git.exe'
+          Get-ReleaseAsset 'https://github.com/git-for-windows/git/releases/download/v2.55.0.windows.5/PortableGit-2.55.0.5-64-bit.7z.exe' $gitArchive '5aa8a20f6e9abb2c755f0e73c91c687701a46b309ad84a0ca6509380fa4ae290'
+          $git = Join-Path $toolchain 'git'
+          & 7z x $gitArchive "-o$git" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract Git for Windows.' }
+          $openssl = Join-Path $git 'mingw64/bin/openssl.exe'
+          $env:PATH = (Join-Path $env:JAVA_HOME_25_X64 'bin') + ';' + $env:PATH
+          ./tools/verify-windows.ps1 -CompilerJar $compiler -OpenSsl $openssl -LlvmBin 'C:/Program Files/LLVM/bin'

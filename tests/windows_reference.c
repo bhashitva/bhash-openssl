@@ -2,6 +2,8 @@
 #include <stddef.h>
 
 __declspec(dllimport) _Noreturn void __stdcall ExitProcess(unsigned int);
+__declspec(dllimport) uint64_t __stdcall GetTickCount64(void);
+__declspec(dllimport) void __stdcall Sleep(unsigned long);
 __declspec(dllimport) const wchar_t *__stdcall GetCommandLineW(void);
 __declspec(dllimport) wchar_t **__stdcall CommandLineToArgvW(const wchar_t *, int *);
 __declspec(dllimport) void *__stdcall LoadLibraryExW(const wchar_t *, void *, unsigned long);
@@ -48,14 +50,93 @@ static int offer_psk(void *ssl, const void *digest, const unsigned char **name,
 #define IMPORT_SESSION(symbol) \
     session.symbol = (void *)GetProcAddress(ssl_library, #symbol); require(session.symbol != NULL)
 
+static unsigned parse_port(const wchar_t *text)
+{
+    unsigned port = 0;
+    for (; *text; text++) {
+        require(*text >= L'0' && *text <= L'9' && port <= 6553);
+        port = port * 10 + (unsigned)(*text - L'0');
+    }
+    require(port >= 1 && port <= 65535);
+    return port;
+}
+
+static void retry_before(uint64_t deadline)
+{
+    require(GetTickCount64() < deadline);
+    Sleep(1);
+}
+
+static void retry_ssl(int error, uint64_t deadline)
+{
+    require(error == 2 || error == 3); // SSL_ERROR_WANT_READ or SSL_ERROR_WANT_WRITE
+    retry_before(deadline);
+}
+
+static void exchange_loopback(void *ssl_library, void *client, unsigned port)
+{
+    IMPORT(ssl_library, SSL_set_fd, int (*SSL_set_fd)(void *, int));
+    IMPORT(ssl_library, SSL_do_handshake, int (*SSL_do_handshake)(void *));
+    IMPORT(ssl_library, SSL_get_error, int (*SSL_get_error)(const void *, int));
+    IMPORT(ssl_library, SSL_session_reused, int (*SSL_session_reused)(const void *));
+    IMPORT(ssl_library, SSL_write, int (*SSL_write)(void *, const void *, int));
+    IMPORT(ssl_library, SSL_read, int (*SSL_read)(void *, void *, int));
+    IMPORT(ssl_library, SSL_shutdown, int (*SSL_shutdown)(void *));
+
+    const bhash_tcp_endpoint endpoint = {
+        .address = {127, 0, 0, 1}, .family = BHASH_TCP_IPV4, .port = (uint16_t)port
+    };
+    uint64_t deadline = GetTickCount64() + 12000;
+    int64_t socket = -1;
+    int64_t connected = bhash_tcp_connect(&endpoint, &socket);
+    while (connected == BHASH_TCP_WANT_WRITE) {
+        retry_before(deadline);
+        connected = bhash_tcp_connect_finish(socket);
+    }
+    require(connected == 1 && socket >= 0 && socket <= INT32_MAX);
+    require(SSL_set_fd(client, (int)socket) == 1);
+    int result;
+    while ((result = SSL_do_handshake(client)) != 1)
+        retry_ssl(SSL_get_error(client, result), deadline);
+    require(SSL_session_reused(client) == 1);
+
+    static const char request[] = "ping";
+    while ((result = SSL_write(client, request, sizeof(request) - 1)) <= 0)
+        retry_ssl(SSL_get_error(client, result), deadline);
+    require(result == sizeof(request) - 1);
+
+    static const char expected[] = "windows-bhash-server\n";
+    char reply[sizeof(expected) - 1];
+    size_t received = 0;
+    while (received < sizeof(reply)) {
+        result = SSL_read(client, reply + received, (int)(sizeof(reply) - received));
+        if (result > 0)
+            received += (size_t)result;
+        else
+            retry_ssl(SSL_get_error(client, result), deadline);
+    }
+    for (size_t i = 0; i < sizeof(reply); i++)
+        require(reply[i] == expected[i]);
+
+    while ((result = SSL_shutdown(client)) != 1) {
+        if (result < 0)
+            retry_ssl(SSL_get_error(client, result), deadline);
+        else
+            retry_before(deadline);
+    }
+    require(bhash_tcp_close(socket) == 1); // SSL_set_fd does not own the socket.
+}
+
 _Noreturn void bhash_windows_reference_start(void)
 {
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    require(argv && argc == 3);
+    require(argv && (argc == 3 || argc == 4));
     void *crypto_library = LoadLibraryExW(argv[1], NULL, 0x1100);
     void *ssl_library = LoadLibraryExW(argv[2], NULL, 0x1100);
     require(crypto_library && ssl_library);
+    IMPORT(crypto_library, OpenSSL_version_num, unsigned long (*OpenSSL_version_num)(void));
+    require((OpenSSL_version_num() >> 20) == 0x305);
 
     IMPORT(ssl_library, TLS_client_method, const void *(*TLS_client_method)(void));
     IMPORT(ssl_library, SSL_CTX_new, void *(*SSL_CTX_new)(const void *));
@@ -91,10 +172,17 @@ _Noreturn void bhash_windows_reference_start(void)
         SSL_CTX_set_ciphersuites(context, "TLS_CHACHA20_POLY1305_SHA256"));
     SSL_CTX_set_psk_use_session_callback(context, offer_psk);
     void *client = SSL_new(context);
-    void *client_in = BIO_new(BIO_s_mem()), *client_out = BIO_new(BIO_s_mem());
-    require(client && client_in && client_out);
-    SSL_set_bio(client, client_in, client_out);
+    require(client);
     SSL_set_connect_state(client);
+    if (argc == 4) {
+        exchange_loopback(ssl_library, client, parse_port(argv[3]));
+        SSL_free(client);
+        SSL_CTX_free(context);
+        ExitProcess(0);
+    }
+    void *client_in = BIO_new(BIO_s_mem()), *client_out = BIO_new(BIO_s_mem());
+    require(client_in && client_out);
+    SSL_set_bio(client, client_in, client_out);
 
     bhash_bio server_in = bhash_bio_new(), server_out = bhash_bio_new();
     unsigned char entropy[64], buffer[2048];

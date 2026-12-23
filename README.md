@@ -725,8 +725,10 @@ machine `ROOT` stores and consults their `Disallowed` stores. Explicit
 uses semicolons between entries in `SSL_CERT_DIR`.
 
 Run the native smoke, PE import, PKI, and TLS loopback checks with an OpenSSL
-3.5 executable for Windows. The Windows Bhash server's memory-BIO check
-loads the reference SSL and crypto DLLs from the executable's directory.
+3.5 executable for Windows and its SSL and crypto DLLs in the same directory.
+The reference client tests the Bhash server with both memory BIOs and a
+nonblocking loopback socket. The socket test checks encrypted application
+data in both directions and a two-way TLS shutdown.
 
 ```powershell
 $env:OPENSSL_CLI = 'C:\path\to\openssl.exe'
