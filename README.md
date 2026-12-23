@@ -727,8 +727,10 @@ uses semicolons between entries in `SSL_CERT_DIR`.
 Run the native smoke, PE import, PKI, and TLS loopback checks with an OpenSSL
 3.5 executable for Windows and its SSL and crypto DLLs in the same directory.
 The reference client tests the Bhash server with both memory BIOs and a
-nonblocking loopback socket. The socket test checks encrypted application
-data in both directions and a two-way TLS shutdown.
+nonblocking loopback socket. The socket tests cover PSK and X.509 server
+authentication, encrypted application data in both directions, and a two-way
+TLS shutdown. The X.509 test verifies the server against a generated CA and
+checks that OpenSSL rejects a mismatched hostname.
 
 ```powershell
 $env:OPENSSL_CLI = 'C:\path\to\openssl.exe'

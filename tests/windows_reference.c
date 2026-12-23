@@ -73,7 +73,8 @@ static void retry_ssl(int error, uint64_t deadline)
     retry_before(deadline);
 }
 
-static void exchange_loopback(void *ssl_library, void *client, unsigned port)
+static void exchange_loopback(void *ssl_library, void *client, unsigned port,
+                              const char *hostname, int expect_mismatch)
 {
     IMPORT(ssl_library, SSL_set_fd, int (*SSL_set_fd)(void *, int));
     IMPORT(ssl_library, SSL_do_handshake, int (*SSL_do_handshake)(void *));
@@ -82,7 +83,13 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port)
     IMPORT(ssl_library, SSL_write, int (*SSL_write)(void *, const void *, int));
     IMPORT(ssl_library, SSL_read, int (*SSL_read)(void *, void *, int));
     IMPORT(ssl_library, SSL_shutdown, int (*SSL_shutdown)(void *));
+    IMPORT(ssl_library, SSL_version, int (*SSL_version)(const void *));
+    IMPORT(ssl_library, SSL_set1_host, int (*SSL_set1_host)(void *, const char *));
+    IMPORT(ssl_library, SSL_get_verify_result, long (*SSL_get_verify_result)(const void *));
+    IMPORT(ssl_library, SSL_get0_peer_certificate, void *(*SSL_get0_peer_certificate)(const void *));
 
+    if (hostname)
+        require(SSL_set1_host(client, hostname) == 1);
     const bhash_tcp_endpoint endpoint = {
         .address = {127, 0, 0, 1}, .family = BHASH_TCP_IPV4, .port = (uint16_t)port
     };
@@ -96,9 +103,19 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port)
     require(connected == 1 && socket >= 0 && socket <= INT32_MAX);
     require(SSL_set_fd(client, (int)socket) == 1);
     int result;
-    while ((result = SSL_do_handshake(client)) != 1)
-        retry_ssl(SSL_get_error(client, result), deadline);
-    require(SSL_session_reused(client) == 1);
+    while ((result = SSL_do_handshake(client)) != 1) {
+        int error = SSL_get_error(client, result);
+        if (expect_mismatch && error == 1) { // SSL_ERROR_SSL
+            require(SSL_get_verify_result(client) == 62); // X509_V_ERR_HOSTNAME_MISMATCH
+            require(bhash_tcp_close(socket) == 1);
+            return;
+        }
+        retry_ssl(error, deadline);
+    }
+    require(!expect_mismatch && SSL_version(client) == 0x0304);
+    require(SSL_session_reused(client) == (hostname == NULL));
+    if (hostname)
+        require(SSL_get0_peer_certificate(client) && SSL_get_verify_result(client) == 0);
 
     static const char request[] = "ping";
     while ((result = SSL_write(client, request, sizeof(request) - 1)) <= 0)
@@ -131,7 +148,7 @@ _Noreturn void bhash_windows_reference_start(void)
 {
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    require(argv && (argc == 3 || argc == 4));
+    require(argv && (argc == 3 || argc == 4 || (argc == 5 && argv[4][0] == L'x')));
     void *crypto_library = LoadLibraryExW(argv[1], NULL, 0x1100);
     void *ssl_library = LoadLibraryExW(argv[2], NULL, 0x1100);
     require(crypto_library && ssl_library);
@@ -170,12 +187,31 @@ _Noreturn void bhash_windows_reference_start(void)
     require(context && SSL_CTX_ctrl(context, 123, 0x0304, NULL) &&
         SSL_CTX_ctrl(context, 124, 0x0304, NULL) && SSL_CTX_ctrl(context, 92, 0, group) &&
         SSL_CTX_set_ciphersuites(context, "TLS_CHACHA20_POLY1305_SHA256"));
+    if (argc == 5) {
+        IMPORT(crypto_library, ERR_clear_error, void (*ERR_clear_error)(void));
+        IMPORT(ssl_library, SSL_CTX_load_verify_file, int (*SSL_CTX_load_verify_file)(void *, const char *));
+        IMPORT(ssl_library, SSL_CTX_set_verify, void (*SSL_CTX_set_verify)(void *, int, int (*)(int, void *)));
+        require(SSL_CTX_load_verify_file(context, "root.pem") == 1);
+        SSL_CTX_set_verify(context, 1, NULL); // SSL_VERIFY_PEER
+        unsigned port = parse_port(argv[3]);
+        const char *hosts[] = {"wrong.example.test", "server.example.test"};
+        for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); i++) {
+            void *client = SSL_new(context);
+            require(client);
+            SSL_set_connect_state(client);
+            exchange_loopback(ssl_library, client, port, hosts[i], i == 0);
+            SSL_free(client);
+            ERR_clear_error();
+        }
+        SSL_CTX_free(context);
+        ExitProcess(0);
+    }
     SSL_CTX_set_psk_use_session_callback(context, offer_psk);
     void *client = SSL_new(context);
     require(client);
     SSL_set_connect_state(client);
     if (argc == 4) {
-        exchange_loopback(ssl_library, client, parse_port(argv[3]));
+        exchange_loopback(ssl_library, client, parse_port(argv[3]), NULL, 0);
         SSL_free(client);
         SSL_CTX_free(context);
         ExitProcess(0);

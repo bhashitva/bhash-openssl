@@ -23,10 +23,12 @@ function Wait-Success([Diagnostics.Process] $Process) {
     if (!$Process.WaitForExit(17000)) { throw "Process $($Process.Id) timed out." }
     if ($Process.ExitCode -ne 0) { throw "Process $($Process.Id) exited with status $($Process.ExitCode)." }
 }
-function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath) {
+function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath, [switch] $X509) {
+    $arguments = @('server')
+    if ($X509) { $arguments += 'x509' }
     $launch = @{
         FilePath = $Peer; WorkingDirectory = $Stage; WindowStyle = 'Hidden'; PassThru = $true
-        ArgumentList = 'server'; RedirectStandardOutput = $PortPath
+        ArgumentList = $arguments; RedirectStandardOutput = $PortPath
     }
     $process = Start-Process @launch
     $port = 0
@@ -181,6 +183,23 @@ try {
     Wait-Success $nativeServer
     Wait-Success $nativeClient
     "Windows TLS 1.3 loopback passed with both Bhash roles and a reference server ($version)"
+
+    Invoke-Checked $OpenSsl @('genpkey','-algorithm','ED25519','-outform','DER','-out','server-key.der')
+    Invoke-Checked $OpenSsl @('req','-new','-key','server-key.der','-keyform','DER',
+        '-subj','/CN=Windows TLS Fixture','-out','server.csr')
+    [IO.File]::WriteAllLines((Join-Path $stage 'server.ext'), @(
+        'basicConstraints=critical,CA:FALSE',
+        'keyUsage=critical,digitalSignature',
+        'extendedKeyUsage=serverAuth',
+        'subjectAltName=DNS:server.example.test'
+    ))
+    Invoke-Checked $OpenSsl @('x509','-req','-in','server.csr','-CA','root.pem','-CAkey','root.key',
+        '-CAcreateserial','-extfile','server.ext','-sha256','-days','1','-outform','DER','-out','server.der')
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'x509.port') -X509
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'x509')
+    Wait-Success $nativeServer
+    "$version client rejected the wrong hostname and passed X.509 TLS 1.3 TCP loopback and close_notify"
 
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'reference.port')
     $nativeServer = $listener.Process

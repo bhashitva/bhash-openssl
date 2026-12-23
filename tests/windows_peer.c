@@ -7,6 +7,10 @@ __declspec(dllimport) void __stdcall Sleep(unsigned long milliseconds);
 __declspec(dllimport) void *__stdcall GetStdHandle(unsigned long selector);
 __declspec(dllimport) int __stdcall WriteFile(void *file, const void *source,
     unsigned long length, unsigned long *written, void *overlapped);
+__declspec(dllimport) void *__stdcall CreateFileW(const wchar_t *, unsigned long, unsigned long,
+    void *, unsigned long, unsigned long, void *);
+__declspec(dllimport) int __stdcall ReadFile(void *, void *, unsigned long, unsigned long *, void *);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
 __declspec(dllimport) const wchar_t *__stdcall GetCommandLineW(void);
 __declspec(dllimport) wchar_t **__stdcall CommandLineToArgvW(const wchar_t *command, int *argument_count);
 __declspec(dllimport) void *__stdcall LocalFree(void *memory);
@@ -14,6 +18,18 @@ __declspec(dllimport) long __stdcall BCryptGenRandom(void *algorithm,
     unsigned char *buffer, unsigned long size, unsigned long flags);
 
 #define require(condition) do { if (!(condition)) ExitProcess(__LINE__); } while (0)
+
+static unsigned long read_fixture(const wchar_t *name, unsigned char *bytes, unsigned long capacity)
+{
+    // GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+    void *file = CreateFileW(name, 0x80000000, 1, NULL, 3, 0x80, NULL);
+    require(file != (void *)-1);
+    unsigned long length;
+    require(ReadFile(file, bytes, capacity, &length, NULL));
+    require(CloseHandle(file));
+    require(length > 0 && length < capacity);
+    return length;
+}
 
 static void print_port(unsigned port)
 {
@@ -112,6 +128,7 @@ _Noreturn void bhash_windows_peer_start(void)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && argc >= 2);
     int server = argv[1][0] == L's';
+    int x509 = server && argc == 3 && argv[2][0] == L'x';
     int native_client = argv[1][0] == L'p';
     unsigned port = 0;
     if (!server) {
@@ -121,8 +138,24 @@ _Noreturn void bhash_windows_peer_start(void)
             port = port * 10 + (unsigned)(*c - L'0');
         }
         require(port >= 1 && port <= 65535);
+    } else {
+        require(argc == 2 || x509);
     }
     LocalFree(argv);
+    static unsigned char certificate[16001];
+    // OpenSSL's Ed25519 PKCS#8 fixture is a 16-byte DER prefix followed by the 32-byte seed.
+    static const unsigned char ed25519_pkcs8_prefix[] = {
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06,
+        0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
+    };
+    unsigned char private_key[sizeof(ed25519_pkcs8_prefix) + 32 + 1];
+    bhash_tls13_der_certificate chain = {(uintptr_t)certificate, 0};
+    if (x509) {
+        chain.length = read_fixture(L"server.der", certificate, sizeof(certificate));
+        require(read_fixture(L"server-key.der", private_key, sizeof(private_key)) == sizeof(private_key) - 1);
+        for (size_t i = 0; i < sizeof(ed25519_pkcs8_prefix); i++)
+            require(private_key[i] == ed25519_pkcs8_prefix[i]);
+    }
     uint64_t stop = GetTickCount64() + 15000;
     int64_t listener = -1;
     if (server) {
@@ -144,11 +177,15 @@ _Noreturn void bhash_windows_peer_start(void)
         require(bio != 0);
         unsigned char entropy[64];
         require(BCryptGenRandom(NULL, entropy, sizeof(entropy), 2) == 0);
-        connection = server
-            ? bhash_tls13_server_new((uintptr_t)key, (uintptr_t)identity, sizeof(identity) - 1,
-                                     (uintptr_t)entropy, bio, bio)
-            : bhash_tls13_new((uintptr_t)key, (uintptr_t)identity, sizeof(identity) - 1,
-                              (uintptr_t)entropy, bio, bio);
+        if (x509)
+            connection = bhash_tls13_server_new_x509((uintptr_t)&chain, 1,
+                (uintptr_t)(private_key + sizeof(ed25519_pkcs8_prefix)), (uintptr_t)entropy, bio, bio);
+        else if (server)
+            connection = bhash_tls13_server_new((uintptr_t)key, (uintptr_t)identity, sizeof(identity) - 1,
+                                               (uintptr_t)entropy, bio, bio);
+        else
+            connection = bhash_tls13_new((uintptr_t)key, (uintptr_t)identity, sizeof(identity) - 1,
+                                        (uintptr_t)entropy, bio, bio);
         require(connection != 0);
         if (establish(loop, connection, stop))
             break;
