@@ -222,6 +222,75 @@ EOF
     "$pki" pkcs12 -in bhash-direct.p12 -passin file:password -nokeys -cacerts -out direct-ca.pem
     cmp root.pem direct-ca.pem
 
+    mkdir hashed-trust empty-trust gap-trust canonical-trust
+    "$pki" req -x509 -new -key server.key -subj /CN=Root -out root-collision.pem
+    root_hash=$("$reference" x509 -in root.pem -noout -subject_hash)
+    [[ $("$reference" x509 -in root-collision.pem -noout -subject_hash) == "$root_hash" ]]
+    upper_hash=$("$reference" x509 -in upper.pem -noout -subject_hash)
+    ln -s ../root-collision.pem "hashed-trust/$root_hash.0"
+    ln -s ../root.pem "hashed-trust/$root_hash.1"
+    ln -s ../upper.pem "hashed-trust/$upper_hash.0"
+    ln -s ../root.pem "gap-trust/$root_hash.1"
+
+    auto_export -in pfx-leaf.pem -CApath hashed-trust -untrusted lower.pem -out bhash-capath.p12
+    "$reference" pkcs12 -export -chain -inkey server.key -in pfx-leaf.pem -no-CAfile -no-CAstore \
+        -CApath hashed-trust -untrusted lower.pem -passout file:password -out openssl-capath.p12
+    "$pki" pkcs12 -in openssl-capath.p12 -passin file:password -nokeys -out capath-bhash-certs.pem
+    cmp pfx-certs.pem capath-bhash-certs.pem
+    "$reference" pkcs12 -in bhash-capath.p12 -passin file:password -nokeys -out capath-openssl.pem
+    awk '/^-----BEGIN CERTIFICATE-----$/, /^-----END CERTIFICATE-----$/' capath-openssl.pem > capath-certs.pem
+    cmp pfx-certs.pem capath-certs.pem
+    auto_export -in pfx-leaf.pem -CAfile root.pem -CApath hashed-trust -untrusted lower.pem -out combined.p12
+    "$pki" pkcs12 -in combined.p12 -passin file:password -nokeys -out combined-certs.pem
+    cmp pfx-certs.pem combined-certs.pem
+    if auto_export -in server-root.pem -CApath gap-trust -out gap.p12; then
+        echo 'Accepted a CApath entry beyond a missing suffix' >&2
+        exit 1
+    fi
+    [[ ! -e gap.p12 ]]
+
+    # Exercise whitespace, mixed case, and DER sorting within an RDN.
+    "$reference" req -x509 -new -key root.key -days 30 \
+        -subj '/O=  Research   Group  /OU=LOOKUP+CN= Root   Name ' \
+        -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' \
+        -addext 'subjectKeyIdentifier=hash' -out canonical-trust/root.pem
+    "$reference" rehash canonical-trust
+    "$reference" x509 -req -in server.csr -CA canonical-trust/root.pem -CAkey root.key \
+        -set_serial 104 -days 25 -out canonical-leaf.pem \
+        -extfile <(printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'authorityKeyIdentifier=keyid')
+    auto_export -in canonical-leaf.pem -CApath canonical-trust -out canonical.p12
+    "$reference" pkcs12 -in canonical.p12 -passin file:password -nokeys -cacerts -out canonical-ca.pem
+    awk '/^-----BEGIN CERTIFICATE-----$/, /^-----END CERTIFICATE-----$/' canonical-ca.pem > canonical-cert.pem
+    cmp canonical-trust/root.pem canonical-cert.pem
+
+    # Populate a default bundle larger than the old certificate collection limit.
+    if [[ -r /etc/ssl/certs/ca-certificates.crt ]]; then
+        cat /etc/ssl/certs/ca-certificates.crt > default.pem
+    else
+        for ((i = 0; i < 100; i++)); do cat other-root.pem; done > default.pem
+    fi
+    cat root.pem >> default.pem
+    SSL_CERT_FILE=$PWD/default.pem SSL_CERT_DIR=$PWD/empty-trust \
+        auto_export -in pfx-leaf.pem -untrusted untrusted.pem -out default-file.p12
+    SSL_CERT_FILE=$PWD/default.pem SSL_CERT_DIR=$PWD/empty-trust \
+        "$reference" pkcs12 -export -chain -inkey server.key -in pfx-leaf.pem -untrusted untrusted.pem \
+        -passout file:password -out openssl-default.p12
+    "$pki" pkcs12 -in openssl-default.p12 -passin file:password -nokeys -out default-reference-certs.pem
+    cmp pfx-certs.pem default-reference-certs.pem
+    SSL_CERT_FILE=$PWD/other-root.pem SSL_CERT_DIR=$PWD/empty-trust:$PWD/hashed-trust \
+        auto_export -in pfx-leaf.pem -untrusted lower.pem -out default-dir.p12
+    for bundle in default-file default-dir; do
+        "$reference" pkcs12 -in "$bundle.p12" -passin file:password -nokeys -out "$bundle.pem"
+        awk '/^-----BEGIN CERTIFICATE-----$/, /^-----END CERTIFICATE-----$/' "$bundle.pem" > default-certs.pem
+        cmp pfx-certs.pem default-certs.pem
+    done
+    if SSL_CERT_FILE=$PWD/default.pem SSL_CERT_DIR=$PWD/hashed-trust \
+        auto_export -in pfx-leaf.pem -CAfile other-root.pem -untrusted untrusted.pem -out ambient.p12; then
+        echo 'Used default trust despite an explicit trust source' >&2
+        exit 1
+    fi
+    [[ ! -e ambient.p12 ]]
+
     cat lower.pem intermediate.pem > blocked-pathlen.pem
     "$reference" x509 -in pfx-leaf.pem -outform DER -out bad-chain.der
     flip_byte bad-chain.der "$(($(stat -c %s bad-chain.der) - 1))"

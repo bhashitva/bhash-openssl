@@ -636,8 +636,8 @@ bhash-openssl pkcs12 -in server.p12 -out imported-chain.pem -passin file:passwor
 bhash-openssl req -new -key server.p12 -passin file:password.txt -subj /CN=example.com -out server-pfx.csr
 ```
 
-Use `-chain` to build a path from the matching certificate to a self-signed
-root in `-CAfile`. Supply candidate intermediates in `-untrusted`, in any
+Use `-chain` to build a path from the matching certificate to a trusted
+self-signed root. Supply candidate intermediates in `-untrusted`, in any
 order. The bundle carries the selected intermediates and root in path order.
 Certificates in `-certfile` can still be appended explicitly.
 
@@ -647,12 +647,29 @@ bhash-openssl pkcs12 -export -chain -inkey server.key -in server-intermediate.cr
     -passout file:password.txt
 ```
 
-Chain building uses the explicit, local PEM trust file. The verifier checks
-SHA-256 certificate signatures with RSA PKCS#1 v1.5 or ECDSA P-256, along
-with certificate validity, issuer names and key identifiers, CA key usage,
-and path length constraints. Issuer and subject names match by DER encoding.
-The 32-certificate and 60,000-byte bounds also apply to the combined candidate
-set for chain building.
+`-CApath` reads a hashed PEM directory prepared by `openssl rehash`.
+Use it alone or with `-CAfile` to restrict trust to the supplied sources.
+With neither option, the CLI checks the Linux system bundle and
+`/etc/ssl/certs`. The first readable bundle is selected from
+`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`,
+and `/etc/ssl/cert.pem`. `SSL_CERT_FILE` and `SSL_CERT_DIR` override those
+defaults. `SSL_CERT_DIR` accepts a colon-separated list of hashed directories.
+
+```sh
+mkdir -p ca-directory
+cp root_ca.pem ca-directory/
+openssl rehash ca-directory
+bhash-openssl pkcs12 -export -chain -inkey server.key -in server-intermediate.crt \
+    -CApath ca-directory -untrusted intermediate.pem -out server-chain.p12 \
+    -passout file:password.txt
+```
+
+The verifier checks SHA-256 certificate signatures with RSA PKCS#1 v1.5 or
+ECDSA P-256, certificate validity, issuer names and key identifiers, CA key
+usage, and path length constraints. Issuer and subject names match by DER
+encoding. A trust file must be smaller than 4 MiB. Only matching trust-store
+candidates count toward the 32-certificate and 60,000-byte chain limits.
+[OpenSSL 3.5 trust store options](https://docs.openssl.org/3.5/man1/openssl-verification-options/#trusted-certificate-options)
 
 Import writes the key, matching certificate, and CA certificates to one PEM
 file. Use `-nocerts` for the key, `-nokeys` for certificates, and `-clcerts`
