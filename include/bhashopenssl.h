@@ -15,6 +15,7 @@ typedef uintptr_t bhash_tls13_session;
 typedef uintptr_t bhash_tls13_server_sessions;
 typedef uintptr_t bhash_tls13_server_replay_cache;
 typedef uintptr_t bhash_tls13_server_ticket_keyring;
+typedef uintptr_t bhash_epoll;
 
 bhash_bio bhash_bio_new(void);
 /* The caller keeps length bytes live until the view is freed. */
@@ -82,6 +83,57 @@ int64_t bhash_tcp_accept(int64_t listener);
 int64_t bhash_tcp_local_port(int64_t fd); /* Host-order port or -1. */
 /* Closes a raw fd. Returns 1 on success or -1 on error. */
 int64_t bhash_tcp_close(int64_t fd);
+
+enum {
+    BHASH_EPOLL_ADD = 1,
+    BHASH_EPOLL_DELETE = 2,
+    BHASH_EPOLL_MODIFY = 3,
+    BHASH_EPOLL_READ = 1,
+    BHASH_EPOLL_WRITE = 4,
+    BHASH_EPOLL_ERROR = 8,
+    BHASH_EPOLL_HANGUP = 16,
+    BHASH_EPOLL_PEER_CLOSED = 8192,
+    BHASH_EPOLL_INTERRUPTED = -9
+};
+typedef struct {
+    uint64_t token;
+    uint64_t events;
+} bhash_epoll_event;
+/*
+ * Level-triggered epoll loop. batch_capacity is 1 to 4096 and caps one
+ * wait's event batch. It does not limit the number of watched fds.
+ * Serialize loop operations. Freeing the loop leaves watched fds open.
+ */
+bhash_epoll bhash_epoll_new(int64_t batch_capacity);
+void bhash_epoll_free(bhash_epoll loop);
+/*
+ * Add, modify, or delete a watch. Accepted interest bits are READ, WRITE,
+ * and PEER_CLOSED. ERROR and HANGUP may arrive independently of interests.
+ * The kernel returns the supplied token with each event. Returns 1 or -1.
+ */
+int64_t bhash_epoll_ctl(bhash_epoll loop, int64_t operation, int64_t fd,
+                        uint64_t interests, uint64_t token);
+/*
+ * Wait for up to capacity events. timeout_ms is -1 for indefinite wait or
+ * a nonnegative millisecond timeout. Returns an event count, 0 on timeout,
+ * INTERRUPTED on EINTR, or -1 on error.
+ */
+int64_t bhash_epoll_wait(bhash_epoll loop, bhash_epoll_event *events, int64_t capacity,
+                         int64_t timeout_ms);
+/*
+ * Watch a TLS connection's nonblocking TCP BIO. Pass result = 0 for initial
+ * registration or the last TLS operation result to select a WANT direction.
+ * Queued ciphertext enables WRITE, and PEER_CLOSED is always monitored.
+ * Delete the watch before freeing the connection or its BIO. Returns 1 or -1.
+ */
+int64_t bhash_tls13_epoll_ctl(bhash_epoll loop, int64_t operation, bhash_tls13 connection,
+                              int64_t result, uint64_t interests, uint64_t token);
+/*
+ * Advance an already registered handshake and update its interest mask.
+ * Returns the same results as bhash_tls13_step or -1 on an epoll error.
+ * The application drives data operations and deletes completed watches.
+ */
+int64_t bhash_tls13_epoll_step(bhash_epoll loop, bhash_tls13 connection, uint64_t token);
 
 /* Accepts memory BIOs. Returns an owning handle or zero on failure or EOF. */
 bhash_pem bhash_pem_read(bhash_bio bio);

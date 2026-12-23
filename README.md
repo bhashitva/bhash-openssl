@@ -469,6 +469,28 @@ unsent plaintext. Retry `bhash_tls13_shutdown` on `WANT_WRITE` until it returns
 waiting for the next ClientHello. Raw nonblocking BIO I/O uses
 `BHASH_BIO_WANT_READ` and `BHASH_BIO_WANT_WRITE` for the same readiness events.
 
+## epoll event loop
+
+Create a level-triggered loop with `bhash_epoll_new`. Register listeners
+or pending TCP connections with `bhash_epoll_ctl` and established TCP BIOs
+attached to TLS with `bhash_tls13_epoll_ctl`. Assign a distinct token to each
+watch so events returned by `bhash_epoll_wait` can be routed to the right
+connection. The wait capacity limits each returned batch. The loop leaves
+descriptor ownership with the caller. [Linux epoll](https://man7.org/linux/man-pages/man7/epoll.7.html)
+
+Register a new TLS connection with result 0 and read interest. Pending output
+also enables write interest. On readiness, call `bhash_tls13_epoll_step` to
+advance the handshake and update its watch. For application operations, drive
+the connection until it returns a WANT status and pass that result to
+`bhash_tls13_epoll_ctl` with `BHASH_EPOLL_MODIFY`. Drain any buffered plaintext
+before waiting for another socket event. Process error and hangup events
+through the connection to distinguish `close_notify` from truncation. Delete
+the watch before freeing the TLS connection and its BIO.
+
+The loopback test drives four concurrent connections in one loop, with Bhash
+acting as both TLS client and server. One peer delays its handshake until
+another connection has finished.
+
 ## Build and verify
 
 On Linux x86-64, install a JDK 17 or newer, LLVM Clang 18, GNU binutils, and a C

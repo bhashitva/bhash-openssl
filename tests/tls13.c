@@ -2082,6 +2082,10 @@ static SSL_SESSION *mutual_tls_handshake(X509 *server_leaf, X509 *server_ca,
     result = SSL_do_handshake(client);
     if (result != 1)
         ERR_print_errors_fp(stderr);
+    if (SSL_session_reused(client) != expect_reused)
+        fprintf(stderr, "mTLS resumption expected %d, got %d (offered=%d early=%d alert=%d clock_offset=%lld)\n",
+                expect_reused, SSL_session_reused(client), ticket && ticket->offered, tried_early,
+                expected_alert, (long long)clock_offset);
     assert(result == 1 && SSL_session_reused(client) == expect_reused && SSL_get_verify_result(client) == X509_V_OK);
     if (tried_early)
         assert(SSL_get_early_data_status(client) == (expect_early ? SSL_EARLY_DATA_ACCEPTED : SSL_EARLY_DATA_REJECTED));
@@ -3290,16 +3294,8 @@ static void tcp_ipv6_checks(void)
     puts("Nonblocking IPv6 loopback connect, listen, and accept passed");
 }
 
-static unsigned int loopback_tls_round(X509 *leaf, X509 *anchor, EVP_PKEY *key,
-                                       const unsigned char seed[32], time_t now, int bhash_server,
-                                       int truncate, int nonblocking)
+static SSL_CTX *loopback_context(X509 *leaf, X509 *anchor, EVP_PKEY *key, int bhash_server)
 {
-    int pair[2];
-    if (nonblocking)
-        bhash_loopback_pair(pair, bhash_server);
-    else
-        loopback_pair(pair);
-    const int local = pair[bhash_server], peer = pair[!bhash_server];
     SSL_CTX *ctx = SSL_CTX_new(bhash_server ? TLS_client_method() : TLS_server_method());
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
@@ -3311,47 +3307,49 @@ static unsigned int loopback_tls_round(X509 *leaf, X509 *anchor, EVP_PKEY *key,
     } else {
         assert(SSL_CTX_use_certificate(ctx, leaf) == 1 && SSL_CTX_use_PrivateKey(ctx, key) == 1);
     }
-    unsigned char payload[40000], received[sizeof(payload)];
-    random_bytes(payload, sizeof(payload));
-    pid_t child = fork();
-    assert(child >= 0);
-    if (child == 0) {
-        assert(close(local) == 0);
-        SSL *ssl = SSL_new(ctx);
-        assert(ssl && SSL_set_fd(ssl, peer) == 1);
-        if (bhash_server) {
-            assert(SSL_set1_host(ssl, "server.example.test") == 1);
-            assert(SSL_set_tlsext_host_name(ssl, "server.example.test") == 1);
-        }
-        int connected = bhash_server ? SSL_connect(ssl) : SSL_accept(ssl);
-        if (connected != 1)
-            ERR_print_errors_fp(stderr);
-        assert(connected == 1 && SSL_version(ssl) == TLS1_3_VERSION);
-        for (size_t offset = 0; offset < sizeof(received);) {
-            size_t count = 0;
-            assert(SSL_read_ex(ssl, received + offset, sizeof(received) - offset, &count) == 1 && count > 0);
-            offset += count;
-        }
-        assert(memcmp(received, payload, sizeof(payload)) == 0);
-        size_t sent = 0;
-        assert(SSL_write_ex(ssl, received, sizeof(received), &sent) == 1 && sent == sizeof(received));
-        if (truncate) {
-            const unsigned char incomplete_header[] = {23, 3};
-            assert(send(peer, incomplete_header, sizeof(incomplete_header), 0) == sizeof(incomplete_header));
-        } else {
-            unsigned char byte;
-            int result = SSL_read(ssl, &byte, 1);
-            assert(result == 0 && SSL_get_error(ssl, result) == SSL_ERROR_ZERO_RETURN);
-            assert(SSL_shutdown(ssl) == 1);
-        }
-        SSL_free(ssl);
-        assert(close(peer) == 0);
-        _exit(0);
-    }
+    return ctx;
+}
 
+static void openssl_loopback_echo(SSL_CTX *ctx, int peer, int bhash_server, int truncate,
+                                  const unsigned char *payload, size_t length)
+{
+    SSL *ssl = SSL_new(ctx);
+    assert(ssl && SSL_set_fd(ssl, peer) == 1);
+    if (bhash_server) {
+        assert(SSL_set1_host(ssl, "server.example.test") == 1);
+        assert(SSL_set_tlsext_host_name(ssl, "server.example.test") == 1);
+    }
+    int connected = bhash_server ? SSL_connect(ssl) : SSL_accept(ssl);
+    if (connected != 1)
+        ERR_print_errors_fp(stderr);
+    assert(connected == 1 && SSL_version(ssl) == TLS1_3_VERSION);
+    unsigned char *received = malloc(length);
+    assert(received);
+    for (size_t offset = 0; offset < length;) {
+        size_t count = 0;
+        assert(SSL_read_ex(ssl, received + offset, length - offset, &count) == 1 && count > 0);
+        offset += count;
+    }
+    assert(memcmp(received, payload, length) == 0);
+    size_t sent = 0;
+    assert(SSL_write_ex(ssl, received, length, &sent) == 1 && sent == length);
+    if (truncate) {
+        const unsigned char incomplete_header[] = {23, 3};
+        assert(send(peer, incomplete_header, sizeof(incomplete_header), 0) == sizeof(incomplete_header));
+    } else {
+        unsigned char byte;
+        int result = SSL_read(ssl, &byte, 1);
+        assert(result == 0 && SSL_get_error(ssl, result) == SSL_ERROR_ZERO_RETURN);
+        assert(SSL_shutdown(ssl) == 1);
+    }
+    free(received);
+    SSL_free(ssl);
     assert(close(peer) == 0);
-    bhash_bio socket_bio = bhash_bio_new_tcp(local, 1);
-    assert(socket_bio);
+}
+
+static bhash_tls13 loopback_connection(X509 *leaf, X509 *anchor, const unsigned char seed[32],
+                                       time_t now, int bhash_server, bhash_bio socket_bio)
+{
     unsigned char entropy[64], *der = NULL;
     random_bytes(entropy, sizeof(entropy));
     int der_size = i2d_X509(bhash_server ? leaf : anchor, &der);
@@ -3366,6 +3364,34 @@ static unsigned int loopback_tls_round(X509 *leaf, X509 *anchor, EVP_PKEY *key,
     OPENSSL_free(der);
     OPENSSL_cleanse(entropy, sizeof(entropy));
     assert(tls);
+    return tls;
+}
+
+static unsigned int loopback_tls_round(X509 *leaf, X509 *anchor, EVP_PKEY *key,
+                                       const unsigned char seed[32], time_t now, int bhash_server,
+                                       int truncate, int nonblocking)
+{
+    int pair[2];
+    if (nonblocking)
+        bhash_loopback_pair(pair, bhash_server);
+    else
+        loopback_pair(pair);
+    const int local = pair[bhash_server], peer = pair[!bhash_server];
+    SSL_CTX *ctx = loopback_context(leaf, anchor, key, bhash_server);
+    unsigned char payload[40000], received[sizeof(payload)];
+    random_bytes(payload, sizeof(payload));
+    pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        assert(close(local) == 0);
+        openssl_loopback_echo(ctx, peer, bhash_server, truncate, payload, sizeof(payload));
+        _exit(0);
+    }
+
+    assert(close(peer) == 0);
+    bhash_bio socket_bio = bhash_bio_new_tcp(local, 1);
+    assert(socket_bio);
+    bhash_tls13 tls = loopback_connection(leaf, anchor, seed, now, bhash_server, socket_bio);
     unsigned int wants = 0;
     int64_t result;
     do {
@@ -3407,6 +3433,159 @@ static unsigned int loopback_tls_round(X509 *leaf, X509 *anchor, EVP_PKEY *key,
     int status;
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     return wants;
+}
+
+enum loopback_stage { LOOP_HANDSHAKE, LOOP_SEND, LOOP_RECEIVE, LOOP_SHUTDOWN, LOOP_CLOSE, LOOP_DONE };
+
+struct epoll_peer {
+    bhash_tls13 tls;
+    bhash_bio bio;
+    int fd;
+    pid_t child;
+    uint64_t token;
+    enum loopback_stage stage;
+    size_t sent;
+    size_t received;
+    unsigned char payload[20000];
+    unsigned char response[20000];
+};
+
+static void drive_epoll_peer(bhash_epoll loop, struct epoll_peer *peer)
+{
+    for (;;) {
+        int64_t result;
+        switch (peer->stage) {
+        case LOOP_HANDSHAKE:
+            result = bhash_tls13_epoll_step(loop, peer->tls, peer->token);
+            if (result == BHASH_TLS13_WANT_READ || result == BHASH_TLS13_WANT_WRITE)
+                return;
+            assert(result == 1);
+            peer->stage = LOOP_SEND;
+            continue;
+        case LOOP_SEND:
+            result = bhash_tls13_write(peer->tls, (uintptr_t)(peer->payload + peer->sent),
+                                       sizeof(peer->payload) - peer->sent);
+            if (result > 0) {
+                peer->sent += (size_t)result;
+                if (peer->sent == sizeof(peer->payload))
+                    peer->stage = LOOP_RECEIVE;
+                continue;
+            }
+            break;
+        case LOOP_RECEIVE:
+            result = bhash_tls13_read(peer->tls, (uintptr_t)(peer->response + peer->received),
+                                      sizeof(peer->response) - peer->received);
+            if (result > 0) {
+                peer->received += (size_t)result;
+                if (peer->received == sizeof(peer->response)) {
+                    assert(memcmp(peer->response, peer->payload, sizeof(peer->payload)) == 0);
+                    peer->stage = LOOP_SHUTDOWN;
+                }
+                continue;
+            }
+            break;
+        case LOOP_SHUTDOWN:
+            result = bhash_tls13_shutdown(peer->tls);
+            if (result == 1) {
+                peer->stage = LOOP_CLOSE;
+                continue;
+            }
+            break;
+        case LOOP_CLOSE:
+            result = bhash_tls13_read(peer->tls, (uintptr_t)peer->response, 1);
+            if (result == BHASH_TLS13_CLOSED) {
+                assert(bhash_tls13_epoll_ctl(loop, BHASH_EPOLL_DELETE, peer->tls, 0, 0, 0) == 1);
+                bhash_tls13_free(peer->tls);
+                bhash_bio_free(peer->bio);
+                peer->stage = LOOP_DONE;
+                return;
+            }
+            break;
+        default:
+            assert(0);
+            return;
+        }
+        assert(result == BHASH_TLS13_WANT_READ || result == BHASH_TLS13_WANT_WRITE);
+        assert(bhash_tls13_epoll_ctl(loop, BHASH_EPOLL_MODIFY, peer->tls, result,
+                                    BHASH_EPOLL_READ, peer->token) == 1);
+        return;
+    }
+}
+
+static void epoll_loopback_checks(X509 *server_leaf, X509 *peer_leaf, X509 *anchor,
+                                   EVP_PKEY *peer_key, const unsigned char seed[32], time_t now)
+{
+    enum { peers = 4 };
+    const uint64_t token_base = UINT64_C(0x8000000000000100);
+    struct epoll_peer connections[peers] = {0};
+    SSL_CTX *contexts[2] = {loopback_context(peer_leaf, anchor, peer_key, 0),
+                            loopback_context(NULL, anchor, NULL, 1)};
+    int gate[2];
+    assert(pipe(gate) == 0);
+    bhash_epoll loop = bhash_epoll_new(2);
+    assert(loop);
+    for (int i = 0; i < peers; i++) {
+        int bhash_server = i % 2;
+        int pair[2];
+        bhash_loopback_pair(pair, bhash_server);
+        struct epoll_peer *connection = &connections[i];
+        int peer = pair[!bhash_server];
+        connection->fd = pair[bhash_server];
+        connection->token = token_base + (uint64_t)i;
+        random_bytes(connection->payload, sizeof(connection->payload));
+        connection->child = fork();
+        assert(connection->child >= 0);
+        if (connection->child == 0) {
+            bhash_epoll_free(loop);
+            for (int j = 0; j <= i; j++)
+                assert(close(connections[j].fd) == 0);
+            assert(close(gate[1]) == 0);
+            if (i == 0) {
+                unsigned char signal_byte;
+                assert(read(gate[0], &signal_byte, 1) == 1);
+            }
+            assert(close(gate[0]) == 0);
+            openssl_loopback_echo(contexts[bhash_server], peer, bhash_server, 0,
+                                  connection->payload, sizeof(connection->payload));
+            _exit(0);
+        }
+        assert(close(peer) == 0);
+        connection->bio = bhash_bio_new_tcp(connection->fd, 1);
+        assert(connection->bio);
+        connection->tls = loopback_connection(server_leaf, anchor, seed, now, bhash_server, connection->bio);
+        assert(bhash_tls13_epoll_ctl(loop, BHASH_EPOLL_ADD, connection->tls, 0,
+                                    BHASH_EPOLL_READ, connection->token) == 1);
+    }
+    assert(close(gate[0]) == 0);
+    int completed = 0;
+    for (int batches = 0; completed < peers; batches++) {
+        assert(batches < 10000);
+        bhash_epoll_event events[2];
+        int64_t count = bhash_epoll_wait(loop, events, 2, 10000);
+        if (count == BHASH_EPOLL_INTERRUPTED)
+            continue;
+        assert(count > 0 && count <= 2);
+        for (int64_t i = 0; i < count; i++) {
+            uint64_t index = events[i].token - token_base;
+            assert(index < peers && events[i].events != 0);
+            struct epoll_peer *peer = &connections[index];
+            assert(peer->stage != LOOP_DONE);
+            drive_epoll_peer(loop, peer);
+            if (peer->stage == LOOP_DONE && completed++ == 0) {
+                // The first connection cannot proceed until another has finished.
+                assert(index != 0 && write(gate[1], "x", 1) == 1 && close(gate[1]) == 0);
+            }
+        }
+    }
+    for (int i = 0; i < peers; i++) {
+        int status;
+        assert(waitpid(connections[i].child, &status, 0) == connections[i].child &&
+               WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    bhash_epoll_free(loop);
+    SSL_CTX_free(contexts[0]);
+    SSL_CTX_free(contexts[1]);
+    puts("epoll multiplexed four OpenSSL TLS 1.3 loopback connections with both Bhash roles and a stalled peer");
 }
 
 static void x509_server_checks(int native_only)
@@ -3461,6 +3640,7 @@ static void x509_server_checks(int native_only)
         loopback_tls_round(direct, anchor, key, seed, now, 1, 0, 1);
         loopback_tls_round(tcp_rsa_leaf, anchor, issuer_key, seed, now, 0, 1, 1);
         puts("OpenSSL loopback TLS 1.3 passed with Bhash TCP connect, listen and accept");
+        epoll_loopback_checks(direct, tcp_rsa_leaf, anchor, issuer_key, seed, now);
         X509 *client_ca = make_cert(issuer_key, NULL, issuer_key, 60, now - 3600, now + 3600, NULL, NULL);
         X509 *client = make_cert(root_key, client_ca, issuer_key, 61, now - 3600, now + 3600, NULL, "clientAuth");
         stateless_ticket_rotation_checks(direct, anchor, seed, client_ca, client, root_key, now);
@@ -3475,6 +3655,7 @@ static void x509_server_checks(int native_only)
         assert(loopback_tls_round(tcp_rsa_leaf, anchor, issuer_key, seed, now, 0, 0, 1) == 3u);
         assert(loopback_tls_round(direct, anchor, key, seed, now, 1, 0, 1) == 3u);
         assert(!tcp_interrupt_once);
+        epoll_loopback_checks(direct, tcp_rsa_leaf, anchor, issuer_key, seed, now);
         limit_tcp_transfer = 0;
         tcp_inject_wants = 0;
         puts("TCP BIO WANT_READ and WANT_WRITE retries, fragmented records, short sends, and EINTR passed");

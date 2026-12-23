@@ -131,6 +131,22 @@ int bhash_smoke_main(void)
     int64_t listener = bhash_tcp_listen(&endpoint, 1);
     assert(listener >= 0 && bhash_tcp_local_port(listener) > 0);
     assert(bhash_tcp_accept(listener) == BHASH_TCP_WANT_READ);
+    bhash_epoll loop = bhash_epoll_new(1);
+    bhash_epoll_event event;
+    assert(loop && bhash_epoll_ctl(loop, BHASH_EPOLL_ADD, listener, BHASH_EPOLL_READ, 1) == 1);
+    assert(bhash_epoll_wait(loop, &event, 1, 0) == 0);
+    bhash_tcp_endpoint peer = endpoint;
+    peer.port = (uint16_t)bhash_tcp_local_port(listener);
+    int64_t client;
+    int64_t connecting = bhash_tcp_connect(&peer, &client);
+    assert(connecting == 1 || connecting == BHASH_TCP_WANT_WRITE);
+    assert(bhash_epoll_wait(loop, &event, 1, 1000) == 1);
+    assert(event.token == 1 && (event.events & BHASH_EPOLL_READ) != 0);
+    int64_t accepted = bhash_tcp_accept(listener);
+    assert(accepted >= 0 && bhash_tcp_connect_finish(client) == 1);
+    assert(bhash_tcp_close(accepted) == 1 && bhash_tcp_close(client) == 1);
+    assert(bhash_epoll_ctl(loop, BHASH_EPOLL_DELETE, listener, 0, 0) == 1);
+    bhash_epoll_free(loop);
     assert(bhash_tcp_close(listener) == 1);
     return 0;
 }
