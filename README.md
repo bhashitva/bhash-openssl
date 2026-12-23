@@ -618,20 +618,31 @@ through each update, and tracks increasing CRL numbers. A failed output file
 write can leave a reserved certificate serial or CRL number in the database.
 Revocation checks still run explicitly through the CLI.
 
-### Password-protected PKCS#12 keys
+### Password-protected PKCS#12 bundles
 
 Pass the path to a private password file using `file:`. The file contains
-one line with 1–63 printable ASCII characters. Export creates an encrypted
-key-only archive. Import accepts a single RSA-2048 private key from a supported
-archive, including an OpenSSL archive that also carries certificates.
-`-noenc` explicitly requests an unencrypted PEM export. Both commands create
-private files with mode `0600`.
+one line with 1–63 printable ASCII characters. Export accepts one RSA-2048
+private key, its matching certificate with `-in`, and a PEM bundle of
+additional CA certificates with `-certfile`. Supply the full chain you want
+to carry in PEM order, including the root if needed. Omit both certificate
+options for a key-only archive.
 
 ```sh
-bhash-openssl pkcs12 -export -inkey server.key -out server.p12 -passout file:password.txt
-bhash-openssl pkcs12 -in server.p12 -out imported.key -passin file:password.txt -noenc
+cat intermediate.pem root_ca.pem > ca-chain.pem
+bhash-openssl pkcs12 -export -inkey server.key -in server-intermediate.crt \
+    -certfile ca-chain.pem -out server.p12 -passout file:password.txt
+bhash-openssl pkcs12 -in server.p12 -out identity.pem -passin file:password.txt -noenc
+bhash-openssl pkcs12 -in server.p12 -out imported-chain.pem -passin file:password.txt -nokeys -cacerts
 bhash-openssl req -new -key server.p12 -passin file:password.txt -subj /CN=example.com -out server-pfx.csr
 ```
+
+Import writes the key, matching certificate, and CA certificates to one PEM
+file. Use `-nocerts` for the key, `-nokeys` for certificates, and `-clcerts`
+or `-cacerts` to select the leaf or CA certificates. `-noenc` is required
+when writing an unencrypted PEM key. Archives and PEM outputs containing
+private keys are created with mode `0600`. A bundle can carry up to 32
+distinct certificates and 60,000 bytes of certificate DER. The PFX input and
+each PEM input file must be smaller than 64 KiB.
 
 `req`, `x509 -req`, `crl`, and `ca -gencrl` also use PKCS#12 keys
 directly when given `-passin`. This profile uses DER PKCS#12 with

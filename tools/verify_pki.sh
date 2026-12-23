@@ -153,14 +153,63 @@ EOF
     "$pki" pkcs12 -export -inkey server.key -passout file:password -out bhash.p12
     [[ $(stat -c %a bhash.p12) == 600 ]]
     "$reference" pkcs12 -in bhash.p12 -passin file:password -nocerts -noenc -out openssl-import.key
-    "$reference" pkcs12 -export -inkey server.key -in server-intermediate.pem \
-        -certfile intermediate.pem -passout file:password -out openssl.p12
+    # Include two intermediates and the root, with an EC signer on the leaf.
+    "$pki" x509 -req -in intermediate.csr -CA root.pem -CAkey root.key -out upper.pem \
+        -extfile <(printf 'basicConstraints=critical,CA:TRUE,pathlen:1\n')
+    "$reference" genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out lower.key
+    "$reference" req -new -key lower.key -subj '/CN=Lower CA' -out lower.csr
+    "$reference" x509 -req -in lower.csr -CA upper.pem -CAkey intermediate.key -set_serial 101 \
+        -out lower.pem -days 30 -extfile <(printf '%s\n' 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+            'keyUsage=critical,keyCertSign,cRLSign' 'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid')
+    "$reference" x509 -req -in server.csr -CA lower.pem -CAkey lower.key -set_serial 102 \
+        -out pfx-leaf.pem -days 30 -extfile <(printf '%s\n' 'basicConstraints=critical,CA:FALSE' \
+            'keyUsage=critical,digitalSignature' 'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid' \
+            'subjectAltName=DNS:example.com,IP:127.0.0.1')
+    cat lower.pem upper.pem root.pem > pfx-ca.pem
+    cat pfx-leaf.pem pfx-ca.pem > pfx-certs.pem
+    "$reference" pkcs12 -export -inkey server.key -in pfx-leaf.pem \
+        -certfile pfx-ca.pem -passout file:password -out openssl.p12
     "$pki" pkcs12 -in openssl.p12 -passin file:password -noenc -out bhash-import.key
     [[ $(stat -c %a bhash-import.key) == 600 ]]
+    awk '/^-----BEGIN CERTIFICATE-----$/, /^-----END CERTIFICATE-----$/' bhash-import.key > bhash-certs.pem
+    cmp pfx-certs.pem bhash-certs.pem
+    "$pki" pkcs12 -in openssl.p12 -passin file:password -nokeys -cacerts -out bhash-ca.pem
+    "$pki" pkcs12 -in openssl.p12 -passin file:password -nokeys -clcerts -out bhash-leaf.pem
+    cmp pfx-ca.pem bhash-ca.pem
+    cmp pfx-leaf.pem bhash-leaf.pem
+    "$reference" verify -x509_strict -CAfile root.pem -untrusted bhash-ca.pem bhash-leaf.pem
+    "$pki" pkcs12 -in openssl.p12 -passin file:password -noenc -nocerts -out bhash-key-only.pem
+    if grep -q 'BEGIN CERTIFICATE' bhash-key-only.pem; then
+        echo 'A certificate was emitted with -nocerts' >&2
+        exit 1
+    fi
+    "$pki" pkcs12 -export -inkey server.key -in pfx-leaf.pem -certfile pfx-ca.pem \
+        -passout file:password -out bhash-chain.p12
+    "$reference" pkcs12 -in bhash-chain.p12 -passin file:password -nocerts -noenc -out openssl-chain.key
+    "$reference" pkcs12 -in bhash-chain.p12 -passin file:password -nokeys -clcerts -out openssl-leaf.pem
+    "$reference" pkcs12 -in bhash-chain.p12 -passin file:password -nokeys -cacerts -out openssl-ca.pem
+    awk '/^-----BEGIN CERTIFICATE-----$/, /^-----END CERTIFICATE-----$/' openssl-leaf.pem > openssl-leaf-only.pem
+    awk '/^-----BEGIN CERTIFICATE-----$/, /^-----END CERTIFICATE-----$/' openssl-ca.pem > openssl-ca-only.pem
+    cmp pfx-leaf.pem openssl-leaf-only.pem
+    cmp pfx-ca.pem openssl-ca-only.pem
+    "$reference" verify -x509_strict -CAfile root.pem -untrusted openssl-ca-only.pem openssl-leaf-only.pem
+    if "$pki" pkcs12 -export -inkey root.key -in pfx-leaf.pem -certfile pfx-ca.pem \
+        -passout file:password -out mismatch.p12; then
+        echo 'Accepted a leaf certificate for a different private key' >&2
+        exit 1
+    fi
+    [[ ! -e mismatch.p12 ]]
+    { cat pfx-ca.pem; printf '%s\n' '-----BEGIN CERTIFICATE-----'; } > malformed-chain.pem
+    if "$pki" pkcs12 -export -inkey server.key -in pfx-leaf.pem -certfile malformed-chain.pem \
+        -passout file:password -out malformed.p12; then
+        echo 'Accepted a truncated certificate in the CA bundle' >&2
+        exit 1
+    fi
+    [[ ! -e malformed.p12 ]]
     "$reference" pkey -in server.key -pubout -out expected.pub
-    for name in openssl-import bhash-import; do
-        "$reference" pkey -in "$name.key" -check -noout
-        "$reference" pkey -in "$name.key" -pubout -out actual.pub
+    for key in openssl-import.key openssl-chain.key bhash-import.key bhash-key-only.pem; do
+        "$reference" pkey -in "$key" -check -noout
+        "$reference" pkey -in "$key" -pubout -out actual.pub
         cmp expected.pub actual.pub
     done
     "$pki" req -new -key openssl.p12 -passin file:password -subj /CN=Pkcs12 -out pfx.csr
