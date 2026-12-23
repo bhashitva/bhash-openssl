@@ -17,7 +17,21 @@ __declspec(dllimport) void *__stdcall LocalFree(void *memory);
 __declspec(dllimport) long __stdcall BCryptGenRandom(void *algorithm,
     unsigned char *buffer, unsigned long size, unsigned long flags);
 
+struct file_time {
+    uint32_t low;
+    uint32_t high;
+};
+__declspec(dllimport) void __stdcall GetSystemTimeAsFileTime(struct file_time *);
+
 #define require(condition) do { if (!(condition)) ExitProcess(__LINE__); } while (0)
+
+static int64_t unix_time(void)
+{
+    struct file_time time;
+    GetSystemTimeAsFileTime(&time);
+    uint64_t ticks = ((uint64_t)time.high << 32) | time.low;
+    return (int64_t)(ticks / 10000000) - INT64_C(11644473600);
+}
 
 static unsigned long read_fixture(const wchar_t *name, unsigned char *bytes, unsigned long capacity)
 {
@@ -128,7 +142,8 @@ _Noreturn void bhash_windows_peer_start(void)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && argc >= 2);
     int server = argv[1][0] == L's';
-    int x509 = server && argc == 3 && argv[2][0] == L'x';
+    int mtls = server && argc == 3 && argv[2][0] == L'm';
+    int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
     int native_client = argv[1][0] == L'p';
     unsigned port = 0;
     if (!server) {
@@ -150,11 +165,19 @@ _Noreturn void bhash_windows_peer_start(void)
     };
     unsigned char private_key[sizeof(ed25519_pkcs8_prefix) + 32 + 1];
     bhash_tls13_der_certificate chain = {(uintptr_t)certificate, 0};
+    static unsigned char client_ca[8193];
+    unsigned long client_ca_length = 0;
+    unsigned char expected_fingerprint[33], fingerprint[32];
     if (x509) {
         chain.length = read_fixture(L"server.der", certificate, sizeof(certificate));
         require(read_fixture(L"server-key.der", private_key, sizeof(private_key)) == sizeof(private_key) - 1);
         for (size_t i = 0; i < sizeof(ed25519_pkcs8_prefix); i++)
             require(private_key[i] == ed25519_pkcs8_prefix[i]);
+    }
+    if (mtls) {
+        client_ca_length = read_fixture(L"root.der", client_ca, sizeof(client_ca));
+        require(read_fixture(L"client.sha256", expected_fingerprint, sizeof(expected_fingerprint)) ==
+                sizeof(fingerprint));
     }
     uint64_t stop = GetTickCount64() + 15000;
     int64_t listener = -1;
@@ -187,14 +210,24 @@ _Noreturn void bhash_windows_peer_start(void)
             connection = bhash_tls13_new((uintptr_t)key, (uintptr_t)identity, sizeof(identity) - 1,
                                         (uintptr_t)entropy, bio, bio);
         require(connection != 0);
+        if (mtls)
+            require(bhash_tls13_server_require_client_cert(connection, (uintptr_t)client_ca,
+                client_ca_length, unix_time()) == 1);
         if (establish(loop, connection, stop))
             break;
+        if (mtls)
+            require(bhash_tls13_server_client_cert_sha256(connection, (uintptr_t)fingerprint) == 0);
         bhash_tls13_free(connection);
         bhash_bio_free(bio);
         require(server && GetTickCount64() < stop);
     }
     if (listener >= 0)
         require(bhash_tcp_close(listener) == 1);
+    if (mtls) {
+        require(bhash_tls13_server_client_cert_sha256(connection, (uintptr_t)fingerprint) == 1);
+        for (size_t i = 0; i < sizeof(fingerprint); i++)
+            require(fingerprint[i] == expected_fingerprint[i]);
+    }
     if (server) {
         read_prefix(connection, "ping", 4, stop);
         static const char reply[] = "windows-bhash-server\n";

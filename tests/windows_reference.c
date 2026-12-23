@@ -73,8 +73,19 @@ static void retry_ssl(int error, uint64_t deadline)
     retry_before(deadline);
 }
 
+enum loopback_check { LOOPBACK_OK, WRONG_HOST, MISSING_CLIENT_CERT };
+
+static int received_alert;
+
+static void record_alert(const void *ssl, int event, int value)
+{
+    (void)ssl;
+    if (event == 0x4004) // SSL_CB_READ_ALERT
+        received_alert = value;
+}
+
 static void exchange_loopback(void *ssl_library, void *client, unsigned port,
-                              const char *hostname, int expect_mismatch)
+                              const char *hostname, enum loopback_check check)
 {
     IMPORT(ssl_library, SSL_set_fd, int (*SSL_set_fd)(void *, int));
     IMPORT(ssl_library, SSL_do_handshake, int (*SSL_do_handshake)(void *));
@@ -105,17 +116,34 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
     int result;
     while ((result = SSL_do_handshake(client)) != 1) {
         int error = SSL_get_error(client, result);
-        if (expect_mismatch && error == 1) { // SSL_ERROR_SSL
+        if (check == WRONG_HOST && error == 1) { // SSL_ERROR_SSL
             require(SSL_get_verify_result(client) == 62); // X509_V_ERR_HOSTNAME_MISMATCH
             require(bhash_tcp_close(socket) == 1);
             return;
         }
         retry_ssl(error, deadline);
     }
-    require(!expect_mismatch && SSL_version(client) == 0x0304);
+    require(check != WRONG_HOST && SSL_version(client) == 0x0304);
     require(SSL_session_reused(client) == (hostname == NULL));
     if (hostname)
         require(SSL_get0_peer_certificate(client) && SSL_get_verify_result(client) == 0);
+
+    if (check == MISSING_CLIENT_CERT) {
+        // The client finishes sending its flight before the server checks its Certificate message.
+        char byte;
+        for (;;) {
+            result = SSL_read(client, &byte, 1);
+            require(result <= 0);
+            int error = SSL_get_error(client, result);
+            if (error == 1) { // SSL_ERROR_SSL
+                require(received_alert == 0x0274); // Fatal certificate_required
+                break;
+            }
+            retry_ssl(error, deadline);
+        }
+        require(bhash_tcp_close(socket) == 1);
+        return;
+    }
 
     static const char request[] = "ping";
     while ((result = SSL_write(client, request, sizeof(request) - 1)) <= 0)
@@ -148,7 +176,8 @@ _Noreturn void bhash_windows_reference_start(void)
 {
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    require(argv && (argc == 3 || argc == 4 || (argc == 5 && argv[4][0] == L'x')));
+    require(argv && (argc == 3 || argc == 4 ||
+        (argc == 5 && (argv[4][0] == L'x' || argv[4][0] == L'm'))));
     void *crypto_library = LoadLibraryExW(argv[1], NULL, 0x1100);
     void *ssl_library = LoadLibraryExW(argv[2], NULL, 0x1100);
     require(crypto_library && ssl_library);
@@ -194,15 +223,35 @@ _Noreturn void bhash_windows_reference_start(void)
         require(SSL_CTX_load_verify_file(context, "root.pem") == 1);
         SSL_CTX_set_verify(context, 1, NULL); // SSL_VERIFY_PEER
         unsigned port = parse_port(argv[3]);
-        const char *hosts[] = {"wrong.example.test", "server.example.test"};
-        for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); i++) {
-            void *client = SSL_new(context);
-            require(client);
-            SSL_set_connect_state(client);
-            exchange_loopback(ssl_library, client, port, hosts[i], i == 0);
-            SSL_free(client);
-            ERR_clear_error();
+        int mtls = argv[4][0] == L'm';
+        if (mtls) {
+            IMPORT(ssl_library, SSL_CTX_set_info_callback,
+                   void (*SSL_CTX_set_info_callback)(void *, void (*)(const void *, int, int)));
+            SSL_CTX_set_info_callback(context, record_alert);
         }
+        void *client = SSL_new(context);
+        require(client);
+        SSL_set_connect_state(client);
+        exchange_loopback(ssl_library, client, port,
+            mtls ? "server.example.test" : "wrong.example.test", mtls ? MISSING_CLIENT_CERT : WRONG_HOST);
+        SSL_free(client);
+        ERR_clear_error();
+
+        if (mtls) {
+            IMPORT(ssl_library, SSL_CTX_use_certificate_file,
+                   int (*SSL_CTX_use_certificate_file)(void *, const char *, int));
+            IMPORT(ssl_library, SSL_CTX_use_PrivateKey_file,
+                   int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int));
+            IMPORT(ssl_library, SSL_CTX_check_private_key, int (*SSL_CTX_check_private_key)(const void *));
+            // SSL_FILETYPE_PEM
+            require(SSL_CTX_use_certificate_file(context, "client.pem", 1) &&
+                SSL_CTX_use_PrivateKey_file(context, "client.key", 1) && SSL_CTX_check_private_key(context));
+        }
+        client = SSL_new(context);
+        require(client);
+        SSL_set_connect_state(client);
+        exchange_loopback(ssl_library, client, port, "server.example.test", LOOPBACK_OK);
+        SSL_free(client);
         SSL_CTX_free(context);
         ExitProcess(0);
     }
@@ -211,7 +260,7 @@ _Noreturn void bhash_windows_reference_start(void)
     require(client);
     SSL_set_connect_state(client);
     if (argc == 4) {
-        exchange_loopback(ssl_library, client, parse_port(argv[3]), NULL, 0);
+        exchange_loopback(ssl_library, client, parse_port(argv[3]), NULL, LOOPBACK_OK);
         SSL_free(client);
         SSL_CTX_free(context);
         ExitProcess(0);

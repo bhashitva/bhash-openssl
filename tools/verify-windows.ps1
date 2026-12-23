@@ -23,9 +23,9 @@ function Wait-Success([Diagnostics.Process] $Process) {
     if (!$Process.WaitForExit(17000)) { throw "Process $($Process.Id) timed out." }
     if ($Process.ExitCode -ne 0) { throw "Process $($Process.Id) exited with status $($Process.ExitCode)." }
 }
-function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath, [switch] $X509) {
+function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath, [string] $Authentication) {
     $arguments = @('server')
-    if ($X509) { $arguments += 'x509' }
+    if ($Authentication) { $arguments += $Authentication }
     $launch = @{
         FilePath = $Peer; WorkingDirectory = $Stage; WindowStyle = 'Hidden'; PassThru = $true
         ArgumentList = $arguments; RedirectStandardOutput = $PortPath
@@ -195,11 +195,30 @@ try {
     ))
     Invoke-Checked $OpenSsl @('x509','-req','-in','server.csr','-CA','root.pem','-CAkey','root.key',
         '-CAcreateserial','-extfile','server.ext','-sha256','-days','1','-outform','DER','-out','server.der')
-    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'x509.port') -X509
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'x509.port') 'x509'
     $nativeServer = $listener.Process
     Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'x509')
     Wait-Success $nativeServer
     "$version client rejected the wrong hostname and passed X.509 TLS 1.3 TCP loopback and close_notify"
+
+    Invoke-Checked $pki @('genrsa','-out','client.key','2048')
+    Invoke-Checked $OpenSsl @('req','-new','-key','client.key','-subj','/CN=Windows mTLS Client',
+        '-out','client.csr')
+    [IO.File]::WriteAllLines((Join-Path $stage 'client.ext'), @(
+        'basicConstraints=critical,CA:FALSE',
+        'keyUsage=critical,digitalSignature',
+        'extendedKeyUsage=clientAuth'
+    ))
+    Invoke-Checked $OpenSsl @('x509','-req','-in','client.csr','-CA','root.pem','-CAkey','root.key',
+        '-CAserial','root.srl','-extfile','client.ext','-sha256','-days','1','-out','client.pem')
+    Invoke-Checked $OpenSsl @('x509','-in','root.pem','-outform','DER','-out','root.der')
+    Invoke-Checked $OpenSsl @('x509','-in','client.pem','-outform','DER','-out','client.der')
+    Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','client.sha256','client.der')
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'mtls.port') 'mtls'
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'mtls')
+    Wait-Success $nativeServer
+    "$version passed mutual TLS 1.3 TCP loopback, missing certificate rejection, and client fingerprint verification"
 
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'reference.port')
     $nativeServer = $listener.Process
