@@ -10,6 +10,11 @@ __declspec(dllimport) void *__stdcall LoadLibraryExW(const wchar_t *, void *, un
 __declspec(dllimport) void *__stdcall GetProcAddress(void *, const char *);
 __declspec(dllimport) long __stdcall BCryptGenRandom(void *, unsigned char *, unsigned long, unsigned long);
 
+__declspec(dllimport) void *__stdcall CreateFileW(const wchar_t *, unsigned long, unsigned long,
+    void *, unsigned long, unsigned long, void *);
+__declspec(dllimport) int __stdcall ReadFile(void *, void *, unsigned long, unsigned long *, void *);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+
 #define require(condition) do { if (!(condition)) ExitProcess(__LINE__); } while (0)
 
 typedef int (*psk_callback)(void *, const void *, const unsigned char **, size_t *, void **);
@@ -183,7 +188,7 @@ _Noreturn void bhash_windows_reference_start(void)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && (argc == 3 || argc == 4 ||
         (argc == 5 && (argv[4][0] == L'x' || argv[4][0] == L'm' ||
-                       argv[4][0] == L'r' || argv[4][0] == L'c' || argv[4][0] == L's' || argv[4][0] == L'v'))));
+                       argv[4][0] == L'r' || argv[4][0] == L'c' || argv[4][0] == L's' || argv[4][0] == L'v' || argv[4][0] == L'o'))));
     void *crypto_library = LoadLibraryExW(argv[1], NULL, 0x1100);
     void *ssl_library = LoadLibraryExW(argv[2], NULL, 0x1100);
     require(crypto_library && ssl_library);
@@ -241,7 +246,8 @@ _Noreturn void bhash_windows_reference_start(void)
             SSL_CTX_set_info_callback(context, record_alert);
         }
         void *client;
-        if (check == LOOPBACK_OK) {
+        int staple = argv[4][0] == L'o';
+        if (check == LOOPBACK_OK && !staple) {
             client = SSL_new(context);
             require(client);
             SSL_set_connect_state(client);
@@ -268,7 +274,24 @@ _Noreturn void bhash_windows_reference_start(void)
         client = SSL_new(context);
         require(client);
         SSL_set_connect_state(client);
+        // OpenSSL 3.5 exposes the TLS status request controls through SSL_ctrl.
+        IMPORT(ssl_library, SSL_ctrl, long (*SSL_ctrl)(void *, int, long, void *));
+        enum { SET_STATUS_TYPE = 65, GET_OCSP_RESPONSE = 70, OCSP_TYPE = 1 };
+        if (staple)
+            require(SSL_ctrl(client, SET_STATUS_TYPE, OCSP_TYPE, NULL) == 1);
         exchange_loopback(ssl_library, client, port, "server.example.test", check);
+        if (staple) {
+            unsigned char *response = NULL;
+            long length = SSL_ctrl(client, GET_OCSP_RESPONSE, 0, &response);
+            unsigned char expected[16384];
+            // GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+            void *file = CreateFileW(L"direct-ocsp-good.der", 0x80000000, 1, NULL, 3, 0x80, NULL);
+            unsigned long size = 0;
+            require(file != (void *)-1 && ReadFile(file, expected, sizeof(expected), &size, NULL));
+            require(CloseHandle(file) && length > 0 && (unsigned long)length == size);
+            for (unsigned long i = 0; i < size; i++)
+                require(response[i] == expected[i]);
+        }
         SSL_free(client);
         SSL_CTX_free(context);
         ExitProcess(0);

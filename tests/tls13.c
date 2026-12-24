@@ -1215,6 +1215,9 @@ struct server_status {
     const uintptr_t *ocsp;
     int count;
     int alert;
+    int require_staple;
+    const uintptr_t *staples;
+    int staple_count;
 };
 
 static void set_server_status(bhash_tls13 client, const struct server_status *policy)
@@ -1241,13 +1244,29 @@ static void set_server_status(bhash_tls13 client, const struct server_status *po
     }
 }
 
+static int staple_response(SSL *ssl, void *arg)
+{
+    const struct server_status *policy = arg;
+    assert(SSL_get_tlsext_status_type(ssl) == TLSEXT_STATUSTYPE_ocsp);
+    if (!policy->staple_count)
+        return SSL_TLSEXT_ERR_NOACK;
+    FILE *file = fopen((const char *)policy->staples[0], "rb");
+    unsigned char *data = OPENSSL_malloc(16384);
+    assert(file && data);
+    size_t length = fread(data, 1, 16384, file);
+    assert(length && length < 16384 && !fclose(file));
+    assert(SSL_set_tlsext_status_ocsp_resp(ssl, data, length));
+    return SSL_TLSEXT_ERR_OK;
+}
+
 static bhash_tls13_session chain_handshake(const char *description, X509 *anchor, X509 *leaf,
                                            EVP_PKEY *leaf_key, const char *dns, time_t now,
                                            X509 *intermediate, int send_anchor, int expected, size_t fragment,
                                            const struct server_status *policy)
 {
+    const int stapled = policy && policy->require_staple;
     if (anchor && !intermediate)
-        assert(reference_cert_result(anchor, leaf, dns, now) == expected);
+        assert(reference_cert_result(anchor, leaf, dns, now) == (stapled || expected));
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
@@ -1272,6 +1291,10 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
         assert(SSL_CTX_add1_chain_cert(ctx, anchor) == 1);
     SSL_CTX_set_tlsext_servername_callback(ctx, test_sni);
     SSL_CTX_set_tlsext_servername_arg(ctx, (void *)dns);
+    if (stapled) {
+        SSL_CTX_set_tlsext_status_cb(ctx, staple_response);
+        SSL_CTX_set_tlsext_status_arg(ctx, (void *)policy);
+    }
 
     SSL *server = SSL_new(ctx);
     BIO *server_in = BIO_new(BIO_s_mem());
@@ -1288,8 +1311,9 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
     bhash_bio output = bhash_bio_new();
     assert((!anchor || der_length > 0) && input && output);
     bhash_tls13 client = anchor
-        ? bhash_tls13_new_x509((uintptr_t)der, der_length, (uintptr_t)dns,
-            strlen(dns), now, (uintptr_t)entropy, input, output)
+        ? bhash_tls13_new_x509_ex((uintptr_t)der, der_length, (uintptr_t)dns,
+            strlen(dns), now, (uintptr_t)entropy, input, output,
+            stapled ? BHASH_TLS13_CLIENT_REQUIRE_OCSP_STAPLE : 0)
         : bhash_tls13_new_x509_store(0, 0, (uintptr_t)dns, strlen(dns), now,
             (uintptr_t)entropy, input, output, 0);
     OPENSSL_cleanse(entropy, sizeof(entropy));
@@ -1338,7 +1362,7 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
         assert(BIO_ctrl_pending(server_out) > 0); /* Encrypted NewSessionTicket records. */
         exchange_application_data(client, input, output, server, send_anchor);
         session = bhash_tls13_take_session(client);
-        assert(session && bhash_tls13_take_session(client) == 0);
+        assert((session != 0) == !stapled && bhash_tls13_take_session(client) == 0);
     } else if (policy) {
         assert(!bhash_tls13_take_session(client));
         assert(bhash_bio_pending(output) > 0);
@@ -1932,7 +1956,7 @@ enum x509_server_check { X509_SERVER_OK, X509_SERVER_WRONG_HOST,
 
 static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
                                   const unsigned char *key, int key_length, enum x509_server_check check,
-                                  int compat)
+                                  int compat, const char *response)
 {
     unsigned char *leaf_der = NULL, *issuer_der = NULL;
     int leaf_len = i2d_X509(leaf, &leaf_der);
@@ -1977,6 +2001,13 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
     OPENSSL_cleanse(entropy, sizeof(entropy));
     OPENSSL_free(leaf_der);
     OPENSSL_free(issuer_der);
+    if (response) {
+        const uintptr_t paths[] = {(uintptr_t)response};
+        assert(!bhash_tls13_server_set_ocsp_files(server, 0, 1));
+        assert(!bhash_tls13_server_set_ocsp_files(server, (uintptr_t)paths, 0));
+        assert(bhash_tls13_server_set_ocsp_files(server, (uintptr_t)paths, 1));
+        assert(!bhash_tls13_server_set_ocsp_files(server, (uintptr_t)paths, 1));
+    }
     assert(server && bhash_tls13_step(server) == 0);
 
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
@@ -2002,6 +2033,8 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
     assert(client && client_in && client_out);
     SSL_set_bio(client, client_in, client_out);
     SSL_set_connect_state(client);
+    if (response && !compat)
+        assert(SSL_set_tlsext_status_type(client, TLSEXT_STATUSTYPE_ocsp));
     const char *host = check == X509_SERVER_WRONG_HOST ? "wrong.example.test" : "server.example.test";
     assert(SSL_set1_host(client, host) == 1 && SSL_set_tlsext_host_name(client, host));
 
@@ -2036,6 +2069,16 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
             assert(SSL_get_verify_result(client) == X509_V_OK);
             X509 *peer = SSL_get0_peer_certificate(client);
             assert(peer && X509_cmp(peer, leaf) == 0);
+            unsigned char *received = NULL;
+            long size = SSL_get_tlsext_status_ocsp_resp(client, &received);
+            if (response && !compat) {
+                FILE *file = fopen(response, "rb");
+                unsigned char expected[16384];
+                assert(file && size > 0 && (size_t)size == fread(expected, 1, sizeof(expected), file));
+                assert(!fclose(file) && memcmp(received, expected, size) == 0);
+            } else {
+                assert(size <= 0);
+            }
             if (key_length) {
                 int signature, digest;
                 assert(SSL_get_peer_signature_type_nid(client, &signature) && signature == NID_rsassaPss);
@@ -4420,6 +4463,10 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
     bhash_tls13_session ticket = 0;
     int resumable = !store || (!store->directory && (store->file || store->crl || store->ocsp || store->server_status));
     int rejected = store && store->reject;
+    const struct server_status *status = store ? store->server_status : NULL;
+    const int stapled = status && status->require_staple;
+    if (stapled)
+        resumable = 0;
     for (int round = 0; round < (resumable ? 3 : 2); round++) {
         bhash_bio si = bhash_bio_new(), so = bhash_bio_new(), ci = bhash_bio_new(), co = bhash_bio_new();
         assert(si && so && ci && co);
@@ -4430,18 +4477,21 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
             : bhash_tls13_server_new_x509((uintptr_t)chain, 2, (uintptr_t)key,
                 (uintptr_t)entropy, si, so);
         assert(server);
+        if (status && status->staple_count)
+            assert(bhash_tls13_server_set_ocsp_files(server, (uintptr_t)status->staples, status->staple_count));
         random_bytes(entropy, sizeof(entropy));
         bhash_tls13 client;
+        int options = stapled ? BHASH_TLS13_CLIENT_REQUIRE_OCSP_STAPLE : 0;
         if (round == 0) {
-            client = bhash_tls13_new_x509((uintptr_t)anchor_der, anchor_size, (uintptr_t)dns,
-                sizeof(dns) - 1, now, (uintptr_t)entropy, ci, co);
+            client = bhash_tls13_new_x509_ex((uintptr_t)anchor_der, anchor_size, (uintptr_t)dns,
+                sizeof(dns) - 1, now, (uintptr_t)entropy, ci, co, options);
         } else {
             require_client_identity(server, (uintptr_t)anchor_der, anchor_size, now,
                                     store && store->server_status ? NULL : store);
             assert(bhash_tls13_server_enable_resumption(server, cache));
             if (round == 1) {
                 client = bhash_tls13_new_x509_ex((uintptr_t)anchor_der, anchor_size, (uintptr_t)dns,
-                    sizeof(dns) - 1, now, (uintptr_t)entropy, ci, co, BHASH_TLS13_CLIENT_DEFER_KEY_SHARE);
+                    sizeof(dns) - 1, now, (uintptr_t)entropy, ci, co, options | BHASH_TLS13_CLIENT_DEFER_KEY_SHARE);
                 assert(bhash_tls13_client_set_certificate(client, (uintptr_t)identity, send_issuer ? 2 : 1,
                                                          (uintptr_t)client_private, private_size));
             } else {
@@ -4551,10 +4601,10 @@ static void rsa_server_checks(X509 *issuer, X509 *anchor, EVP_PKEY *issuer_key, 
     assert(!bhash_bio_pending(output));
     bhash_bio_free(input);
     bhash_bio_free(output);
-    x509_server_handshake(leaf, issuer, anchor, pkcs8, wrapped_size, X509_SERVER_OK, 1);
-    x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_RETRY, 0);
-    x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_SIGNATURE, 0);
-    x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_CERT_SIGNATURE, 0);
+    x509_server_handshake(leaf, issuer, anchor, pkcs8, wrapped_size, X509_SERVER_OK, 1, NULL);
+    x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_RETRY, 0, NULL);
+    x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_SIGNATURE, 0, NULL);
+    x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_CERT_SIGNATURE, 0, NULL);
     certificate_peer_checks(leaf, issuer, anchor, client_leaf, 0, pkcs8, wrapped_size, client_key, now, NULL);
     OPENSSL_clear_free(pkcs1, size);
     OPENSSL_clear_free(pkcs8, wrapped_size);
@@ -4784,6 +4834,58 @@ static void server_crl_checks(X509 *direct, X509 *server_leaf, const unsigned ch
     puts("Bhash server mTLS CRL checks passed with both clients, including revocation and ticket expiry");
 }
 
+static void stapling_checks(X509 *direct, X509 *leaf, X509 *issuer, X509 *root, EVP_PKEY *root_key,
+                            EVP_PKEY *issuer_key, EVP_PKEY *key, const unsigned char seed[32],
+                            X509 *client_leaf, EVP_PKEY *client_key)
+{
+    char folder[] = "build/staple.XXXXXX";
+    assert(mkdtemp(folder));
+    char direct_path[128], leaf_path[128], ca_path[128];
+    snprintf(direct_path, sizeof(direct_path), "%s/direct.der", folder);
+    snprintf(leaf_path, sizeof(leaf_path), "%s/leaf.der", folder);
+    snprintf(ca_path, sizeof(ca_path), "%s/issuer.der", folder);
+    const uintptr_t direct_files[] = {(uintptr_t)direct_path};
+    const uintptr_t files[] = {(uintptr_t)leaf_path, (uintptr_t)ca_path};
+    struct server_status status = {.require_staple = 1, .staples = direct_files};
+    const int invalid = SSL_R_TLSV1_BAD_CERTIFICATE_STATUS_RESPONSE;
+    const int revoked = SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED;
+    enum { GOOD, MISSING, REVOKED, UNKNOWN, STALE, WRONG_CERT };
+    for (int test = GOOD; test <= WRONG_CERT; test++) {
+        time_t now = time(NULL);
+        int result = test == REVOKED ? V_OCSP_CERTSTATUS_REVOKED :
+                     test == UNKNOWN ? V_OCSP_CERTSTATUS_UNKNOWN : V_OCSP_CERTSTATUS_GOOD;
+        write_client_ocsp(direct_path, root, test == WRONG_CERT ? issuer : direct, root, root_key,
+                          result, now - 60, test == STALE ? now - 1 : now + 300);
+        status.staple_count = test != MISSING;
+        status.alert = test == GOOD ? 0 : test == REVOKED ? revoked : invalid;
+        assert(!chain_handshake("OpenSSL staple", root, direct, key, "server.example.test", time(NULL),
+                                NULL, 0, !status.alert, 17, &status));
+        if (test == GOOD) {
+            x509_server_handshake(direct, NULL, root, seed, 0, X509_SERVER_RETRY, 0, direct_path);
+            x509_server_handshake(direct, NULL, root, seed, 0, X509_SERVER_OK, 1, direct_path);
+        }
+    }
+    const struct ca_locations policy = {.server_status = &status};
+    enum { BOTH, MISSING_CA, REVOKED_CA, REVOKED_SERVER, SWAPPED, NO_REQUEST };
+    const uintptr_t reversed[] = {(uintptr_t)ca_path, (uintptr_t)leaf_path};
+    for (int test = BOTH; test <= NO_REQUEST; test++) {
+        time_t now = time(NULL);
+        write_client_ocsp(leaf_path, issuer, leaf, issuer, issuer_key,
+                          test == REVOKED_SERVER ? V_OCSP_CERTSTATUS_REVOKED : V_OCSP_CERTSTATUS_GOOD,
+                          now - 60, now + 300);
+        write_client_ocsp(ca_path, root, issuer, root, root_key,
+                          test == REVOKED_CA ? V_OCSP_CERTSTATUS_REVOKED : V_OCSP_CERTSTATUS_GOOD,
+                          now - 60, now + 300);
+        status.staples = test == SWAPPED ? reversed : files;
+        status.staple_count = test == MISSING_CA ? 1 : 2;
+        status.require_staple = test != NO_REQUEST;
+        status.alert = test == BOTH || test == NO_REQUEST ? 0 : invalid;
+        certificate_peer_checks(leaf, issuer, root, client_leaf, 1, seed, 0, client_key, time(NULL), &policy);
+    }
+    assert(!unlink(direct_path) && !unlink(leaf_path) && !unlink(ca_path) && !rmdir(folder));
+    puts("TLS 1.3 OCSP stapling passed in both directions with OpenSSL and Bhash peers");
+}
+
 static void client_ocsp_checks(X509 *leaf, X509 *issuer, X509 *root, EVP_PKEY *root_key,
                                EVP_PKEY *issuer_key, EVP_PKEY *key, const unsigned char seed[32],
                                X509 *client_leaf, EVP_PKEY *client_key)
@@ -4967,9 +5069,9 @@ static void x509_server_checks(int native_only)
     X509 *tcp_rsa_leaf = make_cert(issuer_key, anchor, root_key, 62,
                                    now - 3600, now + 3600, san, "serverAuth");
 
-    x509_server_handshake(leaf, issuer, anchor, seed, 0, X509_SERVER_OK, 1);
-    x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_OK, 0);
-    x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_RETRY, 0);
+    x509_server_handshake(leaf, issuer, anchor, seed, 0, X509_SERVER_OK, 1, NULL);
+    x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_OK, 0, NULL);
+    x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_RETRY, 0, NULL);
     rsa_server_checks(issuer, anchor, issuer_key, root_key, now);
     X509 *client_leaf = make_cert(issuer_key, anchor, root_key, 65, now - 3600, now + 3600,
                                   NULL, "clientAuth");
@@ -5017,6 +5119,7 @@ static void x509_server_checks(int native_only)
     X509 *rsa_client = make_cert(rsa_client_key, issuer, issuer_key, 74, now - 3600, now + 900, NULL, "clientAuth");
     certificate_peer_checks(leaf, issuer, anchor, rsa_client, 1, seed, 0, rsa_client_key, now, NULL);
     certificate_peer_checks(mixed, ed_issuer, anchor, mixed_client, 1, seed, 0, ed_client_key, now, NULL);
+    stapling_checks(direct, leaf, issuer, anchor, root_key, issuer_key, key, seed, rsa_client, rsa_client_key);
     client_ocsp_checks(leaf, issuer, anchor, root_key, issuer_key, key, seed, rsa_client, rsa_client_key);
     client_ocsp_checks(mixed, ed_issuer, anchor, root_key, ed_ca_key, key, seed, mixed_client, ed_client_key);
     direct_server_crl_checks(direct, anchor, root_key, key, now);
@@ -5139,11 +5242,11 @@ static void x509_server_checks(int native_only)
         epoll_drain_loopback_checks(tcp_rsa_leaf, anchor, issuer_key, seed, now);
 #endif
         stateless_server_checks(direct, anchor, seed);
-        x509_server_handshake(ed_leaf, NULL, ed_anchor, seed, 0, X509_SERVER_OK, 0);
-        x509_server_handshake(leaf, issuer, anchor, seed, 0, X509_SERVER_WRONG_HOST, 1);
-        x509_server_handshake(leaf, issuer, untrusted, seed, 0, X509_SERVER_UNTRUSTED, 0);
-        x509_server_handshake(leaf, issuer, anchor, seed, 0, X509_SERVER_MISSING_ISSUER, 0);
-        x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_NO_SIGNATURE, 0);
+        x509_server_handshake(ed_leaf, NULL, ed_anchor, seed, 0, X509_SERVER_OK, 0, NULL);
+        x509_server_handshake(leaf, issuer, anchor, seed, 0, X509_SERVER_WRONG_HOST, 1, NULL);
+        x509_server_handshake(leaf, issuer, untrusted, seed, 0, X509_SERVER_UNTRUSTED, 0, NULL);
+        x509_server_handshake(leaf, issuer, anchor, seed, 0, X509_SERVER_MISSING_ISSUER, 0, NULL);
+        x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_NO_SIGNATURE, 0, NULL);
         X509 *rotated = make_cert(key, anchor, root_key, 27, now - 3600, now + 3600, san, "serverAuth");
         bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(8, 120);
         assert(cache);

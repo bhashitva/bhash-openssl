@@ -198,7 +198,8 @@ bhash_tls13 bhash_tls13_new(uintptr_t psk, uintptr_t identity, int64_t identity_
                            uintptr_t entropy, bhash_bio input, bhash_bio output);
 enum {
     BHASH_TLS13_CLIENT_DEFER_KEY_SHARE = 1,
-    BHASH_TLS13_CLIENT_EARLY_DATA = 2 /* bhash_tls13_resume_ex only */
+    BHASH_TLS13_CLIENT_EARLY_DATA = 2, /* bhash_tls13_resume_ex only */
+    BHASH_TLS13_CLIENT_REQUIRE_OCSP_STAPLE = 4 /* X.509 constructors only */
 };
 /* With DEFER_KEY_SHARE, send an empty key_share and generate the X25519
  * share when the server requests it. Options 0 match bhash_tls13_new. */
@@ -401,6 +402,13 @@ int64_t bhash_tls13_server_require_client_cert_store(bhash_tls13 server, uintptr
  */
 int64_t bhash_tls13_server_set_client_crl_file(bhash_tls13 server, uintptr_t crl_file);
 /*
+ * Configure an X.509 server before the first step. Copy 1 to 32 UTF-8 paths
+ * to DER OCSP responses in leaf-first certificate order. Send the responses
+ * only on a matching client request. Returns 1 on success, 0 on failure.
+ */
+int64_t bhash_tls13_server_set_ocsp_files(bhash_tls13 server, uintptr_t response_files,
+                                         int64_t response_count);
+/*
  * Configure offline OCSP for all non-root client certificates, with the same
  * timing and authentication prerequisites as the CRL setter. Pass an array
  * of 1 to 32 uintptr_t entries pointing to NUL-terminated UTF-8 paths to DER
@@ -462,7 +470,12 @@ int64_t bhash_tls13_server_early_client_cert_sha256(bhash_tls13 server, uintptr_
 bhash_tls13 bhash_tls13_new_x509(uintptr_t ca_der, int64_t ca_length, uintptr_t dns_name,
                                 int64_t dns_length, int64_t unix_time, uintptr_t entropy,
                                 bhash_bio input, bhash_bio output);
-/* Supports DEFER_KEY_SHARE. Options 0 match bhash_tls13_new_x509. */
+/*
+ * Options 0 match bhash_tls13_new_x509. Combine DEFER_KEY_SHARE and
+ * REQUIRE_OCSP_STAPLE as needed. The latter requests and verifies a current
+ * OCSP response for every non-root server certificate. It disables client
+ * tickets so each connection obtains fresh status from the server.
+ */
 bhash_tls13 bhash_tls13_new_x509_ex(uintptr_t ca_der, int64_t ca_length, uintptr_t dns_name,
                                    int64_t dns_length, int64_t unix_time, uintptr_t entropy,
                                    bhash_bio input, bhash_bio output, int64_t options);

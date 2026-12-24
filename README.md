@@ -113,6 +113,44 @@ sending a ClientHello. Start a new authenticated connection with the
 current bundle. Use an absolute path if the working directory can change.
 [X.509 CRLs](https://www.rfc-editor.org/rfc/rfc5280.html#section-5)
 
+### TLS 1.3 OCSP stapling
+
+An X.509 server can attach saved DER responses to the corresponding
+certificate entries. Configure the responses in leaf-first order before
+the first step. For a direct issuer, supply just the leaf response.
+
+```c
+const uintptr_t staples[] = {
+    (uintptr_t)"server-status.der",
+    (uintptr_t)"intermediate-status.der"
+};
+if (!bhash_tls13_server_set_ocsp_files(server, (uintptr_t)staples,
+        sizeof(staples) / sizeof(staples[0]))) {
+    bhash_tls13_free(server);
+    return 0;
+}
+```
+
+The server copies the responses and sends them only for a plain OCSP
+`status_request` with empty responder and extension lists. The application
+supplies fresh responses. The complete encrypted server flight must fit
+one 16 KiB TLS record.
+
+Pass `BHASH_TLS13_CLIENT_REQUIRE_OCSP_STAPLE` to
+`bhash_tls13_new_x509_ex` or `bhash_tls13_new_x509_store` to request and
+require a current, signed good response for every non-root certificate.
+A missing, invalid or mismatched staple fails the handshake. A revoked
+certificate triggers `certificate_revoked`. Local CRL and OCSP policies
+also apply when configured. Combine this option with
+`BHASH_TLS13_CLIENT_DEFER_KEY_SHARE` to request stapling across a retry.
+
+Strict clients discard session tickets because a resumed handshake can
+omit the certificate flight. OpenSSL 3.5's single-response API works
+with a directly issued server certificate. For a chain with intermediates,
+the Bhash server can staple a response for each entry.
+[TLS 1.3 certificate status](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.2.1)
+[OpenSSL status callbacks](https://docs.openssl.org/3.5/man3/SSL_CTX_set_tlsext_status_cb/)
+
 ### Offline OCSP for server certificates
 
 Before the first handshake step, configure a fresh X.509 client with

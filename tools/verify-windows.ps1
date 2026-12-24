@@ -611,14 +611,25 @@ try {
     $launch.FilePath = $OpenSsl
     $launch.RedirectStandardOutput = Join-Path $stage 'server.log'
     $launch.RedirectStandardError = Join-Path $stage 'server.err'
-    foreach ($mode in 'fixture','signed') {
-        $certificate = if ($mode -eq 'fixture') { 'server.der' } else { 'ed-server.der' }
+    Invoke-Checked $OpenSsl @('x509','-inform','DER','-in','server.der','-out','direct.pem')
+    $directSerial = (Invoke-Checked $OpenSsl @('x509','-in','direct.pem','-noout','-serial')).Trim().Split('=')[1]
+    ("V",$ocspEnd,"",$directSerial,"unknown","/CN=Windows TLS Fixture" -join [char]9) |
+        Set-Content -Encoding ascii cms-ocsp-direct-good.txt
+    ("R",$ocspEnd,$ocspNow,$directSerial,"unknown","/CN=Windows TLS Fixture" -join [char]9) |
+        Set-Content -Encoding ascii cms-ocsp-direct-revoked.txt
+    Write-OcspResponse direct-good root direct root root direct-ocsp-good @('-ndays','1')
+    Write-OcspResponse direct-revoked root direct root root direct-ocsp-revoked @('-ndays','1')
+    foreach ($mode in 'fixture','signed','good-staple','revoked-staple','missing-staple') {
+        $certificate = if ($mode -eq 'signed') { 'ed-server.der' } else { 'server.der' }
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
             '-ciphersuites','TLS_CHACHA20_POLY1305_SHA256','-cert',$certificate,'-certform','DER',
             '-key','server-key.der','-keyform','DER')
+        if ($mode -eq 'good-staple') { $launch.ArgumentList += @('-status_file','direct-ocsp-good.der') }
+        if ($mode -eq 'revoked-staple') { $launch.ArgumentList += @('-status_file','direct-ocsp-revoked.der') }
         $referenceServer = Start-Process @launch
         Wait-OpenSslListener $referenceServer $port
-        Invoke-Checked $peer @('verify',"$port",$mode)
+        $clientMode = if ($mode -eq 'good-staple') { 'keep-staple' } elseif ($mode -like '*-staple') { 'judge-staple' } else { $mode }
+        Invoke-Checked $peer @('verify',"$port",$clientMode)
         if (!$referenceServer.HasExited) { $referenceServer.Kill() }
         $referenceServer.WaitForExit()
     }
@@ -684,6 +695,15 @@ try {
     Write-OcspResponse unknown cms-sign-issuer tls cms-sign-issuer cms-sign-issuer server-ocsp-unknown @('-ndays','1')
     Write-OcspResponse server-good cms-sign-issuer tls cms-sign-issuer cms-sign-issuer server-ocsp-badsig @('-ndays','1','-badsig')
     Write-OcspResponse server-good cms-sign-issuer tls cms-sign-issuer cms-sign-issuer server-ocsp-expiry @()
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'direct-staple.port') 'x-staple'
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'ocsp')
+    Wait-Success $nativeServer
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'chain-staple.port') 'r-staple'
+    $nativeServer = $listener.Process
+    Invoke-Checked $peer @('verify',"$($listener.Port)",'qualified-chain')
+    Wait-Success $nativeServer
+    "Windows TLS 1.3 OCSP stapling passed in both directions with $version and with Bhash peers"
     $crlCases = @('leaf-revoked','issuer-revoked','zero-root-crl','valid-crl')
     $ocspCases = @('ocsp-revoked','ocsp-issuer','ocsp-unknown','ocsp-missing','ocsp-badsig',
         'ocsp-expiry','ocsp-good','ocsp-combined')
