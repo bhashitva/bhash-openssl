@@ -1402,8 +1402,11 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
         assert(bhash_bio_write(input, (uintptr_t)(flight + pos), count) == (int64_t)count);
         pos += count;
         status = bhash_tls13_step(client);
-        if (expected && pos < (size_t)available)
+        if (expected && pos < (size_t)available && status != 0) {
+            fprintf(stderr, "Unexpected handshake status %lld for %s (%s) at byte %zu\n",
+                    (long long)status, description, dns, pos);
             assert(status == 0);
+        }
     }
 
     if (status != (expected ? 1 : -1))
