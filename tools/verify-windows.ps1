@@ -701,7 +701,7 @@ try {
 
         $listener = Start-BhashListener $peer $stage (Join-Path $stage "peer-mtls-$algorithm.port") 'mtls'
         $nativeServer = $listener.Process
-        Invoke-Checked $peer @('verify',"$($listener.Port)",'mutual')
+        Invoke-Checked $peer @('verify',"$($listener.Port)",'user-cert')
         Wait-Success $nativeServer
         "Windows Bhash peers passed $algorithm client authentication and fingerprint checks over loopback"
     }
