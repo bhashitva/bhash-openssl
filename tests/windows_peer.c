@@ -365,7 +365,7 @@ _Noreturn void bhash_windows_peer_start(void)
         read_prefix(connection, "ping", 4, stop);
         static const char reply[] = "windows-bhash-server\n";
         send_message(connection, reply, sizeof(reply) - 1, stop);
-    } else if (native_client || mode == L'b') {
+    } else if (native_client || mode == L'r') {
         send_message(connection, "ping", 4, stop);
         read_prefix(connection, "windows-bhash-server", 20, stop);
     } else {

@@ -630,7 +630,7 @@ try {
     Wait-Success $nativeServer
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'rsa-bhash.port') 'rsa'
     $nativeServer = $listener.Process
-    Invoke-Checked $peer @('verify',"$($listener.Port)",'bhash')
+    Invoke-Checked $peer @('verify',"$($listener.Port)",'rsa')
     Wait-Success $nativeServer
     "Windows Bhash RSA-2048 TLS 1.3 server passed with OpenSSL and Bhash clients over loopback"
 
