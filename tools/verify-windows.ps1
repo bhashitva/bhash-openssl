@@ -624,7 +624,10 @@ try {
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
             '-ciphersuites','TLS_CHACHA20_POLY1305_SHA256','-cert',$certificate,'-certform','DER',
             '-key','server-key.der','-keyform','DER')
-        if ($mode -eq 'good-staple') { $launch.ArgumentList += @('-status_file','direct-ocsp-good.der') }
+        if ($mode -eq 'good-staple') {
+            $launch.ArgumentList = @($launch.ArgumentList | Where-Object { $_ -ne '-www' }) +
+                @('-quiet','-ign_eof','-early_data','-max_early_data','1024','-status_file','direct-ocsp-good.der')
+        }
         if ($mode -eq 'revoked-staple') { $launch.ArgumentList += @('-status_file','direct-ocsp-revoked.der') }
         $referenceServer = Start-Process @launch
         Wait-OpenSslListener $referenceServer $port
@@ -703,7 +706,7 @@ try {
     $nativeServer = $listener.Process
     Invoke-Checked $peer @('verify',"$($listener.Port)",'qualified-chain')
     Wait-Success $nativeServer
-    "Windows TLS 1.3 OCSP stapling and resumption passed in both directions with $version and stapling passed with Bhash peers"
+    "Windows TLS 1.3 OCSP stapling and 0-RTT passed in both directions with $version and stapling passed with Bhash peers"
     $crlCases = @('leaf-revoked','issuer-revoked','zero-root-crl','valid-crl')
     $ocspCases = @('ocsp-revoked','ocsp-issuer','ocsp-unknown','ocsp-missing','ocsp-badsig',
         'ocsp-expiry','ocsp-good','ocsp-combined')

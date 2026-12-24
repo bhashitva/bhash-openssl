@@ -147,9 +147,17 @@ also apply when configured. Combine this option with
 A strict client can resume with `bhash_tls13_resume` or the corresponding
 mTLS API. The ticket and its replacements expire by the earliest verified
 certificate, responder, OCSP or CRL deadline. The client checks this
-deadline before sending a ClientHello and again at Finished. Stapled
-tickets prohibit 0-RTT. Configured local revocation files are also checked
-again on resumption.
+deadline before sending a ClientHello and again at Finished. Configured
+local revocation files are also checked again on resumption.
+
+For 0-RTT, use `bhash_tls13_resume_early` with a ticket that advertises
+an early-data limit. The client checks expiry before writing early records.
+The server checks the verified staple and ticket scope before accepting
+early data and checks expiry again before releasing buffered plaintext.
+The usual replay controls apply. Stateful tickets are single-use and
+stateless tickets require a replay cache. Use replay-safe application
+data and check `bhash_tls13_early_status` before deciding whether to retry.
+A rejected early flight can still lead to a full handshake.
 
 A resumed TLS 1.3 handshake normally omits the certificate flight. The
 client therefore relies on its previously verified response until expiry
@@ -164,7 +172,9 @@ trust anchor used to verify the server chain. Check the return value and
 abort setup on failure. The server limits ticket lifetime to the verified
 deadline and binds the ticket to the exact responses. Changing a response
 requires a fresh handshake. Without verification the server permits only
-a full handshake for an OCSP request.
+a full handshake for an OCSP request. To allow early data, also configure
+resumption and call `bhash_tls13_server_set_early_data` before the first
+step. The server must supply fresh status on each new connection.
 
 OpenSSL 3.5's single-response API works with a directly issued server
 certificate. For a chain with intermediates, the Bhash server can staple

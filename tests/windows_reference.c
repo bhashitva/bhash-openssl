@@ -120,6 +120,14 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
     }
     require(connected == 1 && socket >= 0 && socket <= INT32_MAX);
     require(SSL_set_fd(client, (int)socket) == 1);
+    if (check == RESUMED_STAPLE) {
+        IMPORT(ssl_library, SSL_write_early_data, int (*SSL_write_early_data)(void *, const void *, size_t, size_t *));
+        static const char early[] = "openssl-stapled-early";
+        size_t written = 0;
+        while (SSL_write_early_data(client, early, sizeof(early) - 1, &written) != 1)
+            retry_ssl(SSL_get_error(client, 0), deadline, __LINE__);
+        require(written == sizeof(early) - 1);
+    }
     int result;
     while ((result = SSL_do_handshake(client)) != 1) {
         int error = SSL_get_error(client, result);
@@ -132,6 +140,10 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
     }
     require(check != WRONG_HOST && SSL_version(client) == 0x0304);
     require(SSL_session_reused(client) == (hostname == NULL || check == RESUMED_STAPLE));
+    if (check == RESUMED_STAPLE) {
+        IMPORT(ssl_library, SSL_get_early_data_status, int (*SSL_get_early_data_status)(const void *));
+        require(SSL_get_early_data_status(client) == 2); // SSL_EARLY_DATA_ACCEPTED
+    }
     if (hostname)
         require(SSL_get0_peer_certificate(client) && SSL_get_verify_result(client) == 0);
 
@@ -296,7 +308,7 @@ _Noreturn void bhash_windows_reference_start(void)
             IMPORT(ssl_library, SSL_set_session, int (*SSL_set_session)(void *, void *));
             IMPORT(ssl_library, SSL_SESSION_get_max_early_data, uint32_t (*SSL_SESSION_get_max_early_data)(const void *));
             void *ticket = SSL_get1_session(client);
-            require(ticket && SSL_SESSION_get_max_early_data(ticket) == 0);
+            require(ticket && SSL_SESSION_get_max_early_data(ticket) == 1024);
             SSL_free(client);
             client = SSL_new(context);
             require(client && SSL_set_session(client, ticket));

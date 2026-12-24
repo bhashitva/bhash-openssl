@@ -481,7 +481,7 @@ bhash_tls13 bhash_tls13_new_x509(uintptr_t ca_der, int64_t ca_length, uintptr_t 
  * Options 0 match bhash_tls13_new_x509. Combine DEFER_KEY_SHARE and
  * REQUIRE_OCSP_STAPLE as needed. The latter requests and verifies a current
  * OCSP response for every non-root server certificate. Tickets retain the
- * earliest verified expiry and cannot be used for early data.
+ * earliest verified expiry. Early data also requires a ticket that permits it.
  */
 bhash_tls13 bhash_tls13_new_x509_ex(uintptr_t ca_der, int64_t ca_length, uintptr_t dns_name,
                                    int64_t dns_length, int64_t unix_time, uintptr_t entropy,
