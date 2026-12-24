@@ -283,7 +283,8 @@ _Noreturn void bhash_windows_reference_start(void)
         if (staple) {
             unsigned char *response = NULL;
             long length = SSL_ctrl(client, GET_OCSP_RESPONSE, 0, &response);
-            unsigned char expected[16384];
+            // Keep the large fixture off the stack to avoid a compiler runtime probe.
+            static unsigned char expected[16384];
             // GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
             void *file = CreateFileW(L"direct-ocsp-good.der", 0x80000000, 1, NULL, 3, 0x80, NULL);
             unsigned long size = 0;
