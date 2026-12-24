@@ -641,7 +641,7 @@ try {
             $actual = Invoke-Checked $pki @('x509','-inform','DER','-in',$der,'-noout',$field)
             Assert-Condition (($expected -join "`n") -ceq ($actual -join "`n")) "x509 $field mismatch for $algorithm. Expected $expected. Got $actual."
         }
-        $argsForCert = @('x509','-in',$cert,'-noout','-sha256','-fingerprint','-ext','subjectAltName')
+        $argsForCert = @('x509','-in',$cert,'-noout','-sha256','-fingerprint','-ext','subjectAltName,subjectKeyIdentifier')
         $expected = Invoke-Checked $OpenSsl $argsForCert
         $actual = Invoke-Checked $pki $argsForCert
         Assert-Condition (($expected -join "`n") -ceq ($actual -join "`n")) "Wrong $algorithm SHA-256 fingerprint or SAN. Expected $expected. Got $actual."

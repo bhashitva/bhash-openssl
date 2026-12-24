@@ -1273,6 +1273,45 @@ ACL. An existing file causes the command to fail. Use `-out -` for
 stdout. The command rejects zero, invalid counts, and sizes above
 2^61 − 1 bytes.
 
+## Certificate inspection and conversion
+
+Use `bhash-openssl x509` to inspect a single certificate or convert it
+between PEM and DER. The command reads stdin and writes stdout by
+default. Input and output default to PEM. Specify `-inform DER` for
+binary input and `-outform DER` for binary output. Use a new filename
+with `-out`. Conversion preserves the original signed DER bytes.
+
+```sh
+bhash-openssl x509 -in server.pem -outform DER -out server.der
+bhash-openssl x509 -inform DER -in server.der -out recovered.pem
+bhash-openssl x509 -in server.pem -noout -subject -issuer -serial -dates
+bhash-openssl x509 -in server.pem -noout -sha256 -fingerprint
+bhash-openssl x509 -in server.pem -noout -ext subjectAltName,keyUsage
+bhash-openssl x509 -in server.pem -noout -pubkey >server-public.pem
+bhash-openssl x509 -in server.pem -noout -text
+```
+
+Use `-noout` to suppress the certificate when printing fields. For
+binary output, run inspection and conversion separately. The command
+supports `-startdate`, `-enddate`, `-subject_hash` (also `-hash`),
+`-issuer_hash`, `-ocspid` and `-modulus` for RSA. Use `-nameopt RFC2253`
+or `-nameopt oneline` for names and `-dateopt iso_8601` for dates.
+Fingerprints default to SHA-1 for OpenSSL compatibility. Select
+`-sha256`, `-sha384` or `-sha512` for SHA-2 fingerprints.
+
+`-text` shows the certificate version, serial number, signature
+algorithm, issuer, validity, subject, public key, extensions and
+signature bytes. The extension display decodes basic constraints, key
+usage, extended key usage, alternative names and key identifiers.
+Other extension values appear in hexadecimal. `-checkend seconds`
+returns status 1 if the certificate expires within the interval or has
+already expired.
+
+Inspection checks the certificate structure, including the DER envelope,
+names and validity fields. It accepts expired certificates. Use
+`verify` for chain and identity validation and `x509 -req` for issuance.
+Input must contain a single PEM or DER certificate under 64 KiB.
+
 ## Certificate authority CLI
 
 Build the Linux x86-64 `bhash-openssl` executable with the same toolchain as

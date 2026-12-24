@@ -687,6 +687,8 @@ trap 'rm -rf -- "$stage"' EXIT
         "$pki" x509 -in "inspect-$algorithm.pem" -noout -ext subjectAltName,keyUsage,extendedKeyUsage >inspect-native
         "$reference" x509 -in "inspect-$algorithm.pem" -noout -ext subjectAltName,keyUsage,extendedKeyUsage >inspect-ref
         diff -u inspect-ref inspect-native
+        "$pki" x509 -inform DER -in "inspect-$algorithm.der" -noout -ext subjectAltName,keyUsage,extendedKeyUsage >inspect-native
+        diff -u inspect-ref inspect-native
         echo "Linux x509 $algorithm passed OpenSSL inspection and PEM/DER interoperability"
     done
     for field in -subject -issuer; do
@@ -699,6 +701,12 @@ trap 'rm -rf -- "$stage"' EXIT
     diff -u inspect-ref inspect-native
     "$pki" x509 -in inspect-RSA.pem -checkend 0 -noout
     if "$pki" x509 -in inspect-RSA.pem -checkend 31536000 -noout; then exit 1; fi
+    "$reference" x509 -req -in server.csr -CA root.pem -CAkey root.key -set_serial 7 \
+        -not_before 20200101000000Z -not_after 20210101000000Z -out expired-inspect.pem
+    "$pki" x509 -in expired-inspect.pem -noout -dates >inspect-native
+    "$reference" x509 -in expired-inspect.pem -noout -dates >inspect-ref
+    diff -u inspect-ref inspect-native
+    if "$pki" x509 -in expired-inspect.pem -checkend 0 -noout; then exit 1; fi
     "$pki" x509 -in server-root.pem -outform DER >issued.der
     "$reference" x509 -in server-root.pem -outform DER >issued-reference.der
     cmp issued.der issued-reference.der
