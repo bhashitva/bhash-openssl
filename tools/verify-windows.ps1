@@ -113,11 +113,19 @@ try {
         Invoke-Checked $OpenSsl @('base64','-d','-in',$encoded,'-out','random-decoded')
         Assert-Condition ((Get-Item random-decoded).Length -eq $count) "rand Base64 length mismatch for $count."
         Invoke-Checked $OpenSsl @('base64','-in','random-decoded','-out','random-encoded')
-        Assert-Condition ((Get-FileHash $encoded).Hash -eq (Get-FileHash random-encoded).Hash) "rand Base64 format mismatch for $count."
+        $actual = [IO.File]::ReadAllText((Join-Path $stage $encoded))
+        $expected = [IO.File]::ReadAllText((Join-Path $stage 'random-encoded'))
+        Assert-Condition ($actual -ceq $expected) "rand Base64 format mismatch for $count. Lengths $($actual.Length) and $($expected.Length)."
     }
+    Invoke-Checked $OpenSsl @('rand','-base64','-out','reference-b64','49')
+    $reference64 = [IO.File]::ReadAllText((Join-Path $stage 'reference-b64'))
+    $native64 = [IO.File]::ReadAllText((Join-Path $stage 'random-49.b64'))
+    Assert-Condition (($native64 -creplace '[A-Za-z0-9+/]','X') -ceq ($reference64 -creplace '[A-Za-z0-9+/]','X')) "rand Base64 line endings differ from OpenSSL. Lengths $($native64.Length) and $($reference64.Length)."
     Invoke-Checked $pki @('rand','-hex','-out','random-hex','25K')
     $hex = [IO.File]::ReadAllText((Join-Path $stage 'random-hex'))
-    Assert-Condition ($hex -cmatch '^[0-9a-f]{51200}\n\z') 'rand hex output has unexpected length or wrapping.'
+    Invoke-Checked $OpenSsl @('rand','-hex','-out','reference-hex','25K')
+    $referenceHex = [IO.File]::ReadAllText((Join-Path $stage 'reference-hex'))
+    Assert-Condition ($hex -cmatch '^[0-9a-f]{51200}\r?\n\z' -and $hex.Length -eq $referenceHex.Length) "rand hex length or wrapping differs from OpenSSL. Lengths $($hex.Length) and $($referenceHex.Length)."
     $key = Invoke-Checked $pki @('rand','-hex','32')
     Assert-Condition ($key -cmatch '^[0-9a-f]{64}$') 'rand returned an invalid hex key.'
     $cipher = @('-aes-256-ctr','-K',$key,'-iv',('0' * 32))
