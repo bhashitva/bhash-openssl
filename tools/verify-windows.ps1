@@ -633,6 +633,7 @@ try {
         $referenceServer = Start-Process @launch
         Wait-OpenSslListener $referenceServer $port
         $clientMode = if ($mode -eq 'good-staple') { 'keep-staple' } elseif ($mode -like '*-staple') { 'judge-staple' } else { $mode }
+        "Windows TLS 1.3 client fixture $mode"
         Invoke-Checked $peer @('verify',"$port",$clientMode)
         if (!$referenceServer.HasExited) { $referenceServer.Kill() }
         $referenceServer.WaitForExit()
