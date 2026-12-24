@@ -401,6 +401,29 @@ int64_t bhash_tls13_server_require_client_cert_store(bhash_tls13 server, uintptr
  * non-root certificate. Returns 1 on success, 0 on failure.
  */
 int64_t bhash_tls13_server_set_client_crl_file(bhash_tls13 server, uintptr_t crl_file);
+typedef uintptr_t bhash_tls13_ocsp_cache;
+typedef struct {
+    bhash_tcp_endpoint endpoint;
+    uintptr_t host; /* NUL-terminated HTTP authority, including port if needed */
+    uintptr_t path; /* NUL-terminated origin-form path beginning with / */
+} bhash_ocsp_responder;
+
+/*
+ * One HTTP responder per non-root certificate in leaf-first order. Copies
+ * the configuration. Use one cache per chain and serialize access to it.
+ * The timeout is a total budget for the entire chain, in milliseconds.
+ */
+bhash_tls13_ocsp_cache bhash_tls13_ocsp_cache_new(const bhash_ocsp_responder *responders,
+                                                 int64_t count, int64_t refresh_before_ms,
+                                                 int64_t timeout_ms);
+void bhash_tls13_ocsp_cache_free(bhash_tls13_ocsp_cache cache);
+/*
+ * Before the first step, fetch missing or due responses, verify with the
+ * supplied DER root and copy the verified staples to the server. May wait
+ * for the configured timeout. Returns 1 on success. Abort setup on failure.
+ */
+int64_t bhash_tls13_server_set_ocsp_cache(bhash_tls13 server, bhash_tls13_ocsp_cache cache,
+                                          uintptr_t ca_der, int64_t ca_length);
 /*
  * Configure an X.509 server before the first step. Copy 1 to 32 UTF-8 paths
  * to DER OCSP responses in leaf-first certificate order. Send the responses

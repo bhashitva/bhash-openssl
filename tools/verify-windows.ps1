@@ -70,6 +70,7 @@ $peer = Join-Path $output 'peer.exe'
 $smoke = Join-Path $output 'smoke.exe'
 $reference = Join-Path $output 'reference.exe'
 $referenceServer = $null
+$ocspServer = $null
 $nativeClient = $null
 $nativeServer = $null
 $oldOpenSslConfig = $env:OPENSSL_CONF
@@ -702,6 +703,32 @@ try {
     $nativeServer = $listener.Process
     Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'ocsp')
     Wait-Success $nativeServer
+    # The reference client compares the staple with the exact response produced by OpenSSL.
+    $reserve = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $reserve.Start()
+    $ocspPort = $reserve.LocalEndpoint.Port
+    $reserve.Stop()
+    [IO.File]::WriteAllText((Join-Path $stage 'responder.port'), "$ocspPort", [Text.Encoding]::ASCII)
+    $ocspLaunch = @{
+        FilePath = $OpenSsl; WorkingDirectory = $stage; WindowStyle = 'Hidden'; PassThru = $true
+        ArgumentList = @('ocsp','-port',"$ocspPort",'-index','cms-ocsp-direct-good.txt','-CA','root.pem',
+            '-rsigner','root.pem','-rkey','root.key','-rmd','sha256','-ndays','1','-nrequest','1',
+            '-respout','direct-ocsp-good.der')
+        RedirectStandardOutput = Join-Path $stage 'ocsp.log'
+        RedirectStandardError = Join-Path $stage 'ocsp.err'
+    }
+    $ocspServer = Start-Process @ocspLaunch
+    # A TCP readiness probe would consume the single responder request.
+    for ($i = 0; $i -lt 100 -and !$ocspServer.HasExited; $i++) {
+        if ((Get-Content -LiteralPath $ocspLaunch.RedirectStandardError -Raw) -match 'waiting for OCSP') { break }
+        Start-Sleep -Milliseconds 25
+    }
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'fetched-staple.port') 'x-auto'
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'ocsp')
+    Wait-Success $nativeServer
+    Wait-Success $ocspServer
+    "Windows automatic OCSP fetch and cached 0-RTT passed with $version"
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'chain-staple.port') 'r-staple'
     $nativeServer = $listener.Process
     Invoke-Checked $peer @('verify',"$($listener.Port)",'qualified-chain')
@@ -829,7 +856,7 @@ try {
     }
     throw
 } finally {
-    foreach ($process in @($nativeClient,$nativeServer,$referenceServer)) {
+    foreach ($process in @($nativeClient,$nativeServer,$referenceServer,$ocspServer)) {
         if ($process -and !$process.HasExited) { $process.Kill(); $process.WaitForExit() }
     }
     $env:OPENSSL_CONF = $oldOpenSslConfig

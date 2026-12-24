@@ -213,6 +213,7 @@ _Noreturn void bhash_windows_peer_start(void)
     int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
     int rsa = server && argc == 3 && argv[2][0] == L'r';
     int staple_server = (rsa || x509) && argv[2][1] == L'-';
+    int fetch_staples = staple_server && argv[2][2] == L'a';
     int native_client = argv[1][0] == L'p';
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
@@ -292,6 +293,23 @@ _Noreturn void bhash_windows_peer_start(void)
     bhash_tls13 connection;
     bhash_tls13_session ticket = 0;
     bhash_tls13_server_sessions staple_cache = 0;
+    bhash_tls13_ocsp_cache response_cache = 0;
+    if (fetch_staples) {
+        unsigned char digits[8];
+        unsigned long count = read_fixture(L"responder.port", digits, sizeof(digits));
+        unsigned number = 0;
+        for (unsigned long i = 0; i < count; i++) {
+            require(digits[i] >= '0' && digits[i] <= '9' && number < 6554);
+            number = 10*number + digits[i] - '0';
+        }
+        require(number > 0 && number <= 65535);
+        const bhash_ocsp_responder responder = {
+            .endpoint = {.address = {127, 0, 0, 1}, .port = (uint16_t)number, .family = BHASH_TCP_IPV4},
+            .host = (uintptr_t)"localhost", .path = (uintptr_t)"/"
+        };
+        response_cache = bhash_tls13_ocsp_cache_new(&responder, 1, 60000, 3000);
+        require(response_cache);
+    }
     int served = 0;
     if (staple_server && !rsa) {
         staple_cache = bhash_tls13_server_sessions_new(2, 300);
@@ -395,10 +413,14 @@ _Noreturn void bhash_windows_peer_start(void)
                 (uintptr_t)(rsa ? "server-ocsp-good.der" : "direct-ocsp-good.der"),
                 (uintptr_t)"cms-ocsp-root.der"
             };
-            require(bhash_tls13_server_set_ocsp_files(connection, (uintptr_t)files, rsa ? 2 : 1));
             static unsigned char anchor[8193];
             unsigned long size = read_fixture(rsa ? L"tls-root.der" : L"root.der", anchor, sizeof(anchor));
-            require(bhash_tls13_server_verify_ocsp_staples(connection, (uintptr_t)anchor, size));
+            if (fetch_staples) {
+                require(bhash_tls13_server_set_ocsp_cache(connection, response_cache, (uintptr_t)anchor, size));
+            } else {
+                require(bhash_tls13_server_set_ocsp_files(connection, (uintptr_t)files, rsa ? 2 : 1));
+                require(bhash_tls13_server_verify_ocsp_staples(connection, (uintptr_t)anchor, size));
+            }
             if (staple_cache) {
                 require(bhash_tls13_server_enable_resumption(connection, staple_cache));
                 require(bhash_tls13_server_set_early_data(connection, 1024));
@@ -553,6 +575,7 @@ _Noreturn void bhash_windows_peer_start(void)
             require(early[i] == (unsigned char)expected[i]);
         require(!bhash_tls13_read_early(connection, (uintptr_t)early, sizeof(early)));
         bhash_tls13_server_sessions_free(staple_cache);
+        bhash_tls13_ocsp_cache_free(response_cache);
     }
     if (mtls || mutual_peer) {
         require((mtls ? bhash_tls13_server_client_cert_sha256(connection, (uintptr_t)fingerprint)

@@ -2131,6 +2131,7 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
 }
 
 struct server_staple {
+    bhash_tls13_ocsp_cache cache;
     const char *file;
     X509 *anchor;
     int verified;
@@ -2143,8 +2144,13 @@ static const struct server_staple *configure_staple(SSL_CTX *ctx, bhash_tls13 se
         const uintptr_t paths[] = {(uintptr_t)staple->file};
         unsigned char *der = NULL;
         int length = i2d_X509(staple->anchor, &der);
-        assert(length > 0 && bhash_tls13_server_set_ocsp_files(server, (uintptr_t)paths, 1));
-        assert(bhash_tls13_server_verify_ocsp_staples(server, (uintptr_t)der, length) == staple->verified);
+        assert(length > 0);
+        if (staple->cache) {
+            assert(bhash_tls13_server_set_ocsp_cache(server, staple->cache, (uintptr_t)der, length));
+        } else {
+            assert(bhash_tls13_server_set_ocsp_files(server, (uintptr_t)paths, 1));
+            assert(bhash_tls13_server_verify_ocsp_staples(server, (uintptr_t)der, length) == staple->verified);
+        }
         OPENSSL_free(der);
     }
     return staple;
@@ -4966,6 +4972,134 @@ static void stapled_server_tickets(X509 *leaf, X509 *root, EVP_PKEY *root_key,
     OPENSSL_free(der);
 }
 
+// Inspect Bhash's request with OpenSSL, then return an independently signed response.
+static pid_t ocsp_responder(int listener, X509 *leaf, X509 *issuer, const char *path)
+{
+    pid_t child = fork();
+    assert(child >= 0);
+    if (child)
+        return child;
+    alarm(10);
+    int peer = accept(listener, NULL, NULL);
+    assert(peer >= 0);
+    char request[4096] = {0};
+    size_t count = 0;
+    while (!strstr(request, "\r\n\r\n")) {
+        ssize_t n = read(peer, request + count, sizeof(request) - count - 1);
+        assert(n > 0);
+        count += (size_t)n;
+    }
+    assert(strstr(request, "POST /status HTTP/1.1\r\nHost: localhost\r\n"));
+    assert(strstr(request, "Content-Type: application/ocsp-request\r\n"));
+    const char *length = strstr(request, "Content-Length: ");
+    assert(length);
+    size_t size = strtoul(length + strlen("Content-Length: "), NULL, 10);
+    const unsigned char *der = (const unsigned char *)strstr(request, "\r\n\r\n") + 4;
+    size_t total = (size_t)(der - (const unsigned char *)request) + size;
+    assert(size && total <= sizeof(request));
+    while (count < total) {
+        ssize_t n = read(peer, request + count, total - count);
+        assert(n > 0);
+        count += (size_t)n;
+    }
+    OCSP_REQUEST *query = d2i_OCSP_REQUEST(NULL, &der, size);
+    assert(query && der == (const unsigned char *)request + total && OCSP_request_onereq_count(query) == 1);
+    OCSP_CERTID *expected = OCSP_cert_to_id(EVP_sha256(), leaf, issuer);
+    assert(expected && !OCSP_id_cmp(expected, OCSP_onereq_get0_id(OCSP_request_onereq_get0(query, 0))));
+    OCSP_CERTID_free(expected);
+    OCSP_REQUEST_free(query);
+    unsigned char response[16384];
+    FILE *file = fopen(path, "rb");
+    assert(file);
+    size = fread(response, 1, sizeof(response), file);
+    assert(size && size < sizeof(response) && !fclose(file));
+    int header = snprintf(request, sizeof(request), "HTTP/1.0 200 OK\r\nContent-type: application/ocsp-response\r\n"
+                          "Content-Length: %zu\r\n\r\n", size);
+    assert(header > 0 && write(peer, request, header - 1) == header - 1);
+    assert(write(peer, request + header - 1, 1) == 1);
+    assert(write(peer, response, size) == (ssize_t)size);
+    assert(!close(peer));
+    _exit(0);
+}
+
+static void wait_for_ocsp(pid_t child)
+{
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void fetched_staple_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key,
+                                  const unsigned char seed[32], const char *path)
+{
+    struct sockaddr_in address;
+    int listener = posix_loopback_listener(&address);
+    bhash_ocsp_responder responder = {
+        .endpoint = {.address = {127, 0, 0, 1}, .port = ntohs(address.sin_port), .family = BHASH_TCP_IPV4},
+        .host = (uintptr_t)"localhost", .path = (uintptr_t)"/status"
+    };
+    bhash_tls13_ocsp_cache cache = bhash_tls13_ocsp_cache_new(&responder, 1, 40000, 1500);
+    assert(cache);
+    responder.host = (uintptr_t)"bad\r\nheader";
+    assert(!bhash_tls13_ocsp_cache_new(&responder, 1, 40000, 1500));
+    unsigned char *der = NULL, *root_der = NULL;
+    int size = i2d_X509(leaf, &der), root_size = i2d_X509(root, &root_der);
+    assert(size > 0 && root_size > 0);
+    bhash_tls13_der_certificate chain = {(uintptr_t)der, size};
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
+    assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
+    assert(SSL_CTX_set1_groups_list(ctx, "X25519"));
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    assert(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), root) == 1);
+    struct server_staple staple = {.cache = cache, .anchor = root};
+    assert(SSL_CTX_set_app_data(ctx, &staple));
+    bhash_tls13_server_sessions sessions = bhash_tls13_server_sessions_new(8, 300);
+    assert(sessions);
+    const char *host = "server.example.test";
+    time_t now = time(NULL);
+    write_client_ocsp(path, root, leaf, root, root_key, V_OCSP_CERTSTATUS_GOOD, now - 60, now + 60);
+    pid_t child = ocsp_responder(listener, leaf, root, path);
+    SSL_SESSION *first = ticket_server_handshake(ctx, &chain, seed, host, sessions, NULL, 0, TEST_EARLY_LIMIT);
+    wait_for_ocsp(child);
+    early_server_handshake(ctx, &chain, seed, sessions, first, EARLY_SERVER_ACCEPT, 37);
+    early_server_handshake(ctx, &chain, seed, sessions, first, EARLY_SERVER_USED_TICKET, 37);
+    struct pollfd probe = {.fd = listener, .events = POLLIN};
+    assert(poll(&probe, 1, 0) == 0);
+#ifdef BHASH_TEST_WRAP_SYSCALL
+    SSL_SESSION *old = ticket_server_handshake(ctx, &chain, seed, host, sessions, NULL, 0, TEST_EARLY_LIMIT);
+    clock_offset = 35;
+    write_client_ocsp(path, root, leaf, root, root_key, V_OCSP_CERTSTATUS_GOOD, now - 60, now + 90);
+    child = ocsp_responder(listener, leaf, root, path);
+    early_server_handshake(ctx, &chain, seed, sessions, old, EARLY_SERVER_USED_TICKET, 37);
+    wait_for_ocsp(child);
+    SSL_SESSION_free(old);
+    clock_offset = 65;
+    write_client_ocsp(path, root, leaf, root, root_key, V_OCSP_CERTSTATUS_REVOKED, now - 60, now + 120);
+    child = ocsp_responder(listener, leaf, root, path);
+    bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
+    unsigned char entropy[64];
+    random_bytes(entropy, sizeof(entropy));
+    bhash_tls13 server = bhash_tls13_server_new_x509((uintptr_t)&chain, 1, (uintptr_t)seed,
+        (uintptr_t)entropy, input, output);
+    assert(server && !bhash_tls13_server_set_ocsp_cache(server, cache, (uintptr_t)root_der, root_size));
+    wait_for_ocsp(child);
+    assert(!bhash_bio_pending(output));
+    bhash_tls13_free(server);
+    bhash_bio_free(input);
+    bhash_bio_free(output);
+    clock_offset = 0;
+#endif
+    assert(!close(listener));
+    SSL_SESSION_free(first);
+    bhash_tls13_server_sessions_free(sessions);
+    bhash_tls13_ocsp_cache_free(cache);
+    SSL_CTX_free(ctx);
+    OPENSSL_free(der);
+    OPENSSL_free(root_der);
+    puts("Automatic HTTP OCSP stapling, cache reuse, refresh and early-data replay checks passed");
+}
+
 static void stapling_checks(X509 *direct, X509 *leaf, X509 *issuer, X509 *root, EVP_PKEY *root_key,
                             EVP_PKEY *issuer_key, EVP_PKEY *key, const unsigned char seed[32],
                             X509 *client_leaf, EVP_PKEY *client_key)
@@ -4996,6 +5130,7 @@ static void stapling_checks(X509 *direct, X509 *leaf, X509 *issuer, X509 *root, 
             x509_server_handshake(direct, NULL, root, seed, 0, X509_SERVER_RETRY, 0, direct_path);
             x509_server_handshake(direct, NULL, root, seed, 0, X509_SERVER_OK, 1, direct_path);
             stapled_server_tickets(direct, root, root_key, seed, direct_path);
+            fetched_staple_checks(direct, root, root_key, seed, direct_path);
         }
     }
     const struct ca_locations policy = {.server_status = &status};

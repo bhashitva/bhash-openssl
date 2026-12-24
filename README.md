@@ -182,6 +182,55 @@ a response for each entry.
 [TLS 1.3 certificate status](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.2.1)
 [OpenSSL status callbacks](https://docs.openssl.org/3.5/man3/SSL_CTX_set_tlsext_status_cb/)
 
+### Automatic server staple fetching
+
+Use a shared `bhash_tls13_ocsp_cache` for a server certificate chain. Supply
+one responder per non-root certificate in leaf-first order. The application
+chooses the TCP endpoint and HTTP authority and path. This avoids following
+network locations from untrusted certificates. For a directly issued leaf,
+the setup looks like this.
+
+```c
+bhash_ocsp_responder responder = {
+    .endpoint = {.address = {127, 0, 0, 1}, .port = 8080, .family = BHASH_TCP_IPV4},
+    .host = (uintptr_t)"localhost:8080",
+    .path = (uintptr_t)"/ocsp"
+};
+bhash_tls13_ocsp_cache cache = bhash_tls13_ocsp_cache_new(&responder, 1, 60000, 3000);
+```
+
+Check that the cache was created. Before the first step of each new X.509
+server connection, attach it using the DER trust anchor.
+
+```c
+if (!bhash_tls13_server_set_ocsp_cache(server, cache, (uintptr_t)ca_der, ca_length)) {
+    bhash_tls13_free(server);
+    return 0;
+}
+```
+
+Attachment fetches missing responses and refreshes due ones automatically.
+It copies the verified staples to the connection and enables the same
+ticket checks as `bhash_tls13_server_verify_ocsp_staples`. Configure
+resumption and early data separately as above. Cache access must be
+serialized. Free it with `bhash_tls13_ocsp_cache_free` after the last
+attachment. Existing connections own their snapshots.
+
+The example refreshes up to 60 seconds before expiry, capped at half the
+remaining lifetime when the response is installed. Fetching happens on
+attachment and may wait up to the configured three-second budget for the
+whole chain. A transport failure can reuse a still-current verified
+response and schedules a retry after one second. An expired, revoked or
+unverifiable response cannot authorize a new connection. A changed response
+forces a full handshake. The existing replay checks still apply to 0-RTT.
+
+The HTTP client sends a SHA-256 CertID in a DER POST and expects a 200
+response with `Content-Length` and `application/ocsp-response`. Use
+numeric IPv4 or IPv6 endpoints, a host shorter than 256 bytes and a path
+shorter than 1024 bytes. The response and chain must fit the server's
+single-record flight. HTTP redirects, chunked bodies and HTTPS are outside
+this interface. [OCSP over HTTP](https://www.rfc-editor.org/rfc/rfc6960.html#appendix-A)
+
 ### Offline OCSP for server certificates
 
 Before the first handshake step, configure a fresh X.509 client with
