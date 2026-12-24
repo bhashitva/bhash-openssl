@@ -37,7 +37,7 @@ function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath
     if ($Authentication) { $arguments += $Authentication }
     $launch = @{
         FilePath = $Peer; WorkingDirectory = $Stage; WindowStyle = 'Hidden'; PassThru = $true
-        ArgumentList = $arguments; RedirectStandardOutput = $PortPath; RedirectStandardError = "$PortPath.err"
+        ArgumentList = $arguments; RedirectStandardOutput = $PortPath
     }
     $process = Start-Process @launch
     $port = 0
@@ -597,8 +597,9 @@ try {
     try {
         Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'x509')
     } catch {
-        Get-Content (Join-Path $stage 'x509.port.err')
-        Get-Content (Join-Path $output 'peer.map') | Select-String ' 0001:' | ForEach-Object { $_.Line.Trim().Split(' ',[StringSplitOptions]::RemoveEmptyEntries)[0..2] -join " " }
+        if ($nativeServer.WaitForExit(1000)) {
+            Write-Host "X.509 listener exited with status $($nativeServer.ExitCode)"
+        }
         throw
     }
     Wait-Success $nativeServer
@@ -640,12 +641,7 @@ try {
         Wait-OpenSslListener $referenceServer $port
         $clientMode = if ($mode -eq 'good-staple') { 'keep-staple' } elseif ($mode -like '*-staple') { 'judge-staple' } else { $mode }
         "Windows TLS 1.3 client fixture $mode"
-        try {
-            Invoke-Checked $peer @('verify',"$port",$clientMode)
-        } catch {
-            Get-Content (Join-Path $output 'peer.map') | Select-String ' 0001:' | ForEach-Object { $_.Line.Trim().Split(' ',[StringSplitOptions]::RemoveEmptyEntries)[0..2] -join " " }
-            throw
-        }
+        Invoke-Checked $peer @('verify',"$port",$clientMode)
         if (!$referenceServer.HasExited) { $referenceServer.Kill() }
         $referenceServer.WaitForExit()
     }
