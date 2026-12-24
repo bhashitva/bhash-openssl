@@ -777,6 +777,29 @@ accepts OpenSSL's `-secretkey <hex>` syntax. Use `-secretkeyid <hex>` on
 decryption to require a matching recipient identifier. DER is the default
 CMS encoding.
 
+## CMS signing and verification
+
+`cms -sign` and `cms -verify` support RSA-2048 with SHA-256 and PKCS#1 v1.5
+signatures. The signer uses a PEM certificate and its matching unencrypted PEM
+private key. Use `-CAfile` to select a trust bundle for verification. The CLI
+uses the system trust store by default and releases content only after verification.
+
+```sh
+bhash-openssl cms -sign -binary -signer signer.pem -inkey signer.key -in message.bin -outform PEM -out signature.pem
+bhash-openssl cms -verify -binary -CAfile ca.pem -inform PEM -in signature.pem -content message.bin -out verified.bin
+```
+
+Signatures are detached by default. Supply `-content` when verifying detached
+DER or PEM. Detached S/MIME uses a `multipart/signed` message with the original
+content in its first part. Use `-nodetach` to embed the content in SignedData.
+For byte-for-byte exchange, use `-binary` with OpenSSL as well.
+[OpenSSL CMS documentation](https://docs.openssl.org/3.5/man1/openssl-cms/)
+
+The profile supports one signer and up to 8 MiB of signed content. It accepts
+OpenSSL's SHA-256 signed attributes and signatures made with `-noattr`.
+Verification checks the certificate chain unless you explicitly use
+`-noverify` for a signature-only check.
+
 ## Windows x86-64
 
 Install a JDK 17 or newer, LLVM with `clang`, `lld-link`, and `llvm-lib`, and

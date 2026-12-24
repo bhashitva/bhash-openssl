@@ -295,6 +295,56 @@ try {
     Assert-Condition (!(Test-Path -LiteralPath cms-SMIME-absent)) 'Malformed S/MIME published output.'
     'Windows multi-recipient CMS PEM and S/MIME interoperated with OpenSSL both ways'
 
+    Invoke-Checked $OpenSsl @('req','-new','-x509','-key','cms-unlisted.key','-subj','/CN=CMS Signing Root',
+        '-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign',
+        '-out','cms-sign-ca.pem')
+    Invoke-Checked $OpenSsl @('req','-new','-key','cms-recipient.key','-subj','/CN=CMS Signer',
+        '-out','cms-sign.csr')
+    [IO.File]::WriteAllLines((Join-Path $stage 'cms-sign.ext'), @(
+        'basicConstraints=critical,CA:FALSE','keyUsage=critical,digitalSignature','extendedKeyUsage=emailProtection'))
+    Invoke-Checked $OpenSsl @('x509','-req','-in','cms-sign.csr','-CA','cms-sign-ca.pem','-CAkey','cms-unlisted.key',
+        '-set_serial','1','-extfile','cms-sign.ext','-out','cms-signer.pem')
+    $signedContent = [IO.File]::ReadAllBytes((Join-Path $stage 'cms.plain'))
+    [IO.File]::WriteAllBytes((Join-Path $stage 'cms-sign.plain'), [byte[]]($signedContent + @(0,13,10)))
+    $signedHash = (Get-FileHash cms-sign.plain).Hash
+    foreach ($format in 'DER','PEM','SMIME') {
+        foreach ($mode in 'detached','attached') {
+            $signOptions = @()
+            $contentOptions = @()
+            if ($mode -eq 'attached') { $signOptions = @('-nodetach') }
+            elseif ($format -ne 'SMIME') { $contentOptions = @('-content','cms-sign.plain') }
+            $base = "cms-sign-$format-$mode"
+            $sign = @('cms','-sign','-binary','-md','sha256','-signer','cms-signer.pem',
+                '-inkey','cms-recipient.key','-in','cms-sign.plain','-outform',$format) + $signOptions
+            $verify = @('cms','-verify','-binary','-CAfile','cms-sign-ca.pem','-inform',$format) + $contentOptions
+            Invoke-Checked $pki ($sign + @('-out',"$base-bhash"))
+            Invoke-Checked $OpenSsl ($verify + @('-in',"$base-bhash",'-out',"$base-openssl.dec"))
+            Assert-Condition ((Get-FileHash "$base-openssl.dec").Hash -eq $signedHash) "OpenSSL $format $mode verified different bytes."
+            Invoke-Checked $OpenSsl ($sign + @('-out',"$base-openssl"))
+            Invoke-Checked $pki ($verify + @('-in',"$base-openssl",'-out',"$base-bhash.dec"))
+            Assert-Condition ((Get-FileHash "$base-bhash.dec").Hash -eq $signedHash) "Bhash $format $mode verified different bytes."
+        }
+    }
+    Invoke-Checked $OpenSsl @('cms','-sign','-binary','-noattr','-md','sha256','-signer','cms-signer.pem',
+        '-inkey','cms-recipient.key','-in','cms-sign.plain','-outform','DER','-out','cms-sign-noattr.der')
+    Invoke-Checked $pki @('cms','-verify','-CAfile','cms-sign-ca.pem','-in','cms-sign-noattr.der',
+        '-content','cms-sign.plain','-out','cms-sign-noattr.dec')
+    Assert-Condition ((Get-FileHash cms-sign-noattr.dec).Hash -eq $signedHash) 'CMS without signed attributes differed.'
+    $changed = [IO.File]::ReadAllBytes((Join-Path $stage 'cms-sign.plain'))
+    $changed[0] = $changed[0] -bxor 1
+    [IO.File]::WriteAllBytes((Join-Path $stage 'cms-sign-changed'), $changed)
+    $badSignature = [IO.File]::ReadAllBytes((Join-Path $stage 'cms-sign-DER-detached-openssl'))
+    $badSignature[-1] = $badSignature[-1] -bxor 1
+    [IO.File]::WriteAllBytes((Join-Path $stage 'cms-sign-bad.der'), $badSignature)
+    & $pki cms -verify -CAfile cms-sign-ca.pem -in cms-sign-bad.der -content cms-sign.plain -out cms-sign-noattr.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a changed CMS signature.'
+    & $pki cms -verify -CAfile cms-sign-ca.pem -in cms-sign-DER-detached-openssl -content cms-sign-changed -out cms-sign-noattr.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted changed detached CMS content.'
+    & $pki cms -verify -CAfile cms-recipient.pem -in cms-sign-DER-detached-openssl -content cms-sign.plain -out cms-sign-noattr.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted an untrusted CMS signer.'
+    Assert-Condition ((Get-FileHash cms-sign-noattr.dec).Hash -eq $signedHash) 'CMS verification failure changed the output.'
+    'Windows RSA/SHA-256 CMS signatures interoperated with OpenSSL in DER, PEM and S/MIME'
+
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
     Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')

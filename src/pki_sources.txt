@@ -21,6 +21,8 @@ src/pki_enc.bhash
 src/pki_enc_gcm.bhash
 src/pki_cms.bhash
 src/pki_cms_format.bhash
+src/pki_cms_sign.bhash
+src/pki_cms_multipart.bhash
 src/pki_cms_rsa.bhash
 src/pki_pfx_certs.bhash
 src/pki_pfx.bhash
