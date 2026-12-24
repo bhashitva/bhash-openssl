@@ -326,6 +326,7 @@ _Noreturn void bhash_windows_reference_start(void)
         }
         void *client;
         int staple = argv[4][0] == L'o';
+        int alpn = argv[4][0] == L'x' && argv[4][1] == L'a';
         if (check == LOOPBACK_OK && !staple) {
             client = SSL_new(context);
             require(client);
@@ -358,7 +359,20 @@ _Noreturn void bhash_windows_reference_start(void)
         enum { SET_STATUS_TYPE = 65, GET_OCSP_RESPONSE = 70, OCSP_TYPE = 1 };
         if (staple)
             require(SSL_ctrl(client, SET_STATUS_TYPE, OCSP_TYPE, NULL) == 1);
+        if (alpn) {
+            static const unsigned char offered[] = "\x08http/1.1\x02h2";
+            IMPORT(ssl_library, SSL_set_alpn_protos, int (*SSL_set_alpn_protos)(void *, const unsigned char *, unsigned int));
+            require(SSL_set_alpn_protos(client, offered, sizeof(offered) - 1) == 0);
+        }
         exchange_loopback(ssl_library, client, port, "server.example.test", check);
+        if (alpn) {
+            IMPORT(ssl_library, SSL_get0_alpn_selected,
+                   void (*SSL_get0_alpn_selected)(const void *, const unsigned char **, unsigned int *));
+            const unsigned char *name = NULL;
+            unsigned int length = 0;
+            SSL_get0_alpn_selected(client, &name, &length);
+            require(length == 2 && name[0] == 'h' && name[1] == '2');
+        }
         if (staple) {
             unsigned char *response = NULL;
             long length = SSL_ctrl(client, GET_OCSP_RESPONSE, 0, &response);

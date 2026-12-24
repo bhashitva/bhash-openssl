@@ -207,6 +207,24 @@ bhash_tls13 bhash_tls13_new_ex(uintptr_t psk, uintptr_t identity, int64_t identi
                               uintptr_t entropy, bhash_bio input, bhash_bio output,
                               int64_t options);
 /*
+ * ALPN lists use OpenSSL's wire format, one length byte followed by 1–255
+ * opaque bytes per name, with no outer length. The list is copied and may
+ * contain up to 1024 bytes. Clients may pass (0, 0) to omit the offer.
+ * The server selects its first common protocol and sends alert 120 if the
+ * lists have no overlap. A missing offer or an unconfigured server leaves
+ * ALPN unset. ALPN connections use full handshakes without session tickets.
+ */
+bhash_tls13 bhash_tls13_new_alpn(uintptr_t psk, uintptr_t identity, int64_t identity_length,
+                                uintptr_t entropy, bhash_bio input, bhash_bio output,
+                                int64_t options, uintptr_t protocols, int64_t length);
+/* Configure a server once before its first step. Returns 1 on success, 0
+ * for invalid input, a wrong phase or a conflicting resumption setting. */
+int64_t bhash_tls13_server_set_alpn(bhash_tls13 server, uintptr_t protocols, int64_t length);
+/* After the handshake, copy the selected name without a length byte or NUL.
+ * Pass (0, 0) to query the length. Returns zero if unset, or -1 for an
+ * incomplete handshake, invalid handle or insufficient output space. */
+int64_t bhash_tls13_get_alpn(bhash_tls13 connection, uintptr_t dest, int64_t capacity);
+/*
  * Starts a server waiting for ClientHello. Supply a 32-byte external PSK,
  * its 1- to 128-byte binary identity, and 64 fresh bytes of trusted entropy
  * for each connection. BIO ownership rules match bhash_tls13_new.
@@ -544,6 +562,15 @@ bhash_tls13 bhash_tls13_new_x509_ex(uintptr_t ca_der, int64_t ca_length, uintptr
 bhash_tls13 bhash_tls13_new_x509_store(uintptr_t ca_file, uintptr_t ca_path, uintptr_t dns_name,
                                       int64_t dns_length, int64_t unix_time, uintptr_t entropy,
                                       bhash_bio input, bhash_bio output, int64_t options);
+/* Same options as the corresponding X.509 constructors, plus an ALPN list. */
+bhash_tls13 bhash_tls13_new_x509_alpn(uintptr_t ca_der, int64_t ca_length, uintptr_t dns_name,
+                                     int64_t dns_length, int64_t unix_time, uintptr_t entropy,
+                                     bhash_bio input, bhash_bio output, int64_t options,
+                                     uintptr_t protocols, int64_t length);
+bhash_tls13 bhash_tls13_new_x509_store_alpn(uintptr_t ca_file, uintptr_t ca_path, uintptr_t dns_name,
+                                           int64_t dns_length, int64_t unix_time, uintptr_t entropy,
+                                           bhash_bio input, bhash_bio output, int64_t options,
+                                           uintptr_t protocols, int64_t length);
 /*
  * Before the first step of a fresh X.509 client, load a PEM bundle of full
  * CRLs from a NUL-terminated UTF-8 path. Every non-root server certificate

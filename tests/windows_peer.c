@@ -219,6 +219,8 @@ _Noreturn void bhash_windows_peer_start(void)
     int native_client = argv[1][0] == L'p';
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
+    int alpn = (profile == L'x' && argv[2][1] == L'a') || mode == L'h';
+    static const unsigned char protocols[] = "\x02h2\x08http/1.1";
     // The peer- prefix selects the Bhash ping protocol for the same revocation cases.
     int revocation_peer = mode == L'p';
     wchar_t status_case = mode;
@@ -340,9 +342,10 @@ _Noreturn void bhash_windows_peer_start(void)
             if (mode == L's')
                 file = "ed-root.pem";
             const char *directory = mode == L'd' ? "tls-roots" : NULL;
-            connection = bhash_tls13_new_x509_store((uintptr_t)file, (uintptr_t)directory,
+            connection = bhash_tls13_new_x509_store_alpn((uintptr_t)file, (uintptr_t)directory,
                 (uintptr_t)dns, dns_length, unix_time(), (uintptr_t)entropy, bio, bio,
-                staple_client ? BHASH_TLS13_CLIENT_REQUIRE_OCSP_STAPLE : 0);
+                staple_client ? BHASH_TLS13_CLIENT_REQUIRE_OCSP_STAPLE : 0,
+                alpn ? (uintptr_t)protocols : 0, alpn ? sizeof(protocols) - 1 : 0);
             if (server_crl)
                 require(bhash_tls13_client_set_server_crl_file(connection, (uintptr_t)server_crl));
             if (server_ocsp) {
@@ -399,6 +402,8 @@ _Noreturn void bhash_windows_peer_start(void)
             connection = bhash_tls13_new((uintptr_t)key, (uintptr_t)identity, sizeof(identity) - 1,
                                         (uintptr_t)entropy, bio, bio);
         require(connection != 0);
+        if (server && alpn)
+            require(bhash_tls13_server_set_alpn(connection, (uintptr_t)protocols, sizeof(protocols) - 1));
         if (staple_server) {
             const uintptr_t files[] = {
                 (uintptr_t)(rsa ? "server-ocsp-good.der" : "direct-ocsp-good.der"),
@@ -576,6 +581,14 @@ _Noreturn void bhash_windows_peer_start(void)
         require(!bhash_tls13_read_early(connection, (uintptr_t)early, sizeof(early)));
         bhash_tls13_server_sessions_free(staple_cache);
         bhash_tls13_ocsp_cache_free(response_cache);
+    }
+    if (alpn) {
+        unsigned char selected[8];
+        const char *expected = server ? "h2" : "http/1.1";
+        int length = server ? 2 : 8;
+        require(bhash_tls13_get_alpn(connection, (uintptr_t)selected, sizeof(selected)) == length);
+        for (int i = 0; i < length; i++)
+            require(selected[i] == (unsigned char)expected[i]);
     }
     if (mtls || mutual_peer) {
         require((mtls ? bhash_tls13_server_client_cert_sha256(connection, (uintptr_t)fingerprint)

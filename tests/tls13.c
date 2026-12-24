@@ -389,6 +389,36 @@ static void client_retry_round(SSL *server, bhash_tls13 client, bhash_bio input,
     }
 }
 
+static const unsigned char client_protocols[] = "\x08http/1.1\x02h2";
+static const unsigned char server_protocols[] = "\x02h2\x08http/1.1";
+
+static int select_alpn(SSL *ssl, const unsigned char **out, unsigned char *length,
+                       const unsigned char *offered, unsigned int size, void *arg)
+{
+    (void)ssl;
+    (void)arg;
+    assert(size == sizeof(client_protocols) - 1 && !memcmp(offered, client_protocols, size));
+    *out = offered + size - 2;
+    *length = 2;
+    return SSL_TLSEXT_ERR_OK;
+}
+
+static void check_alpn(bhash_tls13 connection, SSL *peer, int expected)
+{
+    unsigned char bytes[2] = {0};
+    const unsigned char *selected;
+    unsigned length;
+    SSL_get0_alpn_selected(peer, &selected, &length);
+    assert(bhash_tls13_get_alpn(connection, 0, 0) == (expected ? 2 : 0));
+    assert(length == (expected ? 2u : 0u));
+    if (expected) {
+        assert(!memcmp(selected, "h2", 2));
+        assert(bhash_tls13_get_alpn(connection, (uintptr_t)bytes, 1) == -1 && bytes[0] == 0);
+        assert(bhash_tls13_get_alpn(connection, (uintptr_t)bytes, sizeof(bytes)) == 2);
+        assert(!memcmp(bytes, "h2", 2));
+    }
+}
+
 static void handshake(size_t identity_length, size_t fragment, enum check check,
                       int middlebox_compat, int split_records)
 {
@@ -407,6 +437,8 @@ static void handshake(size_t identity_length, size_t fragment, enum check check,
     if (!middlebox_compat)
         SSL_CTX_clear_options(context, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
     SSL_CTX_set_psk_find_session_callback(context, find_psk);
+    if (check == CLIENT_GROUP_RETRY)
+        SSL_CTX_set_alpn_select_cb(context, select_alpn, NULL);
 
     BIO *server_in = BIO_new(BIO_s_mem());
     BIO *server_out = BIO_new(BIO_s_mem());
@@ -425,9 +457,11 @@ static void handshake(size_t identity_length, size_t fragment, enum check check,
     if (check == WRONG_PSK)
         client_psk[0] ^= 1;
     int retry = check == CLIENT_GROUP_RETRY || check == CLIENT_REPEATED_RETRY;
-    bhash_tls13 client = bhash_tls13_new_ex((uintptr_t)client_psk, (uintptr_t)credential.identity,
+    int alpn = check == CLIENT_GROUP_RETRY;
+    bhash_tls13 client = bhash_tls13_new_alpn((uintptr_t)client_psk, (uintptr_t)credential.identity,
         identity_length, (uintptr_t)entropy, client_in, client_out,
-        retry ? BHASH_TLS13_CLIENT_DEFER_KEY_SHARE : 0);
+        retry ? BHASH_TLS13_CLIENT_DEFER_KEY_SHARE : 0,
+        alpn ? (uintptr_t)client_protocols : 0, alpn ? sizeof(client_protocols) - 1 : 0);
     OPENSSL_cleanse(entropy, sizeof(entropy));
     OPENSSL_cleanse(client_psk, sizeof(client_psk));
     assert(client != 0);
@@ -491,6 +525,7 @@ static void handshake(size_t identity_length, size_t fragment, enum check check,
             if (progress != 1)
                 ERR_print_errors_fp(stderr);
             assert(progress == 1 && SSL_is_init_finished(server));
+            check_alpn(client, server, alpn);
             assert(SSL_version(server) == TLS1_3_VERSION && SSL_session_reused(server));
             assert(SSL_get_negotiated_group(server) == NID_X25519);
             assert(strcmp(SSL_get_cipher_name(server), "TLS_CHACHA20_POLY1305_SHA256") == 0);
@@ -582,6 +617,8 @@ static void server_handshake(enum server_check check, size_t identity_length, in
     assert(input && output);
     bhash_tls13 server = bhash_tls13_server_new((uintptr_t)local.psk, (uintptr_t)local.identity,
         identity_length, (uintptr_t)entropy, input, output);
+    if (check == SERVER_RETRY)
+        assert(bhash_tls13_server_set_alpn(server, (uintptr_t)server_protocols, sizeof(server_protocols) - 1));
     OPENSSL_cleanse(entropy, sizeof(entropy));
     assert(server && bhash_tls13_step(server) == 0 && bhash_bio_pending(output) == 0);
     unsigned char byte = 0;
@@ -607,6 +644,8 @@ static void server_handshake(enum server_check check, size_t identity_length, in
     BIO *client_out = BIO_new(BIO_s_mem());
     assert(client && client_in && client_out && SSL_set_app_data(client, &local));
     assert(SSL_set_tlsext_host_name(client, "psk.example.test"));
+    if (check == SERVER_RETRY)
+        assert(SSL_set_alpn_protos(client, client_protocols, sizeof(client_protocols) - 1) == 0);
     SSL_set_bio(client, client_in, client_out);
     SSL_set_connect_state(client);
     int progress = SSL_do_handshake(client);
@@ -675,6 +714,7 @@ static void server_handshake(enum server_check check, size_t identity_length, in
             ERR_clear_error();
         } else {
             assert(status == 1 && bhash_tls13_step(server) == 1);
+            check_alpn(server, client, check == SERVER_RETRY);
             assert(bhash_tls13_take_session(server) == 0);
             exchange_application_data(server, input, output, client, compat);
         }
@@ -1458,7 +1498,7 @@ static void replace_extension(X509 *cert, X509 *issuer, int id, const char *valu
 
 enum client_auth_case {
     AUTH_CHAIN, AUTH_RETRY, AUTH_LEAF_ONLY, AUTH_EMPTY, AUTH_OPTIONAL, AUTH_NO_REQUEST,
-    AUTH_WRONG_CA, AUTH_UNSUPPORTED_SCHEME, AUTH_WRONG_HOST
+    AUTH_WRONG_CA, AUTH_UNSUPPORTED_SCHEME, AUTH_WRONG_HOST, AUTH_ALPN
 };
 
 static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_PKEY *server_key,
@@ -1473,6 +1513,8 @@ static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_
     const unsigned char session_scope[] = "bhash-client-mtls";
     assert(SSL_CTX_set_session_id_context(ctx, session_scope, sizeof(session_scope) - 1));
     assert(SSL_CTX_set_num_tickets(ctx, 2));
+    if (mode == AUTH_ALPN)
+        SSL_CTX_set_alpn_select_cb(ctx, select_alpn, NULL);
     SSL_CTX_set_timeout(ctx, 7200);
     assert(SSL_CTX_use_certificate(ctx, server_leaf) == 1);
     assert(SSL_CTX_use_PrivateKey(ctx, server_key) == 1);
@@ -1523,10 +1565,13 @@ static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_
     random_bytes(entropy, sizeof(entropy));
     bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
     const char *dns = mode == AUTH_WRONG_HOST ? "wrong.example.test" : "server.example.test";
-    int options = mode == AUTH_RETRY ? BHASH_TLS13_CLIENT_DEFER_KEY_SHARE : 0;
-    bhash_tls13 client = bhash_tls13_new_x509_ex((uintptr_t)anchor, anchor_size, (uintptr_t)dns,
-        strlen(dns), now, (uintptr_t)entropy, input, output, options);
+    int retry = mode == AUTH_RETRY || mode == AUTH_ALPN;
+    int options = retry ? BHASH_TLS13_CLIENT_DEFER_KEY_SHARE : 0;
+    bhash_tls13 client = bhash_tls13_new_x509_alpn((uintptr_t)anchor, anchor_size, (uintptr_t)dns,
+        strlen(dns), now, (uintptr_t)entropy, input, output, options,
+        mode == AUTH_ALPN ? (uintptr_t)client_protocols : 0, mode == AUTH_ALPN ? sizeof(client_protocols) - 1 : 0);
     assert(client);
+    assert(bhash_tls13_get_alpn(client, 0, 0) == -1);
     unsigned char observed[32], fingerprint[32];
     unsigned length;
     assert(X509_digest(client_leaf, EVP_sha256(), fingerprint, &length) && length == sizeof(fingerprint));
@@ -1574,7 +1619,7 @@ static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_
     drain_client(output, server_in);
     int result = SSL_do_handshake(server);
     assert(result < 0 && SSL_get_error(server, result) == SSL_ERROR_WANT_READ);
-    if (mode == AUTH_RETRY) {
+    if (retry) {
         feed_server(server_out, input);
         assert(bhash_tls13_step(client) == 0 && bhash_bio_pending(output) > 0);
         drain_client(output, server_in);
@@ -1614,7 +1659,8 @@ static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_
             assert(result == 1 && SSL_get_verify_result(server) == X509_V_OK);
             assert(!strcmp(SSL_get_cipher_name(server), suite));
             X509 *peer = SSL_get0_peer_certificate(server);
-            if (mode == AUTH_CHAIN || mode == AUTH_RETRY) {
+            check_alpn(client, server, mode == AUTH_ALPN);
+            if (mode == AUTH_CHAIN || retry) {
                 assert(peer && X509_cmp(peer, client_leaf) == 0);
                 STACK_OF(X509) *sent = SSL_get_peer_cert_chain(server);
                 assert(sk_X509_num(sent) == 1 && X509_cmp(sk_X509_value(sent, 0), issuer) == 0);
@@ -1628,7 +1674,7 @@ static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_
                 assert(memcmp(fingerprint, observed, sizeof(fingerprint)) == 0);
                 exchange_application_data(client, input, output, server, 0);
                 ticket = bhash_tls13_take_session(client);
-                assert((ticket != 0) == !strcmp(suite, "TLS_CHACHA20_POLY1305_SHA256"));
+                assert((ticket != 0) == (mode != AUTH_ALPN && !strcmp(suite, "TLS_CHACHA20_POLY1305_SHA256")));
                 assert(!bhash_tls13_take_session(client));
             } else {
                 assert(!peer);
@@ -2008,7 +2054,8 @@ static void stateless_server_checks(X509 *leaf, X509 *anchor, const unsigned cha
 
 enum x509_server_check { X509_SERVER_OK, X509_SERVER_WRONG_HOST,
                          X509_SERVER_UNTRUSTED, X509_SERVER_NO_SIGNATURE,
-                         X509_SERVER_MISSING_ISSUER, X509_SERVER_RETRY, X509_SERVER_NO_CERT_SIGNATURE };
+                         X509_SERVER_MISSING_ISSUER, X509_SERVER_RETRY, X509_SERVER_NO_CERT_SIGNATURE,
+                         X509_SERVER_ALPN, X509_SERVER_ALPN_NO_MATCH, X509_SERVER_ALPN_NO_OFFER };
 
 static void x509_server_cipher(X509 *leaf, X509 *issuer, X509 *anchor,
                                   const unsigned char *key, int key_length, enum x509_server_check check,
@@ -2064,13 +2111,21 @@ static void x509_server_cipher(X509 *leaf, X509 *issuer, X509 *anchor,
         assert(bhash_tls13_server_set_ocsp_files(server, (uintptr_t)paths, 1));
         assert(!bhash_tls13_server_set_ocsp_files(server, (uintptr_t)paths, 1));
     }
+    if (check >= X509_SERVER_ALPN) {
+        assert(!bhash_tls13_server_set_alpn(server, (uintptr_t)"\x00", 1));
+        assert(!bhash_tls13_server_set_alpn(server, (uintptr_t)"\x03h2", 3));
+        assert(!bhash_tls13_server_set_alpn(server, (uintptr_t)server_protocols, 1025));
+        assert(bhash_tls13_server_set_alpn(server, (uintptr_t)server_protocols, sizeof(server_protocols) - 1));
+        assert(!bhash_tls13_server_set_alpn(server, (uintptr_t)server_protocols, sizeof(server_protocols) - 1));
+    }
     assert(server && bhash_tls13_step(server) == 0);
 
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_ciphersuites(ctx, suite));
-    assert(SSL_CTX_set1_groups_list(ctx, check == X509_SERVER_RETRY ? "*P-256:X25519" : "X25519"));
+    int retry = check == X509_SERVER_RETRY || check == X509_SERVER_ALPN;
+    assert(SSL_CTX_set1_groups_list(ctx, retry ? "*P-256:X25519" : "X25519"));
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
     assert(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), anchor) == 1);
     if (!compat)
@@ -2093,6 +2148,10 @@ static void x509_server_cipher(X509 *leaf, X509 *issuer, X509 *anchor,
         assert(SSL_set_tlsext_status_type(client, TLSEXT_STATUSTYPE_ocsp));
     const char *host = check == X509_SERVER_WRONG_HOST ? "wrong.example.test" : "server.example.test";
     assert(SSL_set1_host(client, host) == 1 && SSL_set_tlsext_host_name(client, host));
+    if (check == X509_SERVER_ALPN)
+        assert(SSL_set_alpn_protos(client, client_protocols, sizeof(client_protocols) - 1) == 0);
+    if (check == X509_SERVER_ALPN_NO_MATCH)
+        assert(SSL_set_alpn_protos(client, (const unsigned char *)"\x02h3", 3) == 0);
 
     int progress = SSL_do_handshake(client);
     assert(progress == -1 && SSL_get_error(client, progress) == SSL_ERROR_WANT_READ);
@@ -2103,11 +2162,19 @@ static void x509_server_cipher(X509 *leaf, X509 *issuer, X509 *anchor,
         length = split_handshake_record(wire, length, sizeof(wire));
     assert(bhash_bio_write(input, (uintptr_t)wire, length) == length);
     int64_t status = bhash_tls13_step(server);
-    if (check == X509_SERVER_RETRY) {
+    if (retry) {
         assert(status == 0);
         status = retry_server_flight(client, server, input, output, 0);
     }
-    if (check == X509_SERVER_NO_SIGNATURE || check == X509_SERVER_NO_CERT_SIGNATURE) {
+    if (check == X509_SERVER_ALPN_NO_MATCH) {
+        assert(status == BHASH_TLS13_ERROR && bhash_tls13_get_alpn(server, 0, 0) == -1);
+        assert(bhash_bio_read(output, (uintptr_t)wire, sizeof(wire)) == 7);
+        assert(wire[0] == 21 && wire[5] == 2 && wire[6] == 120);
+        assert(BIO_write(client_in, wire, 7) == 7);
+        progress = SSL_do_handshake(client);
+        assert(progress < 0 && SSL_get_error(client, progress) == SSL_ERROR_SSL);
+        ERR_clear_error();
+    } else if (check == X509_SERVER_NO_SIGNATURE || check == X509_SERVER_NO_CERT_SIGNATURE) {
         assert(status == BHASH_TLS13_ERROR && bhash_bio_pending(output) == 7);
         drain_client(output, client_in);
         progress = SSL_do_handshake(client);
@@ -2120,7 +2187,7 @@ static void x509_server_cipher(X509 *leaf, X509 *issuer, X509 *anchor,
         assert(status == 0 && bhash_bio_pending(output) > 0);
         drain_client(output, client_in);
         progress = SSL_do_handshake(client);
-        if (check == X509_SERVER_OK || check == X509_SERVER_RETRY) {
+        if (check == X509_SERVER_OK || retry || check == X509_SERVER_ALPN_NO_OFFER) {
             if (progress != 1)
                 ERR_print_errors_fp(stderr);
             assert(progress == 1 && SSL_is_init_finished(client) && !SSL_session_reused(client));
@@ -2146,6 +2213,7 @@ static void x509_server_cipher(X509 *leaf, X509 *issuer, X509 *anchor,
             assert(strcmp(SSL_get_cipher_name(client), suite) == 0);
             feed_server(client_out, input);
             assert(bhash_tls13_step(server) == 1);
+            check_alpn(server, client, check == X509_SERVER_ALPN);
             exchange_application_data(server, input, output, client, compat);
         } else {
             assert(progress <= 0 && SSL_get_error(client, progress) == SSL_ERROR_SSL);
@@ -4776,6 +4844,8 @@ static void p256_checks(time_t now)
     client_auth_handshake(root, issuer, leaf, server_key, client, client_key, now, AUTH_CHAIN);
     client_auth_handshake(root, issuer, leaf, server_key, client, client_key, now, AUTH_RETRY);
     puts("P-256 mTLS Bhash client to OpenSSL server passed");
+    client_auth_handshake(root, issuer, leaf, server_key, client, client_key, now, AUTH_ALPN);
+    puts("ALPN Bhash client to OpenSSL server passed with retry and mTLS");
     const char *suites[] = {"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"};
     for (size_t i = 0; i < sizeof(suites) / sizeof(suites[0]); i++) {
         client_auth_cipher(root, issuer, leaf, server_key, client, client_key, now, AUTH_CHAIN, suites[i]);
@@ -4834,6 +4904,10 @@ static void rsa_server_checks(X509 *issuer, X509 *anchor, EVP_PKEY *issuer_key, 
         printf("%s OpenSSL client to Bhash server passed authentication, retry, KeyUpdate and shutdown\n", suites[i]);
     }
     x509_server_handshake(leaf, issuer, anchor, pkcs8, wrapped_size, X509_SERVER_OK, 1, NULL);
+    x509_server_handshake(leaf, issuer, anchor, pkcs8, wrapped_size, X509_SERVER_ALPN, 1, NULL);
+    x509_server_handshake(leaf, issuer, anchor, pkcs8, wrapped_size, X509_SERVER_ALPN_NO_MATCH, 1, NULL);
+    x509_server_handshake(leaf, issuer, anchor, pkcs8, wrapped_size, X509_SERVER_ALPN_NO_OFFER, 1, NULL);
+    puts("ALPN OpenSSL client to Bhash server passed with retry, server preference, no overlap and absent offer");
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_RETRY, 0, NULL);
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_SIGNATURE, 0, NULL);
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_CERT_SIGNATURE, 0, NULL);

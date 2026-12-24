@@ -74,6 +74,37 @@ Session tickets expire no later than the earliest certificate expiry on
 the verified path. This client profile uses exact DNS names and checks
 certificate validity and trust.
 
+### Application protocol negotiation (ALPN)
+
+Pass a list of length-prefixed protocol names to `bhash_tls13_new_x509_alpn`,
+`bhash_tls13_new_x509_store_alpn`, or `bhash_tls13_new_alpn` for external PSK.
+These constructors take the usual options followed by the list address and
+byte count. The client sends the list in ClientHello. Configure the server
+before its first step. Both endpoints copy the list.
+
+```c
+static const unsigned char offered[] = "\x08http/1.1\x02h2";
+static const unsigned char preferred[] = "\x02h2\x08http/1.1";
+bhash_tls13 client = bhash_tls13_new_x509_alpn(
+    ca_der, ca_length, dns_name, dns_length, unix_time, entropy, input, output,
+    0, (uintptr_t)offered, sizeof(offered) - 1);
+int64_t configured = bhash_tls13_server_set_alpn(
+    server, (uintptr_t)preferred, sizeof(preferred) - 1);
+```
+
+Each name contains 1–255 opaque bytes. The list can occupy up to 1024 bytes
+including the one-byte lengths. The server selects its first common name,
+so this example negotiates `h2`. If both sides supply lists with no common
+name, the server sends `no_application_protocol` (120). An absent offer or
+an unconfigured server leaves ALPN unset.
+
+After a successful handshake, call `bhash_tls13_get_alpn(connection, 0, 0)`
+to query the length, or pass a destination address and capacity to copy the
+selected bytes. The return value is the length, zero for no selection, or
+`-1` for an incomplete handshake or invalid destination. The bytes have
+no trailing NUL. ALPN connections use a full handshake and skip session
+tickets and 0-RTT. [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301.html)
+
 ### Client trust stores
 
 Use `bhash_tls13_new_x509_store` to select trusted roots. The first two

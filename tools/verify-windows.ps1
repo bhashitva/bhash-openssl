@@ -611,6 +611,12 @@ try {
     Wait-Success $nativeServer
     'Windows Bhash client verified the Ed25519 Bhash server over TLS 1.3 loopback'
 
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'alpn.port') 'xalpn'
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'xalpn')
+    Wait-Success $nativeServer
+    "Windows ALPN OpenSSL client to Bhash server selected h2 by server preference"
+
     Invoke-Checked $OpenSsl @('req','-new','-x509','-newkey','ED25519','-noenc','-keyout','ed-root.key',
         '-subj','/CN=Ed25519 Root','-addext','basicConstraints=critical,CA:TRUE',
         '-addext','keyUsage=critical,keyCertSign','-days','1','-out','ed-root.pem')
@@ -666,6 +672,14 @@ try {
         $referenceServer.WaitForExit()
     }
     "Windows TLS 1.3 intermediate CA, CA bundle, hashed directory and system trust rejection passed with $version"
+
+    $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem','-alpn','http/1.1,h2')
+    $referenceServer = Start-Process @launch
+    Wait-OpenSslListener $referenceServer $port
+    Invoke-Checked $peer @('verify',"$port",'http')
+    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+    $referenceServer.WaitForExit()
+    "Windows ALPN Bhash client to OpenSSL server selected http/1.1 by server preference"
 
     # Both clients trust only the root, so the server must send the issuing intermediate.
     Invoke-Checked $OpenSsl @('x509','-in','tls.pem','-outform','DER','-out','tls-server.der')
