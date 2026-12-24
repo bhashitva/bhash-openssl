@@ -200,7 +200,8 @@ _Noreturn void bhash_windows_reference_start(void)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && (argc == 3 || argc == 4 ||
         (argc == 5 && (argv[4][0] == L'x' || argv[4][0] == L'm' ||
-                       argv[4][0] == L'r' || argv[4][0] == L'c' || argv[4][0] == L's' || argv[4][0] == L'v' || argv[4][0] == L'o' || argv[4][0] == L'h'))));
+                       argv[4][0] == L'r' || argv[4][0] == L'c' || argv[4][0] == L'p' ||
+                       argv[4][0] == L's' || argv[4][0] == L'v' || argv[4][0] == L'o' || argv[4][0] == L'h'))));
     void *crypto_library = LoadLibraryExW(argv[1], NULL, 0x1100);
     void *ssl_library = LoadLibraryExW(argv[2], NULL, 0x1100);
     require(crypto_library && ssl_library);
