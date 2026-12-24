@@ -220,6 +220,7 @@ _Noreturn void bhash_windows_peer_start(void)
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
     int alpn = (profile == L'x' && argv[2][1] == L'a') || mode == L'h';
+    int sni = profile == L'x' && argv[2][1] == L's';
     static const unsigned char protocols[] = "\x02h2\x08http/1.1";
     // The peer- prefix selects the Bhash ping protocol for the same revocation cases.
     int revocation_peer = mode == L'p';
@@ -276,6 +277,27 @@ _Noreturn void bhash_windows_peer_start(void)
         require(read_fixture(L"server-key.der", private_key, sizeof(private_key)) == sizeof(private_key) - 1);
         for (size_t i = 0; i < sizeof(ed25519_pkcs8_prefix); i++)
             require(private_key[i] == ed25519_pkcs8_prefix[i]);
+    }
+    bhash_tls13_sni_config sites = 0;
+    if (sni) {
+        static unsigned char leaf[8193], issuer[8193], key_der[8193];
+        const bhash_tls13_der_certificate alternate[] = {
+            {(uintptr_t)leaf, read_fixture(L"sni-server.der", leaf, sizeof(leaf))},
+            {(uintptr_t)issuer, read_fixture(L"tls-issuer.der", issuer, sizeof(issuer))}
+        };
+        unsigned long length = read_fixture(L"tls-server-key.der", key_der, sizeof(key_der));
+        const bhash_tls13_sni_site entries[] = {
+            {(uintptr_t)"server.example.test", 19, &chain, 1,
+             (uintptr_t)(private_key + sizeof(ed25519_pkcs8_prefix)), 32, BHASH_TLS13_SNI_ED25519},
+            {(uintptr_t)"other.example.test", 18, alternate, 2,
+             (uintptr_t)key_der, length, BHASH_TLS13_SNI_RSA}
+        };
+        sites = bhash_tls13_sni_config_new(entries, 2);
+        require(sites);
+        for (unsigned long i = 0; i < length; i++)
+            key_der[i] = 0;
+        for (size_t i = 0; i < sizeof(private_key); i++)
+            private_key[i] = 0;
     }
     if (mtls && !store)
         client_ca_length = read_fixture(chain_server ? L"tls-root.der" : L"root.der", client_ca, sizeof(client_ca));
@@ -392,7 +414,9 @@ _Noreturn void bhash_windows_peer_start(void)
                     (uintptr_t)server_key, length, (uintptr_t)entropy, bio, bio);
             for (unsigned long i = 0; i < length; i++)
                 server_key[i] = 0;
-        } else if (x509)
+        } else if (sni)
+            connection = bhash_tls13_server_new_sni(sites, (uintptr_t)entropy, bio, bio);
+        else if (x509)
             connection = bhash_tls13_server_new_x509((uintptr_t)&chain, 1,
                 (uintptr_t)(private_key + sizeof(ed25519_pkcs8_prefix)), (uintptr_t)entropy, bio, bio);
         else if (server)
@@ -526,14 +550,14 @@ _Noreturn void bhash_windows_peer_start(void)
         }
         if (result == 1) {
             require(!reject_client);
-            if (staple_cache && !served) {
+            if ((staple_cache && !served) || (sni && served < 2)) {
                 read_prefix(connection, "ping", 4, stop);
                 static const char reply[] = "windows-bhash-server\n";
                 send_message(connection, reply, sizeof(reply) - 1, stop);
                 drain_connection(loop, connection, stop);
                 bhash_tls13_free(connection);
                 bhash_bio_free(bio);
-                served = 1;
+                served++;
                 continue;
             }
             break;
@@ -613,5 +637,6 @@ _Noreturn void bhash_windows_peer_start(void)
     bhash_epoll_free(loop);
     bhash_tls13_free(connection);
     bhash_bio_free(bio);
+    bhash_tls13_sni_config_free(sites);
     ExitProcess(0);
 }

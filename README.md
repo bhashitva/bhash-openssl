@@ -487,6 +487,41 @@ The external-PSK constructor selects `psk_dhe_ke` and verifies the client binder
 before sending ServerHello.
 [TLS 1.3 PSK handshake](https://www.rfc-editor.org/rfc/rfc8446.html#section-2.2)
 
+### Multiple sites on one listener
+
+Create one immutable SNI configuration for the listener. Each site supplies
+an exact DNS name, a leaf-first DER chain and the corresponding private key.
+The configuration copies these inputs and checks the name against the leaf's
+DNS SAN. It accepts up to 256 sites and rejects duplicate names, including
+case variants. This example uses an Ed25519 default and a second RSA site.
+
+```c
+const bhash_tls13_sni_site sites[] = {
+    {(uintptr_t)"www.example.test", sizeof("www.example.test") - 1,
+     www_chain, www_count, (uintptr_t)www_seed, 32, BHASH_TLS13_SNI_ED25519},
+    {(uintptr_t)"api.example.test", sizeof("api.example.test") - 1,
+     api_chain, api_count, (uintptr_t)api_key, api_length, BHASH_TLS13_SNI_RSA}
+};
+bhash_tls13_sni_config config = bhash_tls13_sni_config_new(sites, 2);
+```
+
+For each accepted socket, wrap it in a TCP BIO and supply fresh entropy.
+Use the same configuration for each connection, including simultaneous ones.
+
+```c
+bhash_tls13 server = bhash_tls13_server_new_sni(config, (uintptr_t)entropy, bio, bio);
+```
+
+The first entry handles clients that omit SNI. A name in ClientHello selects
+the matching site case-insensitively. An unknown name gets a fatal
+`unrecognized_name` alert (112). The selected chain and ClientHello name
+scope session tickets. ALPN and client authentication remain per connection.
+Server OCSP stapling requires a single-site constructor.
+
+Free each server with `bhash_tls13_free` and release the configuration with
+`bhash_tls13_sni_config_free` after the last connection closes.
+[RFC 6066, section 3](https://www.rfc-editor.org/rfc/rfc6066.html#section-3)
+
 ### Server HelloRetryRequest
 
 If the client supports X25519 and offers a `key_share` extension without an

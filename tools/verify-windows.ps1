@@ -695,6 +695,16 @@ try {
     Wait-Success $nativeServer
     "Windows Bhash RSA-2048 TLS 1.3 server passed with OpenSSL and Bhash clients over loopback"
 
+    Get-Content server.ext | ForEach-Object { $_ -replace 'server.example.test','other.example.test' } |
+        Set-Content -Encoding ascii sni.ext
+    Invoke-Checked $OpenSsl @('x509','-req','-in','tls.csr','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
+        '-set_serial','20','-extfile','sni.ext','-sha256','-days','1','-outform','DER','-out','sni-server.der')
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'sni.port') 'xsni'
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'xsni')
+    Wait-Success $nativeServer
+    "Windows SNI OpenSSL clients verified default Ed25519, named RSA and named Ed25519 sites on one listener"
+
     [IO.File]::WriteAllLines((Join-Path $stage 'client.ext'), @(
         'basicConstraints=critical,CA:FALSE',
         'keyUsage=critical,digitalSignature',

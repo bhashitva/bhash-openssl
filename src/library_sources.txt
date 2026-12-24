@@ -36,6 +36,7 @@ src/tls_server.bhash
 src/sha512.bhash
 src/ed25519.bhash
 src/tls_server_x509.bhash
+src/tls_sni.bhash
 src/tls_ocsp_http.bhash
 src/tls_ocsp_cache.bhash
 src/tls_ocsp_aia.bhash
