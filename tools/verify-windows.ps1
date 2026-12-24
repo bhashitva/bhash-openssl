@@ -630,6 +630,20 @@ try {
     ))
     Invoke-Checked $OpenSsl @('x509','-req','-in','client.csr','-CA','root.pem','-CAkey','root.key',
         '-CAserial','root.srl','-extfile','client.ext','-sha256','-days','1','-out','client.pem')
+    # Trust only the root on the server. The Bhash client must supply the intermediate.
+    Invoke-Checked $OpenSsl @('x509','-req','-in','client.csr','-CA','cms-sign-issuer.pem',
+        '-CAkey','cms-sign-issuer.key','-set_serial','11','-extfile','client.ext','-sha256','-days','1',
+        '-outform','DER','-out','tls-client.der')
+    Invoke-Checked $OpenSsl @('x509','-in','cms-sign-issuer.pem','-outform','DER','-out','tls-issuer.der')
+    Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','tls-client-key.der')
+    $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem','-Verify','3',
+        '-verify_return_error','-CAfile','cms-sign-ca.pem')
+    $referenceServer = Start-Process @launch
+    Wait-OpenSslListener $referenceServer $port
+    Invoke-Checked $peer @('verify',"$port",'auth')
+    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+    $referenceServer.WaitForExit()
+    "Windows Bhash TLS 1.3 client presented its leaf and intermediate to the OpenSSL $version server"
     Invoke-Checked $OpenSsl @('x509','-in','root.pem','-outform','DER','-out','root.der')
     Invoke-Checked $OpenSsl @('x509','-in','client.pem','-outform','DER','-out','client.der')
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','client.sha256','client.der')

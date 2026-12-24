@@ -433,6 +433,17 @@ bhash_tls13 bhash_tls13_new_x509_store(uintptr_t ca_file, uintptr_t ca_path, uin
                                       int64_t dns_length, int64_t unix_time, uintptr_t entropy,
                                       bhash_bio input, bhash_bio output, int64_t options);
 /*
+ * Configure a fresh X.509 client before its first step. Pass a leaf-first
+ * array of bhash_tls13_der_certificate entries, followed by the issuing
+ * intermediates. Omit the trust anchor. Each certificate is limited to 8192
+ * bytes and the encoded list to 16000 bytes, with at most 32 entries.
+ * The matching RSA-2048 private key must be unencrypted PKCS#8 or PKCS#1 DER.
+ * The client copies all inputs. Returns 1 on success or 0 on failure.
+ */
+int64_t bhash_tls13_client_set_certificate(bhash_tls13 client, uintptr_t certificates,
+                                          int64_t certificate_count, uintptr_t key_der,
+                                          int64_t key_length);
+/*
  * Returns 0 when more input is needed, 1 when the handshake is locally
  * complete, 2 when a stateless retry is queued, or -1 on failure. On 2, drain
  * the output BIO and continue on this handle or on a fresh server with the

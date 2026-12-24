@@ -77,6 +77,39 @@ is limited to 32 entries of at most 8 KiB each within the handshake limit.
 The existing RSA/SHA-256 TLS leaf profile still applies.
 [OpenSSL trust locations](https://docs.openssl.org/3.5/man3/SSL_CTX_load_verify_locations/)
 
+### Client certificate authentication
+
+For mutual TLS, configure a fresh X.509 client before the first handshake step.
+Pass the client leaf first, followed by its issuing intermediates in order.
+Keep the root in the server's trust store. The client uses the trust settings
+from its constructor to verify the server independently.
+
+```c
+const bhash_tls13_der_certificate chain[] = {
+    {(uintptr_t)client_der, client_length},
+    {(uintptr_t)issuer_der, issuer_length}
+};
+if (!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2,
+                                        (uintptr_t)key_der, key_length)) {
+    bhash_tls13_free(client);
+    return 0;
+}
+```
+
+The client copies the inputs during the call. Use a matching RSA-2048 key
+in unencrypted PKCS#8 or PKCS#1 DER. The leaf must permit digital signatures
+and client authentication when those usage extensions are present. The
+encoded list fits in one TLS record, with up to 32 certificates of at most
+8192 bytes each and a 16000-byte limit including the entry headers.
+
+The client sends the chain only after the server requests it and the client
+verifies the server certificate, signature and Finished message. It signs
+the handshake transcript with RSA-PSS and SHA-256. If the client lacks a
+matching identity, it sends an empty list and the server decides whether
+to continue. This API covers initial handshakes. Session tickets carry
+resumption state without the private key.
+[TLS 1.3 client certificate selection](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.2.3)
+
 ### Client HelloRetryRequest
 
 The client handles one retry, including a server cookie, with its existing
@@ -904,6 +937,9 @@ TLS shutdown. The X.509 test verifies the server against a generated CA and
 checks that OpenSSL rejects a mismatched hostname. The mutual TLS test checks
 that Bhash rejects a missing client certificate and reports the SHA-256
 fingerprint of the authenticated client certificate.
+The reverse test requires the Bhash client to authenticate to an OpenSSL
+server that trusts only the root. The client supplies the intermediate and
+receives an HTTP response over the authenticated connection.
 
 ```powershell
 $env:OPENSSL_CLI = 'C:\path\to\openssl.exe'
@@ -954,7 +990,9 @@ ServerHello split across TLS records, an altered authenticated record,
 and a wrong PSK. It also tests certificate handshakes with OpenSSL, including
 wrong names, wrong CA keys, invalid dates, missing DNS SAN, incompatible key
 purpose, and unsupported critical extensions. The fixtures are checked with
-OpenSSL's X.509 validator as well. The application-data suite covers both
+OpenSSL's X.509 validator as well. The client authentication tests check
+the exact peer chain, a HelloRetryRequest, optional authentication, and
+rejection of missing credentials or an incomplete chain. The application-data suite covers both
 authentication modes, multi-record binary transfers, partial reads, record
 padding and fragmentation, KeyUpdate, and orderly shutdown. It checks that a
 tampered record yields no plaintext and that OpenSSL receives a

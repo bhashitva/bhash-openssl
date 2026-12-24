@@ -23,6 +23,7 @@ src/pki_chain.bhash
 src/pki_name_hash.bhash
 src/pki_trust.bhash
 src/tls_x509.bhash
+src/tls_client_auth.bhash
 src/tls_client.bhash
 src/tls_app.bhash
 src/tls_session.bhash

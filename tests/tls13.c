@@ -1288,11 +1288,164 @@ static void cert_handshake(const char *description, X509 *anchor, X509 *leaf,
 
 static void replace_extension(X509 *cert, X509 *issuer, int id, const char *value);
 
+enum client_auth_case {
+    AUTH_CHAIN, AUTH_RETRY, AUTH_LEAF_ONLY, AUTH_EMPTY, AUTH_OPTIONAL, AUTH_NO_REQUEST,
+    AUTH_WRONG_CA, AUTH_UNSUPPORTED_SCHEME, AUTH_WRONG_HOST
+};
+
+static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, EVP_PKEY *server_key,
+                                  X509 *client_leaf, EVP_PKEY *client_key, time_t now,
+                                  enum client_auth_case mode)
+{
+    SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+    assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
+    assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
+    assert(SSL_CTX_set1_groups_list(ctx, "X25519"));
+    assert(SSL_CTX_set_num_tickets(ctx, 0));
+    assert(SSL_CTX_use_certificate(ctx, server_leaf) == 1);
+    assert(SSL_CTX_use_PrivateKey(ctx, server_key) == 1);
+    assert(SSL_CTX_add1_chain_cert(ctx, issuer) == 1);
+    assert(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), root) == 1);
+    if (mode != AUTH_NO_REQUEST) {
+        int verify = SSL_VERIFY_PEER;
+        if (mode != AUTH_OPTIONAL && mode != AUTH_WRONG_CA && mode != AUTH_UNSUPPORTED_SCHEME)
+            verify |= SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
+        SSL_CTX_set_verify(ctx, verify, NULL);
+        X509 *hint = mode == AUTH_WRONG_CA ? server_leaf : root;
+        if (mode == AUTH_LEAF_ONLY)
+            hint = issuer;
+        assert(SSL_CTX_add_client_CA(ctx, hint) == 1);
+        if (mode == AUTH_UNSUPPORTED_SCHEME)
+            assert(SSL_CTX_set1_client_sigalgs_list(ctx, "rsa_pss_rsae_sha384:rsa_pkcs1_sha256") == 1);
+    }
+    SSL *server = SSL_new(ctx);
+    BIO *server_in = BIO_new(BIO_s_mem()), *server_out = BIO_new(BIO_s_mem());
+    assert(server && server_in && server_out);
+    SSL_set_bio(server, server_in, server_out);
+    SSL_set_accept_state(server);
+
+    unsigned char *anchor = NULL, *leaf = NULL, *intermediate = NULL, *key = NULL;
+    int anchor_size = i2d_X509(root, &anchor);
+    int leaf_size = i2d_X509(client_leaf, &leaf);
+    int issuer_size = i2d_X509(issuer, &intermediate);
+    int key_size;
+    if (mode == AUTH_RETRY) {
+        key_size = i2d_PrivateKey(client_key, &key);
+    } else {
+        PKCS8_PRIV_KEY_INFO *pkcs8 = EVP_PKEY2PKCS8(client_key);
+        assert(pkcs8);
+        key_size = i2d_PKCS8_PRIV_KEY_INFO(pkcs8, &key);
+        PKCS8_PRIV_KEY_INFO_free(pkcs8);
+    }
+    assert(anchor_size > 0 && leaf_size > 0 && issuer_size > 0 && key_size > 0);
+    const bhash_tls13_der_certificate chain[] = {
+        {(uintptr_t)leaf, leaf_size}, {(uintptr_t)intermediate, issuer_size}
+    };
+    unsigned char entropy[64];
+    random_bytes(entropy, sizeof(entropy));
+    bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
+    const char *dns = mode == AUTH_WRONG_HOST ? "wrong.example.test" : "server.example.test";
+    int options = mode == AUTH_RETRY ? BHASH_TLS13_CLIENT_DEFER_KEY_SHARE : 0;
+    bhash_tls13 client = bhash_tls13_new_x509_ex((uintptr_t)anchor, anchor_size, (uintptr_t)dns,
+        strlen(dns), now, (uintptr_t)entropy, input, output, options);
+    assert(client);
+    if (mode == AUTH_CHAIN) {
+        assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2, (uintptr_t)key, key_size - 1));
+        assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 0, (uintptr_t)key, key_size));
+        unsigned char *wrong_key = NULL;
+        int wrong_size = i2d_PrivateKey(server_key, &wrong_key);
+        assert(wrong_size > 0);
+        assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2, (uintptr_t)wrong_key, wrong_size));
+        const bhash_tls13_der_certificate reversed[] = {chain[1], chain[0]};
+        assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)reversed, 2, (uintptr_t)key, key_size));
+        unsigned char *server_der = NULL;
+        int server_size = i2d_X509(server_leaf, &server_der);
+        assert(server_size > 0);
+        const bhash_tls13_der_certificate wrong_purpose = {(uintptr_t)server_der, server_size};
+        assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)&wrong_purpose, 1,
+                                                (uintptr_t)wrong_key, wrong_size));
+        OPENSSL_clear_free(wrong_key, wrong_size);
+        OPENSSL_free(server_der);
+    }
+    if (mode != AUTH_EMPTY && mode != AUTH_OPTIONAL) {
+        int count = mode == AUTH_LEAF_ONLY ? 1 : 2;
+        assert(bhash_tls13_client_set_certificate(client, (uintptr_t)chain, count, (uintptr_t)key, key_size));
+        assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, count, (uintptr_t)key, key_size));
+    }
+    // The library owns all the credential bytes before the first handshake step.
+    OPENSSL_clear_free(key, key_size);
+    OPENSSL_clear_free(leaf, leaf_size);
+    OPENSSL_clear_free(intermediate, issuer_size);
+    OPENSSL_free(anchor);
+    assert(bhash_tls13_step(client) == 0);
+    drain_client(output, server_in);
+    int result = SSL_do_handshake(server);
+    assert(result < 0 && SSL_get_error(server, result) == SSL_ERROR_WANT_READ);
+    if (mode == AUTH_RETRY) {
+        feed_server(server_out, input);
+        assert(bhash_tls13_step(client) == 0 && bhash_bio_pending(output) > 0);
+        drain_client(output, server_in);
+        result = SSL_do_handshake(server);
+        assert(result < 0 && SSL_get_error(server, result) == SSL_ERROR_WANT_READ);
+    }
+    // Fragment the server flight, including CertificateRequest, across memory BIO writes.
+    int64_t step = 0;
+    while (BIO_ctrl_pending(server_out)) {
+        unsigned char fragment[17];
+        int bytes = BIO_read(server_out, fragment, sizeof(fragment));
+        assert(bytes > 0 && bhash_bio_write(input, (uintptr_t)fragment, bytes) == bytes);
+        step = bhash_tls13_step(client);
+        if (step < 0)
+            break;
+    }
+    if (mode == AUTH_WRONG_HOST) {
+        assert(step == -1 && bhash_bio_pending(output) == 0);
+    } else {
+        assert(step == 1);
+        drain_client(output, server_in);
+        result = SSL_do_handshake(server);
+        if (mode == AUTH_EMPTY || mode == AUTH_LEAF_ONLY) {
+            assert(result < 0 && SSL_get_error(server, result) == SSL_ERROR_SSL);
+            if (mode == AUTH_LEAF_ONLY)
+                assert(SSL_get_verify_result(server) == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY);
+            else
+                assert(ERR_GET_REASON(ERR_peek_last_error()) == SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE);
+            ERR_clear_error();
+        } else {
+            if (result != 1) {
+                fprintf(stderr, "Client auth case %d: %s\n", mode,
+                        X509_verify_cert_error_string(SSL_get_verify_result(server)));
+                ERR_print_errors_fp(stderr);
+            }
+            assert(result == 1 && SSL_get_verify_result(server) == X509_V_OK);
+            X509 *peer = SSL_get0_peer_certificate(server);
+            if (mode == AUTH_CHAIN || mode == AUTH_RETRY) {
+                assert(peer && X509_cmp(peer, client_leaf) == 0);
+                STACK_OF(X509) *sent = SSL_get_peer_cert_chain(server);
+                assert(sk_X509_num(sent) == 1 && X509_cmp(sk_X509_value(sent, 0), issuer) == 0);
+                assert(sk_X509_num(SSL_get0_verified_chain(server)) == 3);
+                exchange_application_data(client, input, output, server, 0);
+            } else {
+                assert(!peer);
+            }
+        }
+    }
+    bhash_tls13_free(client);
+    bhash_bio_free(input);
+    bhash_bio_free(output);
+    SSL_free(server);
+    SSL_CTX_free(ctx);
+}
+
+
 static void intermediate_checks(EVP_PKEY *root_key, EVP_PKEY *issuer_key, EVP_PKEY *leaf_key, time_t now)
 {
     const char *dns = "server.example.test";
     X509 *root = make_cert(root_key, NULL, root_key, 20, now - 86400, now + 86400, NULL, NULL);
     X509 *issuer = make_cert(issuer_key, root, root_key, 21, now - 3600, now + 1800, NULL, NULL);
+    assert(X509_NAME_add_entry_by_txt(X509_get_subject_name(issuer), "OU", MBSTRING_ASC,
+                                     (const unsigned char *)"Intermediate", -1, -1, 0) == 1);
     replace_extension(issuer, root, NID_basic_constraints, "critical,CA:TRUE,pathlen:0");
     replace_extension(issuer, root, NID_key_usage, "critical,keyCertSign");
     assert(X509_sign(issuer, root_key, EVP_sha256()) > 0);
@@ -1301,6 +1454,14 @@ static void intermediate_checks(EVP_PKEY *root_key, EVP_PKEY *issuer_key, EVP_PK
     cert_chain_handshake("root path length exceeded", root, leaf, leaf_key, dns, now, issuer, 0, 0, 17);
     replace_extension(root, root, NID_basic_constraints, "critical,CA:TRUE,pathlen:1");
     assert(X509_sign(root, root_key, EVP_sha256()) > 0);
+    EVP_PKEY *client_key = rsa_key(2048);
+    X509 *client_leaf = make_cert(client_key, issuer, issuer_key, 23, now - 3600, now + 3600,
+                                  NULL, "clientAuth");
+    for (enum client_auth_case mode = AUTH_CHAIN; mode <= AUTH_WRONG_HOST; mode++)
+        client_auth_handshake(root, issuer, leaf, leaf_key, client_leaf, client_key, now, mode);
+    X509_free(client_leaf);
+    EVP_PKEY_free(client_key);
+    puts("Bhash client TLS 1.3 certificate chain and OpenSSL mutual authentication checks passed");
     cert_chain_handshake("intermediate and ticket expiry", root, leaf, leaf_key, dns, now, issuer, 0, 1, 1);
     cert_chain_handshake("missing intermediate", root, leaf, leaf_key, dns, now, NULL, 0, 0, 17);
     cert_chain_handshake("wrong hostname through intermediate", root, leaf, leaf_key,

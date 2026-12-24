@@ -211,6 +211,18 @@ _Noreturn void bhash_windows_peer_start(void)
             const char *directory = mode == L'd' ? "tls-roots" : NULL;
             connection = bhash_tls13_new_x509_store((uintptr_t)file, (uintptr_t)directory,
                 (uintptr_t)dns, dns_length, unix_time(), (uintptr_t)entropy, bio, bio, 0);
+            if (mode == L'a') {
+                static unsigned char leaf[8193], issuer[8193], rsa_key[8193];
+                const bhash_tls13_der_certificate client_chain[] = {
+                    {(uintptr_t)leaf, read_fixture(L"tls-client.der", leaf, sizeof(leaf))},
+                    {(uintptr_t)issuer, read_fixture(L"tls-issuer.der", issuer, sizeof(issuer))}
+                };
+                unsigned long length = read_fixture(L"tls-client-key.der", rsa_key, sizeof(rsa_key));
+                require(bhash_tls13_client_set_certificate(connection, (uintptr_t)client_chain, 2,
+                    (uintptr_t)rsa_key, length) == 1);
+                for (unsigned long i = 0; i < length; i++)
+                    rsa_key[i] = 0;
+            }
         } else if (x509)
             connection = bhash_tls13_server_new_x509((uintptr_t)&chain, 1,
                 (uintptr_t)(private_key + sizeof(ed25519_pkcs8_prefix)), (uintptr_t)entropy, bio, bio);
