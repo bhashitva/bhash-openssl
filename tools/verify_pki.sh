@@ -81,6 +81,54 @@ trap 'rm -rf -- "$stage"' EXIT
     cmp preserved.spki ref-EC.spki
     echo 'Linux key CLI rejected invalid points, mismatched key types and unsupported parameters'
 
+    # Compare both the binary values and the complete OpenSSL text format.
+    : >digest-empty
+    printf 'abc' >digest-abc
+    dd if=/dev/urandom of=digest-large bs=32768 count=3 status=none
+    printf '\0tail' >>digest-large
+    "$pki" dgst <digest-abc >digest-default
+    "$reference" dgst <digest-abc >digest-openssl
+    cmp digest-default digest-openssl
+    for alg in sha256 sha384 sha512; do
+        for count in 0 55 56 63 64 111 112 127 128 32767 32768 32769; do
+            head -c "$count" digest-large >digest-input
+            "$pki" dgst "-$alg" -binary <digest-input >digest-native
+            "$reference" dgst "-$alg" -binary <digest-input >digest-openssl
+            cmp digest-native digest-openssl
+        done
+        for format in -hex -c -r -binary; do
+            "$pki" dgst "-$alg" "$format" digest-empty digest-abc digest-large >digest-native
+            "$reference" dgst "-$alg" "$format" digest-empty digest-abc digest-large >digest-openssl
+            cmp digest-native digest-openssl
+        done
+        for key in 'test key' "$(printf '%0150d' 0)"; do
+            "$pki" dgst "-$alg" -hmac "$key" digest-large >digest-native
+            "$reference" dgst "-$alg" -hmac "$key" digest-large >digest-openssl
+            cmp digest-native digest-openssl
+        done
+        "$pki" dgst "-$alg" -mac HMAC -macopt hexkey:000102ff -binary digest-large >digest-native
+        "$reference" dgst "-$alg" -mac HMAC -macopt hexkey:000102ff -binary digest-large >digest-openssl
+        cmp digest-native digest-openssl
+        echo "Linux dgst $alg passed OpenSSL streaming, format and HMAC comparisons"
+    done
+    for alg in RSA EC; do
+        "$pki" dgst -sha256 -sign "native-$alg.pem" -out "native-$alg.sig" digest-large
+        "$reference" dgst -sha256 -verify "public-$alg.pem" -signature "native-$alg.sig" digest-large
+        "$reference" dgst -sha256 -sign "native-$alg.pem" -out "reference-$alg.sig" digest-large
+        "$pki" dgst -sha256 -verify "public-$alg.pem" -signature "reference-$alg.sig" digest-large
+        "$pki" dgst -prverify "native-$alg.pem" -signature "reference-$alg.sig" <digest-large
+        "$pki" dgst -keyform DER -verify "ref-$alg.spki" -signature "reference-$alg.sig" digest-large
+        if "$pki" dgst -verify "public-$alg.pem" -signature "reference-$alg.sig" digest-abc; then exit 1; fi
+        flip_byte "reference-$alg.sig" 10
+        if "$pki" dgst -verify "public-$alg.pem" -signature "reference-$alg.sig" digest-large; then exit 1; fi
+        echo "Linux dgst $alg passed OpenSSL signatures in both directions and rejected tampering"
+    done
+    if "$pki" dgst -out digest-failed digest-abc missing-file; then exit 1; fi
+    if "$pki" dgst -sha512 -sign native-RSA.pem -out digest-failed digest-abc; then exit 1; fi
+    if "$pki" dgst -sign native-ED25519.pem -out digest-failed digest-abc; then exit 1; fi
+    if "$pki" dgst -sha256 -sha384 -out digest-failed digest-abc; then exit 1; fi
+    test ! -e digest-failed
+
     enc=(-aes-256-cbc -salt -pass file:enc.pass)
     printf '%090d\n' 1 > enc.pass
     dd if=/dev/urandom of=plaintext bs=16400 count=1 status=none

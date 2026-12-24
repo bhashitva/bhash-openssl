@@ -225,6 +225,36 @@ try {
     & $pki pkey -in native-EC.pem -pubin -out rejected.pem
     Assert-Condition ($LASTEXITCODE -ne 0 -and !(Test-Path rejected.pem)) 'Accepted a private key as a public key.'
 
+    $digestInput = [byte[]]::new(98317)
+    [Security.Cryptography.RandomNumberGenerator]::Fill($digestInput)
+    [IO.File]::WriteAllBytes((Join-Path $stage 'digest-large'), $digestInput)
+    [IO.File]::WriteAllBytes((Join-Path $stage 'digest-empty'), [byte[]]::new(0))
+    foreach ($alg in 'sha256','sha384','sha512') {
+        foreach ($format in '-hex','-c','-r') {
+            $argsForDigest = @('dgst',"-$alg",$format,'digest-empty','digest-large')
+            $actual = Invoke-Checked $pki $argsForDigest
+            $expected = Invoke-Checked $OpenSsl $argsForDigest
+            Assert-Condition (($actual -join "`n") -ceq ($expected -join "`n")) "dgst $alg $format mismatch."
+        }
+        $argsForDigest = @('dgst',"-$alg",'-hmac',('k' * 150),'digest-large')
+        $actual = Invoke-Checked $pki $argsForDigest
+        $expected = Invoke-Checked $OpenSsl $argsForDigest
+        Assert-Condition ($actual -ceq $expected) "dgst $alg HMAC mismatch."
+        Invoke-Checked $pki @('dgst',"-$alg",'-binary','-out',"native-$alg.digest",'digest-large')
+        Invoke-Checked $OpenSsl @('dgst',"-$alg",'-binary','-out',"ref-$alg.digest",'digest-large')
+        Assert-Condition ((Get-FileHash "native-$alg.digest").Hash -eq (Get-FileHash "ref-$alg.digest").Hash) "dgst $alg binary mismatch."
+        "Windows dgst $alg passed OpenSSL streaming, format and HMAC comparisons"
+    }
+    foreach ($alg in 'RSA','EC') {
+        Invoke-Checked $pki @('dgst','-sha256','-sign',"native-$alg.pem",'-out',"native-$alg.sig",'digest-large')
+        Invoke-Checked $OpenSsl @('dgst','-sha256','-verify',"pub-$alg.pem",'-signature',"native-$alg.sig",'digest-large')
+        Invoke-Checked $OpenSsl @('dgst','-sha256','-sign',"native-$alg.pem",'-out',"ref-$alg.sig",'digest-large')
+        Invoke-Checked $pki @('dgst','-sha256','-verify',"pub-$alg.pem",'-signature',"ref-$alg.sig",'digest-large')
+        & $pki dgst -sha256 -verify "pub-$alg.pem" -signature "ref-$alg.sig" digest-empty
+        Assert-Condition ($LASTEXITCODE -ne 0) "dgst accepted altered $alg data."
+        "Windows dgst $alg passed OpenSSL signatures in both directions and rejected tampering"
+    }
+
     Invoke-Checked $pki @('genrsa','-out','cms-recipient.key','2048')
     Invoke-Checked $OpenSsl @('req','-new','-x509','-key','cms-recipient.key','-set_serial','1',
         '-subj','/CN=CMS Recipient','-addext','keyUsage=critical,keyEncipherment','-out','cms-recipient.pem')
