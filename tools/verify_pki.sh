@@ -26,6 +26,7 @@ trap 'rm -rf -- "$stage"' EXIT
     umask 022
     # Verify each private key with OpenSSL and compare the public DER byte for byte.
     for algorithm in RSA EC ED25519; do
+        echo "Linux key CLI testing $algorithm"
         options=()
         case "$algorithm" in
             RSA) options=(-pkeyopt rsa_keygen_bits:2048 -pkeyopt rsa_keygen_pubexp:65537) ;;
@@ -63,6 +64,9 @@ trap 'rm -rf -- "$stage"' EXIT
     if grep -qi private public-view.txt; then exit 1; fi
     cp ref-EC.der invalid-ec.der
     flip_byte invalid-ec.der 137
+    cp ref-RSA.der invalid-rsa.der
+    flip_byte invalid-rsa.der "$(($(wc -c < invalid-rsa.der) - 1))"
+    if "$pki" pkey -inform DER -in invalid-rsa.der -check -out rejected.pem; then exit 1; fi
     cp ref-ED25519.spki invalid-ed.der
     printf '\001' | dd of=invalid-ed.der bs=1 seek=12 conv=notrunc status=none
     dd if=/dev/zero of=invalid-ed.der bs=1 seek=13 count=31 conv=notrunc status=none
@@ -72,6 +76,9 @@ trap 'rm -rf -- "$stage"' EXIT
     if "$pki" genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out rejected.pem; then exit 1; fi
     if "$pki" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out rejected.pem; then exit 1; fi
     test ! -e rejected.pem
+    if "$pki" genpkey -algorithm ED25519 -out native-EC.pem; then exit 1; fi
+    "$pki" pkey -in native-EC.pem -pubout -outform DER >preserved.spki
+    cmp preserved.spki ref-EC.spki
     echo 'Linux key CLI rejected invalid points, mismatched key types and unsupported parameters'
 
     enc=(-aes-256-cbc -salt -pass file:enc.pass)

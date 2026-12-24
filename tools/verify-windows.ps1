@@ -196,12 +196,14 @@ try {
     'Windows CMS AES-256-GCM interoperated with OpenSSL both ways and rejected tampering'
 
     foreach ($algorithm in 'RSA','EC','ED25519') {
+        "Windows key CLI testing $algorithm"
         $options = @()
         if ($algorithm -eq 'RSA') { $options = @('-pkeyopt','rsa_keygen_bits:2048') }
         if ($algorithm -eq 'EC') { $options = @('-pkeyopt','ec_paramgen_curve:prime256v1') }
         $nativeKey = "native-$algorithm.pem"
         $referenceKey = "ref-$algorithm.pem"
         Invoke-Checked $pki (@('genpkey','-algorithm',$algorithm,'-out',$nativeKey) + $options)
+        "Windows genpkey created $algorithm"
         Invoke-Checked $OpenSsl @('pkey','-check','-noout','-in',$nativeKey)
         Invoke-Checked $OpenSsl @('pkey','-in',$nativeKey,'-pubout','-outform','DER','-out',"ref-$algorithm.spki")
         Invoke-Checked $pki @('pkey','-in',$nativeKey,'-check','-pubout','-outform','DER','-out',"native-$algorithm.spki")
