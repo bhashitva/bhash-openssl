@@ -220,6 +220,42 @@ try {
     Assert-Condition (!(Test-Path -LiteralPath cms-rsa-absent.dec)) 'Failed RSA CMS decryption published output.'
     'Windows CMS RSA certificate recipients interoperated with OpenSSL both ways'
 
+    Invoke-Checked $OpenSsl @('req','-new','-x509','-key','cms-wrong-rsa.key','-set_serial','3',
+        '-subj','/CN=CMS Recipient','-addext','keyUsage=critical,keyEncipherment','-out','cms-second.pem')
+    Invoke-Checked $pki @('cms','-encrypt','-binary','-aes-256-gcm','-in','cms.plain','-outform','DER',
+        '-out','cms-multi-bhash.der','-recip','cms-second.pem','-recip','cms-recipient.pem')
+    Invoke-Checked $OpenSsl @('cms','-cmsout','-inform','DER','-in','cms-multi-bhash.der',
+        '-outform','DER','-out','cms-multi-canonical.der')
+    Assert-Condition ((Get-FileHash cms-multi-canonical.der).Hash -eq
+        (Get-FileHash cms-multi-bhash.der).Hash) 'CMS recipient encodings are not in DER order.'
+    Invoke-Checked $OpenSsl @('cms','-encrypt','-binary','-aes-256-gcm','-in','cms.plain','-outform','DER',
+        '-out','cms-multi-openssl.der','-recip','cms-recipient.pem','-keyopt','rsa_padding_mode:oaep',
+        '-keyopt','rsa_oaep_md:sha256','-keyopt','rsa_mgf1_md:sha256','-recip','cms-second.pem')
+    foreach ($suffix in 'recipient','second') {
+        $key = 'cms-recipient.key'
+        if ($suffix -eq 'second') { $key = 'cms-wrong-rsa.key' }
+        Invoke-Checked $OpenSsl @('cms','-decrypt','-binary','-inform','DER','-in','cms-multi-bhash.der',
+            '-recip',"cms-$suffix.pem",'-inkey',$key,'-out',"cms-multi-openssl-$suffix.dec")
+        Assert-Condition ((Get-FileHash "cms-multi-openssl-$suffix.dec").Hash -eq $cmsHash) 'OpenSSL multi-recipient plaintext differed.'
+        Invoke-Checked $pki @('cms','-decrypt','-binary','-inform','DER','-in','cms-multi-openssl.der',
+            '-recip',"cms-$suffix.pem",'-inkey',$key,'-out',"cms-multi-bhash-$suffix.dec")
+        Assert-Condition ((Get-FileHash "cms-multi-bhash-$suffix.dec").Hash -eq $cmsHash) 'Bhash multi-recipient plaintext differed.'
+        Invoke-Checked $pki @('cms','-decrypt','-in','cms-multi-openssl.der','-inkey',$key,
+            '-out',"cms-multi-key-$suffix.dec")
+        Assert-Condition ((Get-FileHash "cms-multi-key-$suffix.dec").Hash -eq $cmsHash) 'Bhash key-only multi-recipient plaintext differed.'
+    }
+    Invoke-Checked $pki @('genrsa','-out','cms-unlisted.key','2048')
+    & $pki cms -decrypt -in cms-multi-openssl.der -inkey cms-unlisted.key -out cms-multi-absent.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'An unlisted key decrypted a multi-recipient CMS message.'
+    Assert-Condition (!(Test-Path -LiteralPath cms-multi-absent.dec)) 'An unlisted key created an output file.'
+    $multiTampered = [IO.File]::ReadAllBytes((Join-Path $stage 'cms-multi-openssl.der'))
+    $multiTampered[-1] = $multiTampered[-1] -bxor 1
+    [IO.File]::WriteAllBytes((Join-Path $stage 'cms-multi-bad.der'), $multiTampered)
+    & $pki cms -decrypt -in cms-multi-bad.der -inkey cms-wrong-rsa.key -out cms-multi-key-second.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a tampered multi-recipient CMS message.'
+    Assert-Condition ((Get-FileHash cms-multi-key-second.dec).Hash -eq $cmsHash) 'Failed CMS decryption changed the output.'
+    'Windows CMS AES-256-GCM interoperated with OpenSSL for both certificate recipients'
+
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
     Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')

@@ -729,20 +729,23 @@ file format provides confidentiality without authenticating the ciphertext.
 ## CMS authenticated encryption
 
 `cms` exchanges binary, DER-encoded CMS AuthEnvelopedData with OpenSSL.
-Each message contains one recipient, a fresh AES-256-GCM content key, and
-a fresh nonce. Decryption verifies the tag before writing the output.
-The plaintext limit is 8 MiB.
+Each message has a fresh AES-256-GCM content key and nonce. The CLI
+supports up to 32 X.509 recipients per message or a single symmetric
+recipient. Decryption verifies the tag before writing the output. The
+plaintext limit is 8 MiB.
 
 For certificate recipients, supply a PEM X.509 certificate with a 2048-bit
 RSA key and public exponent 65537. If the certificate has a key usage
 extension, encryption requires `keyEncipherment`. Decryption accepts the
-matching unencrypted RSA private key in PEM PKCS#1 or PKCS#8 format. An
-optional `-recip` on decryption checks the issuer and serial number against
-the message. Select a trusted recipient certificate before encrypting.
+matching unencrypted RSA private key in PEM PKCS#1 or PKCS#8 format. Repeat
+`-recip` or list the certificate filenames at the end when encrypting. On
+decryption, a single optional `-recip` selects by issuer and serial number.
+With only `-inkey`, the CLI finds the recipient whose key authenticates the
+message. Select trusted recipient certificates before encrypting.
 
 ```sh
-bhash-openssl cms -encrypt -binary -aes-256-gcm -recip recipient.pem -in plaintext.bin -outform DER -out message.der
-bhash-openssl cms -decrypt -binary -inform DER -recip recipient.pem -inkey recipient.key -in message.der -out decrypted.bin
+bhash-openssl cms -encrypt -binary -aes-256-gcm -recip alice.pem -recip bob.pem -in plaintext.bin -outform DER -out message.der
+bhash-openssl cms -decrypt -binary -inform DER -recip bob.pem -inkey bob.key -in message.der -out decrypted.bin
 ```
 
 BhashOpenSSL encrypts to RSA recipients using RSA-OAEP with SHA-256 and

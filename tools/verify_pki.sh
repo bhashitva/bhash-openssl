@@ -153,6 +153,41 @@ trap 'rm -rf -- "$stage"' EXIT
     [[ ! -e cms-rsa-absent.dec ]]
     echo 'CMS RSA certificate recipients interoperated with OpenSSL both ways'
 
+    "$reference" req -new -x509 -key cms-wrong-rsa.key -set_serial 3 -subj '/CN=CMS Recipient' \
+        -addext 'keyUsage=critical,keyEncipherment' -out cms-second.pem
+    "$pki" cms -encrypt -binary -aes-256-gcm -in cms.plain -outform DER -out cms-multi-bhash.der \
+        cms-second.pem cms-recipient.pem
+    "$reference" cms -cmsout -inform DER -in cms-multi-bhash.der -outform DER -out cms-multi-canonical.der
+    cmp cms-multi-bhash.der cms-multi-canonical.der
+    "$reference" cms -encrypt -binary -aes-256-gcm -in cms.plain -outform DER -out cms-multi-openssl.der \
+        -recip cms-recipient.pem "${oaep[@]}" -recip cms-second.pem
+    for suffix in recipient second; do
+        key=cms-recipient.key
+        if [[ $suffix == second ]]; then key=cms-wrong-rsa.key; fi
+        "$reference" cms -decrypt -binary -inform DER -in cms-multi-bhash.der \
+            -recip "cms-$suffix.pem" -inkey "$key" -out "cms-multi-openssl-$suffix.dec"
+        cmp cms.plain "cms-multi-openssl-$suffix.dec"
+        "$pki" cms -decrypt -binary -inform DER -in cms-multi-openssl.der \
+            -recip "cms-$suffix.pem" -inkey "$key" -out "cms-multi-bhash-$suffix.dec"
+        cmp cms.plain "cms-multi-bhash-$suffix.dec"
+        "$pki" cms -decrypt -in cms-multi-openssl.der -inkey "$key" -out "cms-multi-key-$suffix.dec"
+        cmp cms.plain "cms-multi-key-$suffix.dec"
+    done
+    "$reference" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out cms-unlisted.key 2>/dev/null
+    if "$pki" cms -decrypt -in cms-multi-openssl.der -inkey cms-unlisted.key -out cms-multi-absent.dec; then
+        echo 'An unlisted key decrypted a multi-recipient CMS message' >&2
+        exit 1
+    fi
+    [[ ! -e cms-multi-absent.dec ]]
+    cp cms-multi-openssl.der cms-multi-bad.der
+    flip_byte cms-multi-bad.der "$(($(stat -c %s cms-multi-bad.der) - 1))"
+    if "$pki" cms -decrypt -in cms-multi-bad.der -inkey cms-wrong-rsa.key -out cms-multi-key-second.dec; then
+        echo 'Accepted a tampered multi-recipient CMS message' >&2
+        exit 1
+    fi
+    cmp cms.plain cms-multi-key-second.dec
+    echo 'CMS AES-256-GCM interoperated with OpenSSL for both certificate recipients'
+
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048
         [[ $(stat -c %a "$name.key") == 600 ]]
