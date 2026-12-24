@@ -1128,6 +1128,57 @@ deadline expires first, `bhash_epoll_wait` reports
 deadline still caps an unfinished handshake. Use `bhash_epoll_tls_pending`
 to check when the loop has no remaining TLS watches. [OpenSSL TLS shutdown](https://docs.openssl.org/3.5/man3/SSL_shutdown/)
 
+## TLS 1.3 command line
+
+Use `bhash-openssl s_client -help` and `bhash-openssl s_server -help` for
+the supported options. Both commands use the native TLS implementation.
+For a local HTTP test, start a listener with a certificate whose DNS SAN
+includes `server.example.test`.
+
+```sh
+build/bhash-openssl s_server -accept 127.0.0.1:4433 -cert server.pem \
+    -key server.key -cert_chain issuer.pem -alpn http/1.1 -www -naccept 1
+```
+
+In another terminal, send a request and keep reading until the server closes.
+
+```sh
+printf 'GET / HTTP/1.0\r\n\r\n' | build/bhash-openssl s_client \
+    -connect 127.0.0.1:4433 -servername server.example.test -CAfile root.pem \
+    -alpn http/1.1 -ign_eof -showcerts
+```
+
+Both commands default to loopback port 4433. Use IPv4, bracketed IPv6, or
+`localhost`. For other DNS names, give the client a TCP resolver with
+`-dns address:port`. The server accepts a port alone or an address and port.
+Use `-accept 0` to let the OS select a port. The listener prints `ACCEPT`
+and the bound port on stderr. It handles connections sequentially.
+`-naccept` counts accepted sockets, including failed handshakes.
+
+The client always verifies the chain and SAN. It checks the connection
+host by default, or the name supplied with `-servername`. Use
+`-verify_hostname` or `-verify_ip` to set the expected identity separately.
+`-noservername` suppresses SNI. Use `-CAfile`, `-CApath` or the default
+trust store. `-status` requires a valid OCSP staple. The server can send a
+DER response supplied with `-status_file`.
+
+Use `-cert` for a PEM leaf followed by any intermediates. `-cert_chain`
+appends a separate PEM chain. Supply an unencrypted RSA, P-256 or Ed25519
+key with `-key`. For mutual TLS, give the client its own certificate and
+key and use `-Verify depth` on the server. The client's `-verify depth`
+and the server's `-Verify depth` limit the number of intermediate CAs.
+Verification failures return a nonzero exit status.
+
+Use `-alpn` with comma-separated protocol names. `-ciphersuites` selects
+one of `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384` or
+`TLS_CHACHA20_POLY1305_SHA256`. Without it, all three are available.
+The commands relay application bytes between stdin, the connection and
+stdout. They print a brief handshake summary on stderr. `-showcerts`
+adds the peer's PEM chain there. `-quiet` suppresses the summary and
+implies `-ign_eof`. Use `-no_ign_eof` to send close_notify on stdin EOF.
+The server's `-www` returns a diagnostic HTTP response. `-rev` reverses
+the bytes in each input line.
+
 ## Certificate authority CLI
 
 Build the Linux x86-64 `bhash-openssl` executable with the same toolchain as
