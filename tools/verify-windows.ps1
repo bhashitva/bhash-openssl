@@ -665,6 +665,11 @@ try {
     ))
     Invoke-Checked $OpenSsl @('x509','-in','root.pem','-outform','DER','-out','root.der')
     Invoke-Checked $OpenSsl @('x509','-in','cms-sign-ca.pem','-outform','DER','-out','tls-root.der')
+    # Pair the OpenSSL clean lists with Bhash lists that revoke one chain member.
+    Get-Content cms-sign-ca-openssl.crl,cms-sign-issuer-openssl.crl | Set-Content -Encoding ascii client-valid.crl
+    Invoke-Checked $pki @('crl','-CA','cms-sign-ca.pem','-CAkey','cms-unlisted.key',
+        '-revoke','cms-sign-issuer.pem','-out','revoked-intermediate.crl')
+    Get-Content revoked-intermediate.crl,cms-sign-issuer-openssl.crl | Set-Content -Encoding ascii issuer-revoked.crl
     foreach ($algorithm in 'RSA','Ed25519') {
         if ($algorithm -eq 'RSA') {
             Invoke-Checked $pki @('genrsa','-out','client.key','2048')
@@ -696,21 +701,28 @@ try {
         Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','client-key.der')
         Invoke-Checked $OpenSsl @('x509','-in','client.pem','-outform','DER','-out','client.der')
         Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','client.sha256','client.der')
-        foreach ($profile in 'mtls','chain','bundle','directory','hybrid','system') {
+        Invoke-Checked $pki @('crl','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
+            '-revoke','tls-client.pem','-out','revoked-client.crl')
+        Get-Content cms-sign-ca-openssl.crl,revoked-client.crl | Set-Content -Encoding ascii client-revoked.crl
+        Invoke-Checked $OpenSsl @('verify','-purpose','sslclient','-CAfile','cms-sign-ca.pem',
+            '-untrusted','cms-sign-issuer.pem','-crl_check_all','-CRLfile','client-valid.crl','tls-client.pem')
+        foreach ($profile in 'mtls','chain','bundle','directory','hybrid','system','valid-crl','leaf-revoked','issuer-revoked','no-root-crl') {
             $listener = Start-BhashListener $peer $stage (Join-Path $stage "$profile-$algorithm.port") $profile
             $nativeServer = $listener.Process
             "Testing $algorithm $profile with the OpenSSL client"
-            $referenceMode = if ($profile -in 'mtls','system') { $profile } else { 'chain' }
+            $revoked = $profile -in 'leaf-revoked','issuer-revoked'
+            $reject = $revoked -or $profile -in 'system','no-root-crl'
+            $referenceMode = if ($revoked) { 'verify-revoked' } elseif ($reject) { 'system' } elseif ($profile -eq 'mtls') { 'mtls' } else { 'chain' }
             Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",$referenceMode)
             Wait-Success $nativeServer
 
             $listener = Start-BhashListener $peer $stage (Join-Path $stage "peer-$profile-$algorithm.port") $profile
             $nativeServer = $listener.Process
-            $mode = if ($profile -eq 'mtls') { 'user-cert' } elseif ($profile -eq 'system') { 'trust-rejection' } else { 'chain' }
+            $mode = if ($profile -eq 'mtls') { 'user-cert' } elseif ($reject) { 'trust-rejection' } else { 'chain' }
             Invoke-Checked $peer @('verify',"$($listener.Port)",$mode)
             Wait-Success $nativeServer
-            if ($profile -eq 'system') {
-                "Windows system trust rejected the uninstalled $algorithm client CA with both clients"
+            if ($reject) {
+                "Windows Bhash server rejected $algorithm client authentication using $profile with Bhash and $version"
             } else {
                 "Windows Bhash server verified $algorithm client authentication and fingerprints using $profile with Bhash and $version"
             }

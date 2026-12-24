@@ -393,6 +393,14 @@ int64_t bhash_tls13_server_require_client_cert(bhash_tls13 server, uintptr_t ca_
 int64_t bhash_tls13_server_require_client_cert_store(bhash_tls13 server, uintptr_t ca_file,
                                                      uintptr_t ca_path, int64_t unix_time);
 /*
+ * Enable full client-chain revocation checks after configuring client
+ * authentication or enabling post-handshake authentication, before the first
+ * handshake step. Supply a NUL-terminated UTF-8 path to a PEM X509 CRL bundle.
+ * The server copies the lists and requires a current, signed CRL for every
+ * non-root certificate. Returns 1 on success, 0 on failure.
+ */
+int64_t bhash_tls13_server_set_client_crl_file(bhash_tls13 server, uintptr_t crl_file);
+/*
  * Copy 32 bytes of SHA-256 over the authenticated leaf's DER. Returns 1
  * after a full or resumed mTLS handshake or successful post-handshake
  * authentication, or 0 without writing otherwise.

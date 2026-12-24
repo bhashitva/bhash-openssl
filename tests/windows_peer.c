@@ -205,7 +205,8 @@ _Noreturn void bhash_windows_peer_start(void)
     int server = argv[1][0] == L's';
     wchar_t profile = server && argc == 3 ? argv[2][0] : 0;
     int store = profile == L'b' || profile == L'd' || profile == L'h' || profile == L's';
-    int chain_server = store || profile == L'c';
+    int revocation = profile == L'v' || profile == L'l' || profile == L'i' || profile == L'n';
+    int chain_server = store || revocation || profile == L'c';
     int mtls = chain_server || profile == L'm';
     int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
     int rsa = server && argc == 3 && argv[2][0] == L'r';
@@ -213,7 +214,7 @@ _Noreturn void bhash_windows_peer_start(void)
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
     int mutual_peer = mode == L'u' || mode == L'c' || mode == L't';
-    int reject_system = profile == L's' || mode == L't';
+    int reject_client = profile == L's' || mode == L't' || (revocation && profile != L'v');
     unsigned port = 0;
     if (!server) {
         require(verify ? mode != 0 : argc == 3);
@@ -337,6 +338,13 @@ _Noreturn void bhash_windows_peer_start(void)
         } else if (mtls)
             require(bhash_tls13_server_require_client_cert(connection, (uintptr_t)client_ca,
                 client_ca_length, unix_time()) == 1);
+        if (revocation) {
+            const char *crl = "client-valid.crl";
+            if (profile == L'l') crl = "client-revoked.crl";
+            if (profile == L'i') crl = "issuer-revoked.crl";
+            if (profile == L'n') crl = "cms-sign-issuer-openssl.crl";
+            require(bhash_tls13_server_set_client_crl_file(connection, (uintptr_t)crl) == 1);
+        }
         int result = establish(loop, connection, stop);
         if (mode == L'a') {
             require(result == 1 && bhash_tls13_client_cert_sha256(connection, (uintptr_t)fingerprint) == 1);
@@ -364,7 +372,7 @@ _Noreturn void bhash_windows_peer_start(void)
             bhash_epoll_free(loop);
             ExitProcess(0);
         }
-        if (reject_system && !server) {
+        if (reject_client && !server) {
             require(result == 1);
             // The client finishes its flight before the server rejects the chain.
             unsigned char byte;
@@ -380,14 +388,14 @@ _Noreturn void bhash_windows_peer_start(void)
             ExitProcess(0);
         }
         if (result == 1) {
-            require(!reject_system);
+            require(!reject_client);
             break;
         }
         if (mtls) {
             require(result == BHASH_TLS13_ERROR);
             require(bhash_tls13_server_client_cert_sha256(connection, (uintptr_t)fingerprint) == 0);
             // The rejected client may have already sent Finished. Closing with unread
-            // bytes can reset the TCP connection before it receives certificate_required.
+            // bytes can reset the TCP connection before it receives the fatal alert.
             int64_t status;
             while ((status = bhash_bio_flush(bio)) == BHASH_BIO_WANT_WRITE) {
                 require(GetTickCount64() < stop);
@@ -404,7 +412,7 @@ _Noreturn void bhash_windows_peer_start(void)
         }
         bhash_tls13_free(connection);
         bhash_bio_free(bio);
-        if (reject_system) {
+        if (reject_client) {
             require(bhash_tcp_close(listener) == 1);
             bhash_epoll_free(loop);
             ExitProcess(0);

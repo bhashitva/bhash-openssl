@@ -57,8 +57,8 @@ certificate signatures use SHA-256 with PKCS #1 v1.5.
 
 The client verifies the server Finished before writing its own Finished.
 Session tickets expire no later than the earliest certificate expiry on
-the verified path. TLS revocation checking, wildcard DNS and IP identities
-are outside this profile.
+the verified path. This client profile uses exact DNS names and checks
+certificate validity and trust.
 
 ### Client trust stores
 
@@ -268,6 +268,34 @@ Directory and system trust can change between connections, so these modes
 require fresh client authentication and disable tickets and 0-RTT for that
 identity.
 
+### Client certificate revocation
+
+After configuring client authentication, call
+`bhash_tls13_server_set_client_crl_file` before the first handshake step.
+For post-handshake authentication alone, enable it first and then set the
+CRL file. The server copies the lists for both kinds of authentication.
+
+```c
+if (!bhash_tls13_server_require_client_cert_store(server,
+        (uintptr_t)"client-roots.pem", 0, unix_time) ||
+    !bhash_tls13_server_set_client_crl_file(server, (uintptr_t)"client-crls.pem")) {
+    bhash_tls13_free(server);
+    return 0;
+}
+```
+
+Use a UTF-8 path to a PEM bundle of full, direct `X509 CRL` lists. For a
+client issued by an intermediate, include the intermediate's CRL for the
+leaf and the root's CRL for the intermediate. The trust anchor itself is
+exempt. The bundle supports up to 32 lists, 120,000 bytes of decoded DER
+and a PEM file smaller than 128 KiB. The server checks the issuer name,
+signature, `cRLSign` key usage, and the `thisUpdate` and `nextUpdate` window
+against the supplied time. It uses the newest applicable current list and
+sends `certificate_revoked` for a revoked serial. A missing or unusable
+list fails authentication. This policy uses local lists with no network
+lookup. Reload the file on each new connection to pick up changes.
+[X.509 CRLs](https://www.rfc-editor.org/rfc/rfc5280.html#section-5)
+
 For mTLS resumption, attach the same ticket cache or configure the same
 stateless ticket key, then configure the client CA on each connection before
 processing ClientHello. The ticket binds the authenticated leaf fingerprint
@@ -278,8 +306,10 @@ replacement tickets carry that same identity. Reapply application
 authorization to the fingerprint on each connection.
 
 Mutual TLS ticket validity is capped by
-the earliest expiry in the verified client path and the server credential deadlines,
-and replacement tickets inherit that cap. An unusable ticket triggers a full
+the earliest expiry in the verified client path, applicable CRL
+`nextUpdate` times and the server credential deadlines. Replacement tickets
+inherit that cap. Adding, removing or changing the CRL bundle changes the
+ticket scope and requires fresh authentication. An unusable ticket triggers a full
 handshake under the connection's current trust policy. Discard the session
 cache or rotate the stateless ticket key to invalidate outstanding tickets
 in the corresponding mode.
@@ -1030,7 +1060,8 @@ RSA and Ed25519 client identities between Bhash peers and with OpenSSL in
 both directions. They check missing certificate rejection and the SHA-256
 fingerprint of the authenticated client certificate. The server tests use
 a direct CA, a PEM bundle, a hashed directory and both paths together.
-The Windows system-store test rejects the uninstalled test CA.
+The Windows system-store test rejects the uninstalled test CA. Both clients
+exercise clean CRLs, a revoked leaf, a revoked intermediate and a missing list.
 The Bhash client verifies Ed25519 servers over loopback with both Bhash
 and OpenSSL, including RSA-issued and Ed25519-issued leaf certificates.
 The RSA-2048 server test uses both Bhash and OpenSSL clients over loopback.
@@ -1131,6 +1162,9 @@ path length violations and invalid key usage or extended key usage.
 Server trust-store tests exercise both clients with bundled and hashed roots,
 bundle replacement at the same path, and removal of a directory entry.
 The Linux syscall fixture supplies a test CA to the system bundle lookup.
+The TLS revocation tests cover RSA and Ed25519 CRL signatures, revoked
+leaves and intermediates, missing, stale, future-dated and incorrectly
+signed lists, post-handshake checks, and ticket expiry and invalidation.
 The mTLS resumption tests confirm that OpenSSL can reuse a ticket without
 presenting a fresh client certificate, that Bhash restores the original
 fingerprint on resumed connections and replacements, and that a reused ticket,

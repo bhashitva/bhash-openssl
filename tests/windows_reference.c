@@ -77,7 +77,7 @@ static void retry_ssl(int error, uint64_t deadline, unsigned int line)
     retry_before(deadline);
 }
 
-enum loopback_check { LOOPBACK_OK, WRONG_HOST, MISSING_CLIENT_CERT, UNTRUSTED_CLIENT };
+enum loopback_check { LOOPBACK_OK, WRONG_HOST, MISSING_CLIENT_CERT, UNTRUSTED_CLIENT, REVOKED_CLIENT };
 
 static void record_alert(const void *ssl, int event, int value)
 {
@@ -130,7 +130,7 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
     if (hostname)
         require(SSL_get0_peer_certificate(client) && SSL_get_verify_result(client) == 0);
 
-    if (check == MISSING_CLIENT_CERT || check == UNTRUSTED_CLIENT) {
+    if (check == MISSING_CLIENT_CERT || check == UNTRUSTED_CLIENT || check == REVOKED_CLIENT) {
         // The client finishes sending its flight before the server checks its Certificate message.
         char byte;
         for (;;) {
@@ -138,8 +138,10 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
             require(result <= 0);
             int error = SSL_get_error(client, result);
             if (error == 1) { // SSL_ERROR_SSL
-                // Fatal certificate_required or bad_certificate.
-                require(received_alert == (check == MISSING_CLIENT_CERT ? 0x0274 : 0x022a));
+                // Fatal certificate_required, bad_certificate or certificate_revoked.
+                int expected = check == MISSING_CLIENT_CERT ? 0x0274 : 0x022a;
+                if (check == REVOKED_CLIENT) expected = 0x022c;
+                require(received_alert == expected);
                 break;
             }
             retry_ssl(error, deadline, __LINE__);
@@ -181,7 +183,7 @@ _Noreturn void bhash_windows_reference_start(void)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && (argc == 3 || argc == 4 ||
         (argc == 5 && (argv[4][0] == L'x' || argv[4][0] == L'm' ||
-                       argv[4][0] == L'r' || argv[4][0] == L'c' || argv[4][0] == L's'))));
+                       argv[4][0] == L'r' || argv[4][0] == L'c' || argv[4][0] == L's' || argv[4][0] == L'v'))));
     void *crypto_library = LoadLibraryExW(argv[1], NULL, 0x1100);
     void *ssl_library = LoadLibraryExW(argv[2], NULL, 0x1100);
     require(crypto_library && ssl_library);
@@ -228,8 +230,10 @@ _Noreturn void bhash_windows_reference_start(void)
         require(SSL_CTX_load_verify_file(context, trust) == 1);
         SSL_CTX_set_verify(context, 1, NULL); // SSL_VERIFY_PEER
         unsigned port = parse_port(argv[3]);
-        int reject_system = argv[4][0] == L's';
-        int chain = argv[4][0] == L'c' || reject_system;
+        enum loopback_check check = LOOPBACK_OK;
+        if (argv[4][0] == L's') check = UNTRUSTED_CLIENT;
+        if (argv[4][0] == L'v') check = REVOKED_CLIENT;
+        int chain = argv[4][0] == L'c' || check != LOOPBACK_OK;
         int mtls = chain || argv[4][0] == L'm';
         if (mtls) {
             IMPORT(ssl_library, SSL_CTX_set_info_callback,
@@ -237,7 +241,7 @@ _Noreturn void bhash_windows_reference_start(void)
             SSL_CTX_set_info_callback(context, record_alert);
         }
         void *client;
-        if (!reject_system) {
+        if (check == LOOPBACK_OK) {
             client = SSL_new(context);
             require(client);
             SSL_set_connect_state(client);
@@ -264,8 +268,7 @@ _Noreturn void bhash_windows_reference_start(void)
         client = SSL_new(context);
         require(client);
         SSL_set_connect_state(client);
-        exchange_loopback(ssl_library, client, port, "server.example.test",
-                          reject_system ? UNTRUSTED_CLIENT : LOOPBACK_OK);
+        exchange_loopback(ssl_library, client, port, "server.example.test", check);
         SSL_free(client);
         SSL_CTX_free(context);
         ExitProcess(0);
