@@ -43,6 +43,69 @@ trap 'rm -rf -- "$stage"' EXIT
         exit 1
     fi
     cmp plaintext bhash.dec
+    # Exercise the command line, including pipes and exit status, with an independent CA.
+    "$reference" req -new -x509 -newkey rsa:2048 -noenc -subj /CN=TLS-CLI-CA -days 1 \
+        -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+        -keyout cli-ca.key -out cli-ca.pem
+    for role in server client; do
+        "$reference" req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+            -subj "/CN=TLS $role" -keyout "cli-$role.key" -out "cli-$role.csr"
+        printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=%sAuth\nsubjectAltName=DNS:server.example.test,IP:127.0.0.1\n' "$role" >cli.ext
+        "$reference" x509 -req -CA cli-ca.pem -CAkey cli-ca.key -days 1 -sha256 -extfile cli.ext \
+            -in "cli-$role.csr" -out "cli-$role.pem"
+    done
+    "$pki" s_client -help | grep -q -e '-connect'
+    "$pki" s_server -help | grep -q -e '-accept'
+    for invalid in '-alpn h2,,http/1.1' '-connect localhost:65536' '-verify_ip example.test' '-accept 0'; do
+        if "$pki" s_client $invalid; then exit 1; fi
+    done
+    printf 'GET / HTTP/1.0\r\n\r\n' >cli-request
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+    suite=TLS_AES_256_GCM_SHA384
+    timeout 40 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 2 \
+        -cert cli-server.pem -key cli-server.key -Verify 2 -verify_return_error -CAfile cli-ca.pem \
+        -alpn http/1.1 -ciphersuites "$suite" >cli-openssl.log 2>&1 &
+    listener=$!
+    for ((i=0; i<100; i++)); do
+        if grep -q ACCEPT cli-openssl.log; then break; fi
+        sleep .05
+    done
+    if timeout 20 "$pki" s_client -connect "127.0.0.1:$port" -CAfile cli-ca.pem \
+        -verify_hostname wrong.example.test -quiet <cli-request >cli-rejected; then exit 1; fi
+    test ! -s cli-rejected
+    timeout 20 "$pki" s_client -connect "127.0.0.1:$port" -CAfile cli-ca.pem \
+        -servername server.example.test -cert cli-client.pem -key cli-client.key -showcerts \
+        -alpn h2,http/1.1 -ciphersuites "$suite" -ign_eof <cli-request >cli-out 2>cli-err
+    wait "$listener"
+    grep -q 'HTTP/1.0 200' cli-out
+    grep -q 'Verification: OK' cli-err
+    grep -q 'ALPN protocol: http/1.1' cli-err
+    grep -q "Ciphersuite: $suite" cli-err
+    "$reference" x509 -in cli-err -out cli-peer.pem
+    cmp cli-peer.pem cli-server.pem
+    echo 'Linux s_client to OpenSSL passed hostname rejection, mTLS, ALPN, AES-256-GCM and peer certificate output'
+
+    suite=TLS_AES_128_GCM_SHA256
+    timeout 40 "$pki" s_server -accept 127.0.0.1:0 -naccept 2 -www -cert cli-server.pem \
+        -key cli-server.key -Verify 2 -CAfile cli-ca.pem -alpn http/1.1 -ciphersuites "$suite" \
+        >cli-listener.log 2>cli-listener.err &
+    listener=$!
+    for ((i=0; i<100; i++)); do
+        if grep -q '^ACCEPT ' cli-listener.err; then break; fi
+        sleep .05
+    done
+    port=$(awk '/^ACCEPT /{print $2; exit}' cli-listener.err)
+    for ((i=0; i<2; i++)); do
+        timeout 20 "$reference" s_client -connect "127.0.0.1:$port" -tls1_3 -verify_return_error \
+            -verify_ip 127.0.0.1 -CAfile cli-ca.pem -cert cli-client.pem -key cli-client.key \
+            -alpn http/1.1 -ciphersuites "$suite" -quiet <cli-request >cli-response
+        grep -q 'HTTP/1.0 200' cli-response
+        grep -q 'ALPN protocol: http/1.1' cli-response
+        grep -q "Ciphersuite: $suite" cli-response
+    done
+    wait "$listener"
+    echo 'Linux s_server to OpenSSL passed two connections, mTLS, IP SAN, ALPN and AES-128-GCM'
+
     echo 'AES-256-CBC enc interoperated with OpenSSL'
 
     gcm=(-aes-256-gcm -pass file:enc.pass)

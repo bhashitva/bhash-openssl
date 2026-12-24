@@ -959,6 +959,47 @@ try {
     Wait-Success $nativeServer
     "Windows P-256 mTLS $version client to Bhash server passed"
 
+    # Use the same P-256 certificates with the public TLS commands and redirected stdin.
+    $suite = 'TLS_AES_256_GCM_SHA384'
+    $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
+        '-ciphersuites',$suite,'-cert','tls-server.pem','-key','server.key','-cert_chain','tls-chain.pem',
+        '-Verify','3','-verify_return_error','-CAfile','cms-sign-ca.pem','-alpn','http/1.1')
+    $referenceServer = Start-Process @launch
+    Wait-OpenSslListener $referenceServer $port
+    $request = "GET / HTTP/1.0`r`n`r`n"
+    $response = $request | & $pki s_client -connect "127.0.0.1:$port" -servername server.example.test `
+        -CAfile cms-sign-ca.pem -cert client-chain.pem -key client.key -alpn h2,http/1.1 `
+        -ciphersuites $suite -quiet
+    Assert-Condition ($LASTEXITCODE -eq 0 -and ($response -join "`n") -match 'HTTP/1.0 200') 's_client HTTP exchange failed.'
+    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+    $referenceServer.WaitForExit()
+    "Windows s_client to $version passed mTLS, ALPN and AES-256-GCM"
+
+    $suite = 'TLS_AES_128_GCM_SHA256'
+    $cliError = Join-Path $stage 'cli-server.err'
+    $nativeServer = Start-Process -FilePath $pki -WorkingDirectory $stage -WindowStyle Hidden -PassThru `
+        -ArgumentList @('s_server','-accept','127.0.0.1:0','-www','-naccept','1','-cert','tls-server.pem',
+            '-key','server.key','-cert_chain','tls-chain.pem','-Verify','3','-CAfile','cms-sign-ca.pem',
+            '-ciphersuites',$suite,'-alpn','http/1.1') -RedirectStandardError $cliError
+    $cliPort = 0
+    for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
+        if ((Get-Content -LiteralPath $cliError -First 1) -match '^ACCEPT (\d+)$') {
+            $cliPort = [int]$Matches[1]
+            break
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    Assert-Condition ($cliPort -gt 0) "s_server did not start. $(Get-Content $cliError)"
+    $response = $request | & $OpenSsl s_client -connect "127.0.0.1:$cliPort" -tls1_3 -verify_return_error `
+        -verify_hostname server.example.test -CAfile cms-sign-ca.pem -cert tls-client.pem `
+        -cert_chain tls-chain.pem -key client.key -alpn http/1.1 -ciphersuites $suite -quiet 2>cli-client.err
+    Assert-Condition ($LASTEXITCODE -eq 0) "OpenSSL s_client failed. $(Get-Content cli-client.err)"
+    Wait-Success $nativeServer
+    $page = $response -join "`n"
+    Assert-Condition ($page -match 'HTTP/1.0 200' -and $page -match 'ALPN protocol: http/1.1' -and
+        $page -match "Ciphersuite: $suite") 's_server HTTP exchange failed.'
+    "Windows s_server to $version passed mTLS, ALPN and AES-128-GCM"
+
     foreach ($suite in 'TLS_AES_128_GCM_SHA256','TLS_AES_256_GCM_SHA384') {
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
             '-ciphersuites',$suite,'-cert','tls-server.pem','-key','server.key',

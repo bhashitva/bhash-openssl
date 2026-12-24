@@ -8,7 +8,7 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
 fi
 : "${BHASH_COMPILER_JAR:?Set BHASH_COMPILER_JAR to the Bhash compiler JAR}"
 mkdir -p build
-sources=$(paste -sd, src/pki_sources.txt)
+sources=$(cat src/library_sources.txt src/pki_sources.txt | paste -sd, -)
 java -Dfile.encoding=UTF-8 --class-path "$BHASH_COMPILER_JAR" tools/EmitStatic.java \
     "$sources" src/pki_exports.txt build/bhash-openssl.ll
 clang-18 --target=x86_64-unknown-linux-gnu -O2 -mllvm -disable-loop-idiom-all \
