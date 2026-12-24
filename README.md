@@ -729,10 +729,29 @@ file format provides confidentiality without authenticating the ciphertext.
 ## CMS authenticated encryption
 
 `cms` exchanges binary, DER-encoded CMS AuthEnvelopedData with OpenSSL.
-This profile supports one symmetric recipient using an AES-256 key-encryption
-key and a hex key identifier. It generates a fresh AES-256-GCM content key and
-nonce for each file. Decryption verifies the tag before writing the output.
+Each message contains one recipient, a fresh AES-256-GCM content key, and
+a fresh nonce. Decryption verifies the tag before writing the output.
 The plaintext limit is 8 MiB.
+
+For certificate recipients, supply a PEM X.509 certificate with a 2048-bit
+RSA key and public exponent 65537. If the certificate has a key usage
+extension, encryption requires `keyEncipherment`. Decryption accepts the
+matching unencrypted RSA private key in PEM PKCS#1 or PKCS#8 format. An
+optional `-recip` on decryption checks the issuer and serial number against
+the message. Select a trusted recipient certificate before encrypting.
+
+```sh
+bhash-openssl cms -encrypt -binary -aes-256-gcm -recip recipient.pem -in plaintext.bin -outform DER -out message.der
+bhash-openssl cms -decrypt -binary -inform DER -recip recipient.pem -inkey recipient.key -in message.der -out decrypted.bin
+```
+
+BhashOpenSSL encrypts to RSA recipients using RSA-OAEP with SHA-256 and
+MGF1-SHA256. It can also decrypt messages sent with OpenSSL's default
+RSA PKCS#1 v1.5 key transport. To send an OAEP message from OpenSSL,
+add `-keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256`
+after `-recip recipient.pem`. [OpenSSL CMS documentation](https://docs.openssl.org/3.5/man1/openssl-cms/)
+
+For symmetric recipients, use an AES-256 key-encryption key and a hex key identifier.
 
 ```sh
 bhash-openssl cms -encrypt -binary -aes-256-gcm -secretkey file:kek.hex -secretkeyid 01 -in plaintext.bin -outform DER -out message.der
@@ -742,8 +761,7 @@ bhash-openssl cms -decrypt -binary -inform DER -secretkey file:kek.hex -in messa
 `kek.hex` contains 64 hex digits on its first line. BhashOpenSSL also
 accepts OpenSSL's `-secretkey <hex>` syntax. Use `-secretkeyid <hex>` on
 decryption to require a matching recipient identifier. DER is the default
-CMS encoding. The supported key management mode is
-`KEKRecipientInfo`. [OpenSSL CMS documentation](https://docs.openssl.org/3.5/man1/openssl-cms/)
+CMS encoding.
 
 ## Windows x86-64
 

@@ -185,6 +185,41 @@ try {
     Assert-Condition (!(Test-Path -LiteralPath cms-absent.dec)) 'Failed CMS decryption published output.'
     'Windows CMS AES-256-GCM interoperated with OpenSSL both ways and rejected tampering'
 
+    Invoke-Checked $pki @('genrsa','-out','cms-recipient.key','2048')
+    Invoke-Checked $OpenSsl @('req','-new','-x509','-key','cms-recipient.key','-set_serial','1',
+        '-subj','/CN=CMS Recipient','-addext','keyUsage=critical,keyEncipherment','-out','cms-recipient.pem')
+    Invoke-Checked $OpenSsl @('req','-new','-x509','-key','cms-recipient.key','-set_serial','2',
+        '-subj','/CN=CMS Recipient','-addext','keyUsage=critical,keyEncipherment','-out','cms-other.pem')
+    Invoke-Checked $pki @('cms','-encrypt','-binary','-aes-256-gcm','-recip','cms-recipient.pem',
+        '-in','cms.plain','-outform','DER','-out','cms-rsa-bhash.der')
+    Invoke-Checked $OpenSsl @('cms','-decrypt','-binary','-inform','DER','-in','cms-rsa-bhash.der',
+        '-recip','cms-recipient.pem','-inkey','cms-recipient.key','-out','cms-rsa-openssl.dec')
+    Assert-Condition ((Get-FileHash -LiteralPath cms-rsa-openssl.dec).Hash -eq $cmsHash) 'OpenSSL RSA CMS plaintext differed.'
+    $rsaEncrypt = @('cms','-encrypt','-binary','-aes-256-gcm','-in','cms.plain','-outform','DER',
+        '-recip','cms-recipient.pem')
+    Invoke-Checked $OpenSsl ($rsaEncrypt + @('-out','cms-rsa-oaep.der','-keyopt','rsa_padding_mode:oaep',
+        '-keyopt','rsa_oaep_md:sha256','-keyopt','rsa_mgf1_md:sha256'))
+    Invoke-Checked $OpenSsl ($rsaEncrypt + @('-out','cms-rsa-legacy.der'))
+    Invoke-Checked $pki @('cms','-decrypt','-binary','-inform','DER','-in','cms-rsa-oaep.der',
+        '-recip','cms-recipient.pem','-inkey','cms-recipient.key','-out','cms-rsa-bhash.dec')
+    Assert-Condition ((Get-FileHash -LiteralPath cms-rsa-bhash.dec).Hash -eq $cmsHash) 'Bhash OAEP CMS plaintext differed.'
+    Invoke-Checked $pki @('cms','-decrypt','-in','cms-rsa-legacy.der','-inkey','cms-recipient.key',
+        '-out','cms-rsa-bhash.dec')
+    Assert-Condition ((Get-FileHash -LiteralPath cms-rsa-bhash.dec).Hash -eq $cmsHash) 'Bhash legacy CMS plaintext differed.'
+    $rsaTampered = [IO.File]::ReadAllBytes((Join-Path $stage 'cms-rsa-oaep.der'))
+    $rsaTampered[-1] = $rsaTampered[-1] -bxor 1
+    [IO.File]::WriteAllBytes((Join-Path $stage 'cms-rsa-bad.der'), $rsaTampered)
+    & $pki cms -decrypt -in cms-rsa-bad.der -inkey cms-recipient.key -out cms-rsa-bhash.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a tampered RSA CMS tag.'
+    & $pki cms -decrypt -in cms-rsa-oaep.der -recip cms-other.pem -inkey cms-recipient.key -out cms-rsa-bhash.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a mismatched RSA CMS certificate.'
+    Assert-Condition ((Get-FileHash -LiteralPath cms-rsa-bhash.dec).Hash -eq $cmsHash) 'Failed RSA CMS decryption changed the output.'
+    Invoke-Checked $pki @('genrsa','-out','cms-wrong-rsa.key','2048')
+    & $pki cms -decrypt -in cms-rsa-legacy.der -inkey cms-wrong-rsa.key -out cms-rsa-absent.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a wrong CMS RSA private key.'
+    Assert-Condition (!(Test-Path -LiteralPath cms-rsa-absent.dec)) 'Failed RSA CMS decryption published output.'
+    'Windows CMS RSA certificate recipients interoperated with OpenSSL both ways'
+
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
     Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')

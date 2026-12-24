@@ -20,6 +20,7 @@ src/pki_pfx_crypto.bhash
 src/pki_enc.bhash
 src/pki_enc_gcm.bhash
 src/pki_cms.bhash
+src/pki_cms_rsa.bhash
 src/pki_pfx_certs.bhash
 src/pki_pfx.bhash
 src/pki_p256.bhash

@@ -114,6 +114,44 @@ trap 'rm -rf -- "$stage"' EXIT
     fi
     [[ ! -e cms-absent.dec ]]
     echo 'CMS AES-256-GCM interoperated with OpenSSL both ways and rejected tampering'
+    "$reference" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out cms-recipient.key 2>/dev/null
+    "$reference" req -new -x509 -key cms-recipient.key -set_serial 1 -subj '/CN=CMS Recipient' \
+        -addext 'keyUsage=critical,keyEncipherment' -out cms-recipient.pem
+    "$reference" req -new -x509 -key cms-recipient.key -set_serial 2 -subj '/CN=CMS Recipient' \
+        -addext 'keyUsage=critical,keyEncipherment' -out cms-other.pem
+    "$pki" cms -encrypt -binary -aes-256-gcm -in cms.plain -outform DER \
+        -out cms-rsa-bhash.der cms-recipient.pem
+    "$reference" cms -decrypt -binary -inform DER -in cms-rsa-bhash.der \
+        -recip cms-recipient.pem -inkey cms-recipient.key -out cms-rsa-openssl.dec
+    cmp cms.plain cms-rsa-openssl.dec
+    oaep=(-keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256)
+    "$reference" cms -encrypt -binary -aes-256-gcm -in cms.plain -outform DER \
+        -out cms-rsa-oaep.der -recip cms-recipient.pem "${oaep[@]}"
+    "$reference" cms -encrypt -binary -aes-256-gcm -in cms.plain -outform DER \
+        -out cms-rsa-legacy.der -recip cms-recipient.pem
+    "$pki" cms -decrypt -binary -inform DER -in cms-rsa-oaep.der -recip cms-recipient.pem \
+        -inkey cms-recipient.key -out cms-rsa-bhash.dec
+    cmp cms.plain cms-rsa-bhash.dec
+    "$reference" pkey -in cms-recipient.key -traditional -out cms-recipient-pkcs1.key
+    "$pki" cms -decrypt -inform DER -in cms-rsa-legacy.der \
+        -inkey cms-recipient-pkcs1.key -out cms-rsa-bhash.dec
+    cmp cms.plain cms-rsa-bhash.dec
+    cp cms-rsa-oaep.der cms-rsa-bad.der
+    flip_byte cms-rsa-bad.der "$(($(stat -c %s cms-rsa-bad.der) - 1))"
+    if "$pki" cms -decrypt -in cms-rsa-bad.der -inkey cms-recipient.key -out cms-rsa-bhash.dec ||
+       "$pki" cms -decrypt -in cms-rsa-oaep.der -recip cms-other.pem \
+           -inkey cms-recipient.key -out cms-rsa-bhash.dec; then
+        echo 'Accepted a tampered CMS tag or mismatched certificate' >&2
+        exit 1
+    fi
+    cmp cms.plain cms-rsa-bhash.dec
+    "$reference" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out cms-wrong-rsa.key 2>/dev/null
+    if "$pki" cms -decrypt -in cms-rsa-legacy.der -inkey cms-wrong-rsa.key -out cms-rsa-absent.dec; then
+        echo 'Accepted a wrong CMS RSA private key' >&2
+        exit 1
+    fi
+    [[ ! -e cms-rsa-absent.dec ]]
+    echo 'CMS RSA certificate recipients interoperated with OpenSSL both ways'
 
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048
