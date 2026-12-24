@@ -256,6 +256,45 @@ try {
     Assert-Condition ((Get-FileHash cms-multi-key-second.dec).Hash -eq $cmsHash) 'Failed CMS decryption changed the output.'
     'Windows CMS AES-256-GCM interoperated with OpenSSL for both certificate recipients'
 
+    foreach ($format in 'PEM','SMIME') {
+        Invoke-Checked $pki @('cms','-encrypt','-binary','-aes-256-gcm','-in','cms.plain',
+            '-outform',$format,'-out',"cms-$format-bhash",'-recip','cms-recipient.pem','-recip','cms-second.pem')
+        Invoke-Checked $OpenSsl @('cms','-encrypt','-binary','-aes-256-gcm','-in','cms.plain','-crlfeol',
+            '-outform',$format,'-out',"cms-$format-openssl",'-recip','cms-recipient.pem',
+            '-keyopt','rsa_padding_mode:oaep','-keyopt','rsa_oaep_md:sha256','-keyopt','rsa_mgf1_md:sha256',
+            '-recip','cms-second.pem')
+        foreach ($suffix in 'recipient','second') {
+            $key = 'cms-recipient.key'
+            if ($suffix -eq 'second') { $key = 'cms-wrong-rsa.key' }
+            $opensslPlain = "cms-$format-openssl-$suffix.dec"
+            $bhashPlain = "cms-$format-bhash-$suffix.dec"
+            Invoke-Checked $OpenSsl @('cms','-decrypt','-binary','-inform',$format,'-in',"cms-$format-bhash",
+                '-recip',"cms-$suffix.pem",'-inkey',$key,'-out',$opensslPlain)
+            Invoke-Checked $pki @('cms','-decrypt','-binary','-inform',$format,'-in',"cms-$format-openssl",
+                '-recip',"cms-$suffix.pem",'-inkey',$key,'-out',$bhashPlain)
+            Assert-Condition ((Get-FileHash $opensslPlain).Hash -eq $cmsHash) "OpenSSL $format plaintext differed."
+            Assert-Condition ((Get-FileHash $bhashPlain).Hash -eq $cmsHash) "Bhash $format plaintext differed."
+        }
+        Invoke-Checked $OpenSsl @('cms','-cmsout','-inform','DER','-in','cms-multi-bad.der',
+            '-outform',$format,'-out',"cms-$format-bad")
+        & $pki cms -decrypt -inform $format -in "cms-$format-bad" -inkey cms-wrong-rsa.key -out "cms-$format-bhash-second.dec"
+        Assert-Condition ($LASTEXITCODE -ne 0) "Accepted a tampered $format CMS message."
+        Assert-Condition ((Get-FileHash "cms-$format-bhash-second.dec").Hash -eq $cmsHash) 'Failed CMS decryption changed the output.'
+    }
+    $mail = [IO.File]::ReadAllText((Join-Path $stage 'cms-SMIME-openssl'))
+    $folded = $mail.Replace('Content-Type: ', "cOnTeNt-TyPe:`r`n`t")
+    Assert-Condition ($folded -cne $mail) 'The S/MIME folding fixture was not changed.'
+    [IO.File]::WriteAllText((Join-Path $stage 'cms-SMIME-folded'), $folded)
+    Invoke-Checked $pki @('cms','-decrypt','-inform','SMIME','-in','cms-SMIME-folded',
+        '-inkey','cms-wrong-rsa.key','-out','cms-SMIME-folded.dec')
+    Assert-Condition ((Get-FileHash cms-SMIME-folded.dec).Hash -eq $cmsHash) 'Folded S/MIME plaintext differed.'
+    $duplicate = $mail.Replace('Content-Transfer-Encoding: base64', "Content-Transfer-Encoding: base64`r`nContent-Transfer-Encoding: base64")
+    [IO.File]::WriteAllText((Join-Path $stage 'cms-SMIME-duplicate'), $duplicate)
+    & $pki cms -decrypt -inform SMIME -in cms-SMIME-duplicate -inkey cms-recipient.key -out cms-SMIME-absent
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted duplicate S/MIME transfer headers.'
+    Assert-Condition (!(Test-Path -LiteralPath cms-SMIME-absent)) 'Malformed S/MIME published output.'
+    'Windows multi-recipient CMS PEM and S/MIME interoperated with OpenSSL both ways'
+
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
     Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')

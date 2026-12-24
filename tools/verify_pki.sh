@@ -188,6 +188,37 @@ trap 'rm -rf -- "$stage"' EXIT
     cmp cms.plain cms-multi-key-second.dec
     echo 'CMS AES-256-GCM interoperated with OpenSSL for both certificate recipients'
 
+    for form in PEM SMIME; do
+        "$pki" cms -encrypt -binary -aes-256-gcm -in cms.plain -outform "$form" -out "cms-$form-bhash" \
+            -recip cms-recipient.pem -recip cms-second.pem
+        "$reference" cms -encrypt -binary -aes-256-gcm -in cms.plain -outform "$form" -out "cms-$form-openssl" \
+            -recip cms-recipient.pem "${oaep[@]}" -recip cms-second.pem
+        for suffix in recipient second; do
+            key=cms-recipient.key
+            if [[ $suffix == second ]]; then key=cms-wrong-rsa.key; fi
+            "$reference" cms -decrypt -binary -inform "$form" -in "cms-$form-bhash" \
+                -recip "cms-$suffix.pem" -inkey "$key" -out "cms-$form-openssl-$suffix.dec"
+            "$pki" cms -decrypt -binary -inform "$form" -in "cms-$form-openssl" \
+                -recip "cms-$suffix.pem" -inkey "$key" -out "cms-$form-bhash-$suffix.dec"
+            cmp cms.plain "cms-$form-openssl-$suffix.dec"
+            cmp cms.plain "cms-$form-bhash-$suffix.dec"
+        done
+        "$reference" cms -cmsout -inform DER -in cms-multi-bad.der -outform "$form" -out "cms-$form-bad"
+        if "$pki" cms -decrypt -inform "$form" -in "cms-$form-bad" -inkey cms-wrong-rsa.key \
+            -out "cms-$form-bhash-second.dec"; then
+            echo "Accepted a tampered $form CMS message" >&2
+            exit 1
+        fi
+        cmp cms.plain "cms-$form-bhash-second.dec"
+    done
+    sed '/^-----END CMS-----/d' cms-PEM-openssl > cms-PEM-truncated
+    if "$pki" cms -decrypt -inform PEM -in cms-PEM-truncated -inkey cms-recipient.key -out cms-PEM-absent; then
+        echo 'Accepted a malformed CMS PEM envelope' >&2
+        exit 1
+    fi
+    [[ ! -e cms-PEM-absent ]]
+    echo 'Multi-recipient CMS PEM and S/MIME interoperated with OpenSSL both ways'
+
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048
         [[ $(stat -c %a "$name.key") == 600 ]]

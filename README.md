@@ -728,7 +728,7 @@ file format provides confidentiality without authenticating the ciphertext.
 
 ## CMS authenticated encryption
 
-`cms` exchanges binary, DER-encoded CMS AuthEnvelopedData with OpenSSL.
+`cms` exchanges CMS AuthEnvelopedData with OpenSSL in DER, PEM, and S/MIME.
 Each message has a fresh AES-256-GCM content key and nonce. The CLI
 supports up to 32 X.509 recipients per message or a single symmetric
 recipient. Decryption verifies the tag before writing the output. The
@@ -746,6 +746,17 @@ message. Select trusted recipient certificates before encrypting.
 ```sh
 bhash-openssl cms -encrypt -binary -aes-256-gcm -recip alice.pem -recip bob.pem -in plaintext.bin -outform DER -out message.der
 bhash-openssl cms -decrypt -binary -inform DER -recip bob.pem -inkey bob.key -in message.der -out decrypted.bin
+```
+
+Use `-outform PEM` for a `BEGIN CMS` envelope or `-outform SMIME` for an
+opaque `application/pkcs7-mime` message. Use the matching `-inform` on
+decryption. Both formats carry the same DER CMS message and preserve the
+original bytes. The S/MIME reader accepts base64 messages with LF or CRLF
+line endings and folded MIME headers.
+
+```sh
+bhash-openssl cms -encrypt -binary -aes-256-gcm -recip alice.pem -recip bob.pem -in plaintext.bin -outform SMIME -out message.p7m
+bhash-openssl cms -decrypt -binary -inform SMIME -recip bob.pem -inkey bob.key -in message.p7m -out decrypted.bin
 ```
 
 BhashOpenSSL encrypts to RSA recipients using RSA-OAEP with SHA-256 and
