@@ -223,6 +223,8 @@ typedef struct {
  * Starts a certificate-authenticated server waiting for ClientHello. The array
  * is in leaf-first order, with its optional intermediates. The leaf must have
  * an Ed25519 public key matching the supplied 32-byte raw Ed25519 seed.
+ * All X.509 constructors negotiate ChaCha20-Poly1305, AES-128-GCM or AES-256-GCM.
+ * Ticket resumption and early data use the ChaCha20-Poly1305 suite.
  * The certificate list supports Ed25519 and SHA-256 with RSA PKCS #1 v1.5
  * certificate signatures and up to 16000 encoded list bytes.
  * Certificate and seed buffers are read only during this call. Entropy and BIO

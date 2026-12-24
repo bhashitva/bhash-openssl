@@ -19,7 +19,21 @@ writes. These features are implemented in Bhash. The C ABI is declared in
 
 ## TLS 1.3 client handshake
 
-Both client modes use ephemeral X25519 and `TLS_CHACHA20_POLY1305_SHA256`.
+Both client modes use ephemeral X25519. X.509 clients offer these TLS 1.3
+cipher suites in order of preference.
+
+| Cipher suite | Record key | Transcript and key schedule |
+| --- | --- | --- |
+| `TLS_CHACHA20_POLY1305_SHA256` | 32 bytes | SHA-256 |
+| `TLS_AES_128_GCM_SHA256` | 16 bytes | SHA-256 |
+| `TLS_AES_256_GCM_SHA384` | 32 bytes | SHA-384 |
+
+The X.509 server selects the first mutually supported suite in this order.
+Both AES-GCM suites support certificate authentication, mutual TLS,
+HelloRetryRequest, encrypted application data and KeyUpdate. External PSK,
+session tickets and 0-RTT use `TLS_CHACHA20_POLY1305_SHA256`. An AES-GCM
+connection performs a full certificate handshake and does not retain tickets.
+[Cipher suites](https://www.rfc-editor.org/rfc/rfc8446.html#appendix-B.4)
 The caller supplies 64 fresh bytes from a trusted random source for each
 connection and two distinct memory BIOs.
 [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html) ·
@@ -226,7 +240,7 @@ For an HTTPS AIA URL, Bhash establishes a fresh TLS 1.3 connection on
 each fetch or refresh. It verifies the responder's certificate chain and
 exact DNS subject alternative name, or the binary IP subject alternative
 name for a literal address. It sends SNI only for DNS names. The responder
-must support X25519 and TLS_CHACHA20_POLY1305_SHA256.
+must support X25519 and at least one of the three X.509 cipher suites.
 
 The system trust store is the default. For a private HTTPS CA, configure
 the cache before its first attachment. Supply a PEM bundle, a hashed CA
@@ -385,8 +399,7 @@ whether to retry early requests. [TLS 1.3 HelloRetryRequest](https://www.rfc-edi
 
 ## TLS 1.3 server handshake
 
-Both server modes use a fresh X25519 share and
-`TLS_CHACHA20_POLY1305_SHA256`. The server verifies Client Finished before
+Both server modes use a fresh X25519 share. The server verifies Client Finished before
 enabling 1-RTT application I/O. X.509 servers can require a client certificate,
 enable ticket resumption, or combine both. Both resumption modes can opt in
 to 0-RTT.
@@ -1360,6 +1373,8 @@ The Bhash client verifies Ed25519 servers over loopback with both Bhash
 and OpenSSL, including RSA-issued and Ed25519-issued leaf certificates.
 The RSA-2048 server test uses both Bhash and OpenSSL clients over loopback.
 P-256 mTLS tests cover Bhash peers and both directions with OpenSSL 3.5.
+Tests force each AES-GCM suite separately in both directions. Linux also
+checks retries, multi-record transfers, KeyUpdate, shutdown and tag rejection.
 Linux tests use a P-256 CA chain and Windows loopback tests use RSA issuers.
 Each trusts only the root and receives the issuing intermediate from the server.
 The reverse test requires the Bhash client to authenticate to an OpenSSL

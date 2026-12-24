@@ -201,6 +201,7 @@ _Noreturn void bhash_windows_reference_start(void)
     require(argv && (argc == 3 || argc == 4 ||
         (argc == 5 && (argv[4][0] == L'x' || argv[4][0] == L'm' ||
                        argv[4][0] == L'r' || argv[4][0] == L'c' || argv[4][0] == L'p' ||
+                       argv[4][0] == L'a' || argv[4][0] == L'b' ||
                        argv[4][0] == L's' || argv[4][0] == L'v' || argv[4][0] == L'o' || argv[4][0] == L'h'))));
     void *crypto_library = LoadLibraryExW(argv[1], NULL, 0x1100);
     void *ssl_library = LoadLibraryExW(argv[2], NULL, 0x1100);
@@ -239,9 +240,12 @@ _Noreturn void bhash_windows_reference_start(void)
     IMPORT(ssl_library, TLS_server_method, const void *(*TLS_server_method)(void));
     void *context = SSL_CTX_new(https ? TLS_server_method() : TLS_client_method());
     char group[] = "X25519";
+    const char *suite = "TLS_CHACHA20_POLY1305_SHA256";
+    if (argc == 5 && argv[4][0] == L'a') suite = "TLS_AES_128_GCM_SHA256";
+    if (argc == 5 && argv[4][0] == L'b') suite = "TLS_AES_256_GCM_SHA384";
     require(context && SSL_CTX_ctrl(context, 123, 0x0304, NULL) &&
         SSL_CTX_ctrl(context, 124, 0x0304, NULL) && SSL_CTX_ctrl(context, 92, 0, group) &&
-        SSL_CTX_set_ciphersuites(context, "TLS_CHACHA20_POLY1305_SHA256"));
+        SSL_CTX_set_ciphersuites(context, suite));
     if (https) {
         IMPORT(ssl_library, SSL_CTX_use_certificate_file, int (*SSL_CTX_use_certificate_file)(void *, const char *, int));
         IMPORT(ssl_library, SSL_CTX_use_PrivateKey_file, int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int));
@@ -305,7 +309,7 @@ _Noreturn void bhash_windows_reference_start(void)
         IMPORT(crypto_library, ERR_clear_error, void (*ERR_clear_error)(void));
         IMPORT(ssl_library, SSL_CTX_load_verify_file, int (*SSL_CTX_load_verify_file)(void *, const char *));
         IMPORT(ssl_library, SSL_CTX_set_verify, void (*SSL_CTX_set_verify)(void *, int, int (*)(int, void *)));
-        int p256 = argv[4][0] == L'p';
+        int p256 = argv[4][0] == L'p' || argv[4][0] == L'a' || argv[4][0] == L'b';
         const char *trust = p256 || argv[4][0] == L'r' ? "cms-sign-ca.pem" : "root.pem";
         require(SSL_CTX_load_verify_file(context, trust) == 1);
         SSL_CTX_set_verify(context, 1, NULL); // SSL_VERIFY_PEER

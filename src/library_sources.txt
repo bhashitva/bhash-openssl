@@ -4,6 +4,8 @@ src/bio_tcp.bhash
 src/tcp.bhash
 src/pem.bhash
 src/tls_hash.bhash
+src/tls_suite.bhash
+src/aes_gcm.bhash
 src/tls_curve.bhash
 src/tls_aead.bhash
 src/rsa_verify.bhash

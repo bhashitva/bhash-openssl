@@ -1461,14 +1461,14 @@ enum client_auth_case {
     AUTH_WRONG_CA, AUTH_UNSUPPORTED_SCHEME, AUTH_WRONG_HOST
 };
 
-static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, EVP_PKEY *server_key,
+static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_PKEY *server_key,
                                   X509 *client_leaf, EVP_PKEY *client_key, time_t now,
-                                  enum client_auth_case mode)
+                                  enum client_auth_case mode, const char *suite)
 {
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
-    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
+    assert(SSL_CTX_set_ciphersuites(ctx, suite));
     assert(SSL_CTX_set1_groups_list(ctx, "X25519"));
     const unsigned char session_scope[] = "bhash-client-mtls";
     assert(SSL_CTX_set_session_id_context(ctx, session_scope, sizeof(session_scope) - 1));
@@ -1612,6 +1612,7 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
                 ERR_print_errors_fp(stderr);
             }
             assert(result == 1 && SSL_get_verify_result(server) == X509_V_OK);
+            assert(!strcmp(SSL_get_cipher_name(server), suite));
             X509 *peer = SSL_get0_peer_certificate(server);
             if (mode == AUTH_CHAIN || mode == AUTH_RETRY) {
                 assert(peer && X509_cmp(peer, client_leaf) == 0);
@@ -1627,7 +1628,8 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
                 assert(memcmp(fingerprint, observed, sizeof(fingerprint)) == 0);
                 exchange_application_data(client, input, output, server, 0);
                 ticket = bhash_tls13_take_session(client);
-                assert(ticket && !bhash_tls13_take_session(client));
+                assert((ticket != 0) == !strcmp(suite, "TLS_CHACHA20_POLY1305_SHA256"));
+                assert(!bhash_tls13_take_session(client));
             } else {
                 assert(!peer);
                 assert(!bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
@@ -1642,7 +1644,7 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
     bhash_bio_free(input);
     bhash_bio_free(output);
     SSL_free(server);
-    if (mode == AUTH_CHAIN) {
+    if (ticket && mode == AUTH_CHAIN) {
         bhash_tls13_session replacement = resume_checked(ctx, ticket, client_leaf, 0);
         bhash_tls13_session renewed = resume_checked(ctx, replacement, client_leaf,
                                                      BHASH_TLS13_CLIENT_DEFER_KEY_SHARE);
@@ -1655,11 +1657,18 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
         reject_unrecognized_session(renewed, server_leaf, server_key, fingerprint);
         bhash_tls13_session_free(renewed);
         bhash_tls13_session_free(replacement);
-    } else if (mode == AUTH_RETRY) {
+    } else if (ticket && mode == AUTH_RETRY) {
         reject_unrecognized_session(ticket, server_leaf, server_key, fingerprint);
     }
     bhash_tls13_session_free(ticket);
     SSL_CTX_free(ctx);
+}
+
+static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, EVP_PKEY *server_key,
+                                  X509 *client_leaf, EVP_PKEY *client_key, time_t now,
+                                  enum client_auth_case mode)
+{
+    client_auth_cipher(root, issuer, server_leaf, server_key, client_leaf, client_key, now, mode, "TLS_CHACHA20_POLY1305_SHA256");
 }
 
 
@@ -1811,9 +1820,9 @@ static bhash_tls13 stateless_server(const bhash_tls13_der_certificate *chain,
     return server;
 }
 
-static SSL_SESSION *stateless_server_handshake(X509 *leaf, X509 *anchor, const unsigned char seed[32],
+static SSL_SESSION *stateless_server_cipher(X509 *leaf, X509 *anchor, const unsigned char seed[32],
                                                enum cookie_server_check check,
-                                               bhash_tls13_server_sessions cache, SSL_SESSION *offered)
+                                               bhash_tls13_server_sessions cache, SSL_SESSION *offered, const char *suite)
 {
     unsigned char *der = NULL;
     int der_length = i2d_X509(leaf, &der);
@@ -1829,7 +1838,7 @@ static SSL_SESSION *stateless_server_handshake(X509 *leaf, X509 *anchor, const u
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
-    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
+    assert(SSL_CTX_set_ciphersuites(ctx, suite));
     assert(SSL_CTX_set1_groups_list(ctx, check == COOKIE_WITH_GROUP ? "*P-256:X25519" : "X25519"));
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
     assert(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), anchor) == 1);
@@ -1955,7 +1964,11 @@ static SSL_SESSION *stateless_server_handshake(X509 *leaf, X509 *anchor, const u
             issued = SSL_get1_session(client);
             assert(issued && SSL_SESSION_has_ticket(issued) && SSL_SESSION_is_resumable(issued));
         }
-        exchange_application_data(server, input, output, client, 1);
+        assert(!strcmp(SSL_get_cipher_name(client), suite));
+        if (strcmp(suite, "TLS_CHACHA20_POLY1305_SHA256"))
+            reject_application_record(server, input, output, client);
+        else
+            exchange_application_data(server, input, output, client, 1);
     }
     bhash_tls13_free(server);
     bhash_bio_free(input);
@@ -1965,8 +1978,18 @@ static SSL_SESSION *stateless_server_handshake(X509 *leaf, X509 *anchor, const u
     return issued;
 }
 
+static SSL_SESSION *stateless_server_handshake(X509 *leaf, X509 *anchor, const unsigned char seed[32],
+                                               enum cookie_server_check check,
+                                               bhash_tls13_server_sessions cache, SSL_SESSION *offered)
+{
+    return stateless_server_cipher(leaf, anchor, seed, check, cache, offered, "TLS_CHACHA20_POLY1305_SHA256");
+}
+
 static void stateless_server_checks(X509 *leaf, X509 *anchor, const unsigned char seed[32])
 {
+    stateless_server_cipher(leaf, anchor, seed, COOKIE_WITH_GROUP, 0, NULL, "TLS_AES_128_GCM_SHA256");
+    stateless_server_cipher(leaf, anchor, seed, COOKIE_WITH_GROUP, 0, NULL, "TLS_AES_256_GCM_SHA384");
+    puts("AES-GCM stateless retry and invalid record tag rejection passed");
     stateless_server_handshake(leaf, anchor, seed, COOKIE_FRESH, 0, NULL);
     stateless_server_handshake(leaf, anchor, seed, COOKIE_WITH_GROUP, 0, NULL);
     stateless_server_handshake(leaf, anchor, seed, COOKIE_SAME_HANDLE, 0, NULL);
@@ -1987,9 +2010,9 @@ enum x509_server_check { X509_SERVER_OK, X509_SERVER_WRONG_HOST,
                          X509_SERVER_UNTRUSTED, X509_SERVER_NO_SIGNATURE,
                          X509_SERVER_MISSING_ISSUER, X509_SERVER_RETRY, X509_SERVER_NO_CERT_SIGNATURE };
 
-static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
+static void x509_server_cipher(X509 *leaf, X509 *issuer, X509 *anchor,
                                   const unsigned char *key, int key_length, enum x509_server_check check,
-                                  int compat, const char *response)
+                                  int compat, const char *response, const char *suite)
 {
     unsigned char *leaf_der = NULL, *issuer_der = NULL;
     int leaf_len = i2d_X509(leaf, &leaf_der);
@@ -2046,7 +2069,7 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
-    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
+    assert(SSL_CTX_set_ciphersuites(ctx, suite));
     assert(SSL_CTX_set1_groups_list(ctx, check == X509_SERVER_RETRY ? "*P-256:X25519" : "X25519"));
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
     assert(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), anchor) == 1);
@@ -2092,6 +2115,8 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
         assert(ERR_GET_REASON(ERR_peek_last_error()) == SSL_R_SSLV3_ALERT_HANDSHAKE_FAILURE);
         ERR_clear_error();
     } else {
+        if (status != 0)
+            fprintf(stderr, "%s server handshake case %d returned %ld\n", suite, check, (long)status);
         assert(status == 0 && bhash_bio_pending(output) > 0);
         drain_client(output, client_in);
         progress = SSL_do_handshake(client);
@@ -2118,7 +2143,7 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
                 assert(SSL_get_peer_signature_nid(client, &digest) && digest == NID_sha256);
             }
             assert(SSL_get_negotiated_group(client) == NID_X25519);
-            assert(strcmp(SSL_get_cipher_name(client), "TLS_CHACHA20_POLY1305_SHA256") == 0);
+            assert(strcmp(SSL_get_cipher_name(client), suite) == 0);
             feed_server(client_out, input);
             assert(bhash_tls13_step(server) == 1);
             exchange_application_data(server, input, output, client, compat);
@@ -2139,6 +2164,13 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
     bhash_bio_free(output);
     SSL_free(client);
     SSL_CTX_free(ctx);
+}
+
+static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
+                                  const unsigned char *key, int key_length, enum x509_server_check check,
+                                  int compat, const char *response)
+{
+    x509_server_cipher(leaf, issuer, anchor, key, key_length, check, compat, response, "TLS_CHACHA20_POLY1305_SHA256");
 }
 
 struct server_staple {
@@ -4744,6 +4776,12 @@ static void p256_checks(time_t now)
     client_auth_handshake(root, issuer, leaf, server_key, client, client_key, now, AUTH_CHAIN);
     client_auth_handshake(root, issuer, leaf, server_key, client, client_key, now, AUTH_RETRY);
     puts("P-256 mTLS Bhash client to OpenSSL server passed");
+    const char *suites[] = {"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"};
+    for (size_t i = 0; i < sizeof(suites) / sizeof(suites[0]); i++) {
+        client_auth_cipher(root, issuer, leaf, server_key, client, client_key, now, AUTH_CHAIN, suites[i]);
+        client_auth_cipher(root, issuer, leaf, server_key, client, client_key, now, AUTH_RETRY, suites[i]);
+        printf("%s Bhash client to OpenSSL server passed mTLS, retry, KeyUpdate and shutdown\n", suites[i]);
+    }
     mutual_tls_chain_with_key(direct, root, sec1, sec1_size, root, client, client_key,
                               now, issuer, 0, NULL, NULL);
     puts("P-256 mTLS OpenSSL client to Bhash server passed");
@@ -4789,6 +4827,12 @@ static void rsa_server_checks(X509 *issuer, X509 *anchor, EVP_PKEY *issuer_key, 
     assert(!bhash_bio_pending(output));
     bhash_bio_free(input);
     bhash_bio_free(output);
+    const char *suites[] = {"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"};
+    for (size_t i = 0; i < sizeof(suites) / sizeof(suites[0]); i++) {
+        x509_server_cipher(leaf, issuer, anchor, pkcs8, wrapped_size, X509_SERVER_OK, 1, NULL, suites[i]);
+        x509_server_cipher(leaf, issuer, anchor, pkcs1, size, X509_SERVER_RETRY, 0, NULL, suites[i]);
+        printf("%s OpenSSL client to Bhash server passed authentication, retry, KeyUpdate and shutdown\n", suites[i]);
+    }
     x509_server_handshake(leaf, issuer, anchor, pkcs8, wrapped_size, X509_SERVER_OK, 1, NULL);
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_RETRY, 0, NULL);
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_SIGNATURE, 0, NULL);

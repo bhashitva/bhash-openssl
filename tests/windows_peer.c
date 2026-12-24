@@ -241,7 +241,7 @@ _Noreturn void bhash_windows_peer_start(void)
     if (status_case == L'i') server_crl = "issuer-revoked.crl";
     if (status_case == L'z') server_crl = "cms-sign-issuer-openssl.crl";
     int staple_client = mode == L'k' || mode == L'j' || mode == L'q';
-    int p256_peer = mode == L'y';
+    int p256_peer = mode == L'y' || mode == L'g';
     int mutual_peer = mode == L'u' || mode == L'c' || mode == L't' || p256_peer;
     int reject_client = profile == L's' || mode == L't' || (revocation && profile != L'v') ||
                         (ocsp && ocsp != L'g' && ocsp != L'c');
@@ -584,7 +584,7 @@ _Noreturn void bhash_windows_peer_start(void)
         read_prefix(connection, "ping", 4, stop);
         static const char reply[] = "windows-bhash-server\n";
         send_message(connection, reply, sizeof(reply) - 1, stop);
-    } else if (native_client || mode == L'r' || mode == L'e' || mutual_peer || revocation_peer ||
+    } else if (native_client || mode == L'r' || mode == L'e' || (mutual_peer && mode != L'g') || revocation_peer ||
                mode == L'q') {
         send_message(connection, "ping", 4, stop);
         read_prefix(connection, "windows-bhash-server", 20, stop);
