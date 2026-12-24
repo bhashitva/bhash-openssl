@@ -88,7 +88,16 @@ trap 'rm -rf -- "$stage"' EXIT
     printf '\0tail' >>digest-large
     "$pki" dgst <digest-abc >digest-default
     "$reference" dgst <digest-abc >digest-openssl
-    cmp digest-default digest-openssl
+    diff -u digest-openssl digest-default
+    "$pki" dgst digest-abc >digest-default
+    "$reference" dgst digest-abc >digest-openssl
+    diff -u digest-openssl digest-default
+    "$pki" dgst -sha256 -sign native-RSA.pem -hex digest-large >digest-native
+    "$reference" dgst -sha256 -sign native-RSA.pem -hex digest-large >digest-openssl
+    diff -u digest-openssl digest-native
+    "$pki" dgst -sha256 -mac HMAC -macopt 'key:test key' digest-large >digest-native
+    "$reference" dgst -sha256 -hmac 'test key' digest-large >digest-openssl
+    diff -u digest-openssl digest-native
     for alg in sha256 sha384 sha512; do
         for count in 0 55 56 63 64 111 112 127 128 32767 32768 32769; do
             head -c "$count" digest-large >digest-input

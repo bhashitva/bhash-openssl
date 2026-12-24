@@ -229,6 +229,9 @@ try {
     [Security.Cryptography.RandomNumberGenerator]::Fill($digestInput)
     [IO.File]::WriteAllBytes((Join-Path $stage 'digest-large'), $digestInput)
     [IO.File]::WriteAllBytes((Join-Path $stage 'digest-empty'), [byte[]]::new(0))
+    $actual = Invoke-Checked $pki @('dgst','digest-large')
+    $expected = Invoke-Checked $OpenSsl @('dgst','digest-large')
+    Assert-Condition ($actual -ceq $expected) 'dgst default digest mismatch.'
     foreach ($alg in 'sha256','sha384','sha512') {
         foreach ($format in '-hex','-c','-r') {
             $argsForDigest = @('dgst',"-$alg",$format,'digest-empty','digest-large')
