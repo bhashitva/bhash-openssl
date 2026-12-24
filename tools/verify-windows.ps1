@@ -701,8 +701,19 @@ try {
         Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','client-key.der')
         Invoke-Checked $OpenSsl @('x509','-in','client.pem','-outform','DER','-out','client.der')
         Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','client.sha256','client.der')
-        Invoke-Checked $pki @('crl','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
-            '-revoke','tls-client.pem','-out','revoked-client.crl')
+        if ($algorithm -eq 'RSA') {
+            Invoke-Checked $pki @('crl','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
+                '-revoke','tls-client.pem','-out','revoked-client.crl')
+        } else {
+            # The standalone Bhash CA command reads RSA leaves. Use an OpenSSL
+            # issuer database for the Ed25519 leaf with the same RSA issuer.
+            New-Item -ItemType File -Path tls-crl-index.txt | Out-Null
+            @('[ca]','default_ca = issuer','[issuer]','database = tls-crl-index.txt',
+                'certificate = cms-sign-issuer.pem','private_key = cms-sign-issuer.key',
+                'default_md = sha256','default_crl_days = 1') | Set-Content -Encoding ascii tls-crl.cnf
+            Invoke-Checked $OpenSsl @('ca','-config','tls-crl.cnf','-revoke','tls-client.pem')
+            Invoke-Checked $OpenSsl @('ca','-config','tls-crl.cnf','-gencrl','-out','revoked-client.crl')
+        }
         Get-Content cms-sign-ca-openssl.crl,revoked-client.crl | Set-Content -Encoding ascii client-revoked.crl
         Invoke-Checked $OpenSsl @('verify','-purpose','sslclient','-CAfile','cms-sign-ca.pem',
             '-untrusted','cms-sign-issuer.pem','-crl_check_all','-CRLfile','client-valid.crl','tls-client.pem')
