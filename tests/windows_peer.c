@@ -94,6 +94,8 @@ static int establish(bhash_epoll loop, bhash_tls13 connection, uint64_t stop)
         int64_t status = bhash_tls13_epoll_step(loop, connection, 42);
         if (status == 1)
             return 1;
+        if (status == BHASH_TLS13_ERROR)
+            return -1;
         if (status != 0 && status != BHASH_TLS13_WANT_READ && status != BHASH_TLS13_WANT_WRITE)
             return 0;
         bhash_epoll_event event;
@@ -145,9 +147,11 @@ _Noreturn void bhash_windows_peer_start(void)
     int mtls = server && argc == 3 && argv[2][0] == L'm';
     int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
     int native_client = argv[1][0] == L'p';
+    int verify = argv[1][0] == L'v';
+    wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
     unsigned port = 0;
     if (!server) {
-        require(argc == 3);
+        require(verify ? mode != 0 : argc == 3);
         for (const wchar_t *c = argv[2]; *c; c++) {
             require(*c >= L'0' && *c <= L'9' && port < 6554);
             port = port * 10 + (unsigned)(*c - L'0');
@@ -200,7 +204,14 @@ _Noreturn void bhash_windows_peer_start(void)
         require(bio != 0);
         unsigned char entropy[64];
         require(BCryptGenRandom(NULL, entropy, sizeof(entropy), 2) == 0);
-        if (x509)
+        if (verify) {
+            const char *dns = mode == L'w' ? "wrong.example.test" : "server.example.test";
+            size_t dns_length = mode == L'w' ? sizeof("wrong.example.test") - 1 : sizeof("server.example.test") - 1;
+            const char *file = mode == L'n' || mode == L'd' ? NULL : "cms-sign-ca.pem";
+            const char *directory = mode == L'd' ? "tls-roots" : NULL;
+            connection = bhash_tls13_new_x509_store((uintptr_t)file, (uintptr_t)directory,
+                (uintptr_t)dns, dns_length, unix_time(), (uintptr_t)entropy, bio, bio, 0);
+        } else if (x509)
             connection = bhash_tls13_server_new_x509((uintptr_t)&chain, 1,
                 (uintptr_t)(private_key + sizeof(ed25519_pkcs8_prefix)), (uintptr_t)entropy, bio, bio);
         else if (server)
@@ -213,7 +224,15 @@ _Noreturn void bhash_windows_peer_start(void)
         if (mtls)
             require(bhash_tls13_server_require_client_cert(connection, (uintptr_t)client_ca,
                 client_ca_length, unix_time()) == 1);
-        if (establish(loop, connection, stop))
+        int result = establish(loop, connection, stop);
+        if (verify && (mode == L'w' || mode == L'n' || mode == L'm')) {
+            require(result == -1);
+            bhash_tls13_free(connection);
+            bhash_bio_free(bio);
+            bhash_epoll_free(loop);
+            ExitProcess(0);
+        }
+        if (result == 1)
             break;
         if (mtls)
             require(bhash_tls13_server_client_cert_sha256(connection, (uintptr_t)fingerprint) == 0);

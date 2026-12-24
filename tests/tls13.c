@@ -43,6 +43,7 @@ static unsigned int tcp_writes;
 static int connect_poll_pending_once;
 static int64_t epoll_test_clock = -1;
 static int blocked_send_fd = -1;
+static const char *system_ca_fixture;
 int64_t __real_bhash_linux_syscall(int64_t number, int64_t a, int64_t b, int64_t c,
                                     int64_t d, int64_t e, int64_t f);
 
@@ -51,6 +52,9 @@ int64_t __wrap_bhash_linux_syscall(int64_t number, int64_t a, int64_t b, int64_t
 {
     if (number == SYS_mmap && fail_mapping)
         return -ENOMEM;
+    if (system_ca_fixture && number == SYS_openat && a == AT_FDCWD &&
+        strcmp((const char *)b, "/etc/ssl/certs/ca-certificates.crt") == 0)
+        b = (uintptr_t)system_ca_fixture;
     if (number == SYS_sendto && a == blocked_send_fd)
         return -EAGAIN;
     if (number == SYS_poll && connect_poll_pending_once && c == 0) {
@@ -1152,11 +1156,12 @@ static void reject_unrecognized_session(bhash_tls13_session ticket, X509 *leaf, 
     SSL_CTX_free(ctx);
 }
 
-static void cert_handshake(const char *description, X509 *anchor, X509 *leaf,
-                           EVP_PKEY *leaf_key, const char *dns, time_t now,
-                           int send_anchor, int expected, size_t fragment)
+static void cert_chain_handshake(const char *description, X509 *anchor, X509 *leaf,
+                                 EVP_PKEY *leaf_key, const char *dns, time_t now,
+                                 X509 *intermediate, int send_anchor, int expected, size_t fragment)
 {
-    assert(reference_cert_result(anchor, leaf, dns, now) == expected);
+    if (anchor && !intermediate)
+        assert(reference_cert_result(anchor, leaf, dns, now) == expected);
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
@@ -1175,6 +1180,8 @@ static void cert_handshake(const char *description, X509 *anchor, X509 *leaf,
     SSL_CTX_set_timeout(ctx, check_certificate_expiry ? 7200 : 120);
     assert(SSL_CTX_use_certificate(ctx, leaf) == 1);
     assert(SSL_CTX_use_PrivateKey(ctx, leaf_key) == 1);
+    if (intermediate)
+        assert(SSL_CTX_add1_chain_cert(ctx, intermediate) == 1);
     if (send_anchor)
         assert(SSL_CTX_add1_chain_cert(ctx, anchor) == 1);
     SSL_CTX_set_tlsext_servername_callback(ctx, test_sni);
@@ -1188,14 +1195,17 @@ static void cert_handshake(const char *description, X509 *anchor, X509 *leaf,
     SSL_set_accept_state(server);
 
     unsigned char *der = NULL;
-    int der_length = i2d_X509(anchor, &der);
+    int der_length = anchor ? i2d_X509(anchor, &der) : 0;
     unsigned char entropy[64];
     random_bytes(entropy, sizeof(entropy));
     bhash_bio input = bhash_bio_new();
     bhash_bio output = bhash_bio_new();
-    assert(der_length > 0 && input && output);
-    bhash_tls13 client = bhash_tls13_new_x509((uintptr_t)der, der_length, (uintptr_t)dns,
-        strlen(dns), now, (uintptr_t)entropy, input, output);
+    assert((!anchor || der_length > 0) && input && output);
+    bhash_tls13 client = anchor
+        ? bhash_tls13_new_x509((uintptr_t)der, der_length, (uintptr_t)dns,
+            strlen(dns), now, (uintptr_t)entropy, input, output)
+        : bhash_tls13_new_x509_store(0, 0, (uintptr_t)dns, strlen(dns), now,
+            (uintptr_t)entropy, input, output, 0);
     OPENSSL_cleanse(entropy, sizeof(entropy));
     OPENSSL_free(der);
     assert(client);
@@ -1260,12 +1270,57 @@ static void cert_handshake(const char *description, X509 *anchor, X509 *leaf,
         bhash_tls13_session_free(third);
         bhash_tls13_session_free(second);
     } else if (session && check_certificate_expiry) {
-        reject_expired_session(session, 3601);
+        reject_expired_session(session, intermediate ? 1801 : 3601);
     } else if (session) {
         reject_unrecognized_session(session, leaf, leaf_key);
     }
     bhash_tls13_session_free(session);
     SSL_CTX_free(ctx);
+}
+
+static void cert_handshake(const char *description, X509 *anchor, X509 *leaf,
+                           EVP_PKEY *leaf_key, const char *dns, time_t now,
+                           int send_anchor, int expected, size_t fragment)
+{
+    cert_chain_handshake(description, anchor, leaf, leaf_key, dns, now, NULL,
+                         send_anchor, expected, fragment);
+}
+
+static void replace_extension(X509 *cert, X509 *issuer, int id, const char *value);
+
+static void intermediate_checks(EVP_PKEY *root_key, EVP_PKEY *issuer_key, EVP_PKEY *leaf_key, time_t now)
+{
+    const char *dns = "server.example.test";
+    X509 *root = make_cert(root_key, NULL, root_key, 20, now - 86400, now + 86400, NULL, NULL);
+    X509 *issuer = make_cert(issuer_key, root, root_key, 21, now - 3600, now + 1800, NULL, NULL);
+    replace_extension(issuer, root, NID_basic_constraints, "critical,CA:TRUE,pathlen:0");
+    replace_extension(issuer, root, NID_key_usage, "critical,keyCertSign");
+    assert(X509_sign(issuer, root_key, EVP_sha256()) > 0);
+    X509 *leaf = make_cert(leaf_key, issuer, issuer_key, 22, now - 3600, now + 3600,
+                           "DNS:server.example.test", "serverAuth");
+    cert_chain_handshake("root path length exceeded", root, leaf, leaf_key, dns, now, issuer, 0, 0, 17);
+    replace_extension(root, root, NID_basic_constraints, "critical,CA:TRUE,pathlen:1");
+    assert(X509_sign(root, root_key, EVP_sha256()) > 0);
+    cert_chain_handshake("intermediate and ticket expiry", root, leaf, leaf_key, dns, now, issuer, 0, 1, 1);
+    cert_chain_handshake("missing intermediate", root, leaf, leaf_key, dns, now, NULL, 0, 0, 17);
+    cert_chain_handshake("wrong hostname through intermediate", root, leaf, leaf_key,
+                         "wrong.example.test", now, issuer, 0, 0, 17);
+    cert_chain_handshake("expired intermediate", root, leaf, leaf_key, dns, now + 1801, issuer, 0, 0, 17);
+    cert_chain_handshake("untrusted chain", NULL, leaf, leaf_key, dns, now, issuer, 0, 0, 17);
+#ifdef BHASH_TEST_WRAP_SYSCALL
+    char fixture[] = "build/tls-ca.XXXXXX";
+    int fd = mkstemp(fixture);
+    assert(fd >= 0);
+    FILE *bundle = fdopen(fd, "w");
+    assert(bundle && PEM_write_X509(bundle, root) == 1 && fclose(bundle) == 0);
+    system_ca_fixture = fixture;
+    cert_chain_handshake("system CA bundle", NULL, leaf, leaf_key, dns, now, issuer, 0, 1, 17);
+    system_ca_fixture = NULL;
+    assert(unlink(fixture) == 0);
+#endif
+    X509_free(leaf);
+    X509_free(issuer);
+    X509_free(root);
 }
 
 static void certificate_checks(void)
@@ -1312,6 +1367,7 @@ static void certificate_checks(void)
     client_certificate_retry(anchor, leaf, server_key, now, 0, 1);
     client_certificate_retry(anchor, leaf, server_key, now, 1, 0);
     client_certificate_retry(anchor, leaf, server_key, now, 1, 1);
+    intermediate_checks(ca_key, other_key, server_key, now);
 
     X509_free(anchor);
     X509_free(other);
@@ -3935,7 +3991,7 @@ int main(int argc, char **argv)
     printf("TLS 1.3 PSK-DHE handshake and rejection tests passed against %s\n",
            OpenSSL_version(OPENSSL_VERSION));
     certificate_checks();
-    printf("TLS 1.3 direct-CA X.509 handshake and rejection tests passed against %s\n",
+    printf("TLS 1.3 direct and intermediate CA, trust store and rejection tests passed against %s\n",
            OpenSSL_version(OPENSSL_VERSION));
     puts("TLS 1.3 application data, KeyUpdate, and close_notify interoperability passed");
     puts("TLS 1.3 session resumption, replacement tickets, expiry, and rejection tests passed");

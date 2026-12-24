@@ -195,6 +195,23 @@ class EmitStatic {
                 }
                 """.replace("ADAPTER", Integer.toString(adapter)));
         }
+        // Keep platform trust-store imports reachable only from store users.
+        if (names.containsValue("पीकेविश्वासक्रिया")) {
+            int operation = functionId(names, "पीकेविश्वासक्रिया");
+            primitives.put("विश्वासक्रियापता", """
+                i64 () {
+                  %address = ptrtoint ptr @bfnOPERATION to i64
+                  ret i64 %address
+                }
+                """.replace("OPERATION", Integer.toString(operation)));
+            primitives.put("विश्वासक्रियाचलाओ", """
+                i64 (i64 %address, i64 %store, i64 %search, i64 %index) {
+                  %operation = inttoptr i64 %address to ptr
+                  %result = call i64 %operation(i64 %store, i64 %search, i64 %index)
+                  ret i64 %result
+                }
+                """);
+        }
         var symbols = new HashMap<Integer, String>();
         var queue = new ArrayDeque<Integer>();
         for (var export : library.exports()) {

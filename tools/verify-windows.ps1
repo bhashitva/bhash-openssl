@@ -23,6 +23,15 @@ function Wait-Success([Diagnostics.Process] $Process) {
     if (!$Process.WaitForExit(17000)) { throw "Process $($Process.Id) timed out." }
     if ($Process.ExitCode -ne 0) { throw "Process $($Process.Id) exited with status $($Process.ExitCode)." }
 }
+function Wait-OpenSslListener([Diagnostics.Process] $Process, [int] $Port) {
+    for ($i = 0; $i -lt 60 -and !$Process.HasExited; $i++) {
+        $probe = [Net.Sockets.TcpClient]::new()
+        try { $probe.Connect([Net.IPAddress]::Loopback,$Port); return }
+        catch [Net.Sockets.SocketException] { Start-Sleep -Milliseconds 25 }
+        finally { $probe.Dispose() }
+    }
+    throw 'The OpenSSL server did not start listening.'
+}
 function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath, [string] $Authentication) {
     $arguments = @('server')
     if ($Authentication) { $arguments += $Authentication }
@@ -554,14 +563,7 @@ try {
         RedirectStandardError = Join-Path $stage 'server.err'
     }
     $referenceServer = Start-Process @launch
-    $listening = $false
-    for ($i = 0; $i -lt 60 -and !$listening -and !$referenceServer.HasExited; $i++) {
-        $probe = [Net.Sockets.TcpClient]::new()
-        try { $probe.Connect([Net.IPAddress]::Loopback,$port); $listening = $true }
-        catch [Net.Sockets.SocketException] { Start-Sleep -Milliseconds 25 }
-        finally { $probe.Dispose() }
-    }
-    Assert-Condition $listening 'The OpenSSL server did not start listening.'
+    Wait-OpenSslListener $referenceServer $port
     Invoke-Checked $peer @('client',"$port")
     if (!$referenceServer.HasExited) { $referenceServer.Kill() }
 
@@ -594,6 +596,29 @@ try {
     Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'x509')
     Wait-Success $nativeServer
     "$version client rejected the wrong hostname and passed X.509 TLS 1.3 TCP loopback and close_notify"
+
+    Invoke-Checked $OpenSsl @('req','-new','-key','cms-recipient.key','-subj','/CN=server.example.test','-out','tls.csr')
+    Invoke-Checked $OpenSsl @('x509','-req','-in','tls.csr','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
+        '-set_serial','10','-extfile','server.ext','-sha256','-days','1','-out','tls.pem')
+    New-Item -ItemType Directory -Path tls-roots | Out-Null
+    $rootHash = (Invoke-Checked $OpenSsl @('x509','-in','cms-sign-ca.pem','-noout','-subject_hash')).Trim()
+    Copy-Item cms-sign-ca.pem "tls-roots/$rootHash.0"
+    Get-Content cms-sign-issuer.pem,cms-sign-ca.pem | Set-Content -Encoding ascii tls-chain.pem
+    $serverArguments = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
+        '-ciphersuites','TLS_CHACHA20_POLY1305_SHA256','-cert','tls.pem','-key','cms-recipient.key')
+    $launch.FilePath = $OpenSsl
+    $launch.RedirectStandardOutput = Join-Path $stage 'server.log'
+    $launch.RedirectStandardError = Join-Path $stage 'server.err'
+    foreach ($mode in 'bundle','directory','wrong','native','missing') {
+        $launch.ArgumentList = $serverArguments
+        if ($mode -ne 'missing') { $launch.ArgumentList += @('-cert_chain','tls-chain.pem') }
+        $referenceServer = Start-Process @launch
+        Wait-OpenSslListener $referenceServer $port
+        Invoke-Checked $peer @('verify',"$port",$mode)
+        if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+        $referenceServer.WaitForExit()
+    }
+    "Windows TLS 1.3 intermediate CA, CA bundle, hashed directory and system trust rejection passed with $version"
 
     Invoke-Checked $pki @('genrsa','-out','client.key','2048')
     Invoke-Checked $OpenSsl @('req','-new','-key','client.key','-subj','/CN=Windows mTLS Client',

@@ -7,6 +7,7 @@ src/pem.bhash
 src/rsa_verify.bhash
 src/x509_der.bhash
 src/x509_verify.bhash
+src/pki_shared.bhash
 src/pki_rsa.bhash
 src/pki_der.bhash
 src/pki_io.bhash

@@ -36,10 +36,11 @@ connection and two distinct memory BIOs.
 3. On `1`, drain the client Finished from the output BIO and deliver it to
    the peer. The handle is ready for application reads and writes.
 
-The X.509 mode validates a single server leaf issued directly by the configured
-self-signed CA. The server may include a copy of that CA in its certificate
-list. The client verifies both certificate signatures, certificate dates,
-issuer and subject linkage, CA constraints, key usage and extended key usage
+The X.509 client builds a path from the server leaf through any intermediate
+CAs to a trusted root. Certificates sent by the server can help build the
+path. Only locally configured roots establish trust. The client verifies
+certificate signatures, dates, issuer and subject linkage, CA constraints,
+path length, key usage and extended key usage
 when applicable, and an exact case-insensitive DNS SAN. The CA must declare
 critical CA basic constraints and the certificate-signing key usage. The
 client rejects unsupported critical extensions and requires TLS
@@ -50,8 +51,31 @@ certificate signatures. [X.509](https://www.rfc-editor.org/rfc/rfc5280.html) ·
 [PKCS #1](https://www.rfc-editor.org/rfc/rfc8017.html)
 
 The client verifies the server Finished before writing its own Finished.
-Intermediate chains, system trust stores, revocation checking, wildcard and IP
-identities are outside the handshake profile.
+Session tickets expire no later than the earliest certificate expiry on
+the verified path. TLS revocation checking, wildcard DNS and IP identities
+are outside this profile.
+
+### Client trust stores
+
+Use `bhash_tls13_new_x509_store` to select trusted roots. The first two
+arguments are optional NUL-terminated UTF-8 paths to a PEM CA bundle and
+an OpenSSL-style hashed CA directory. Pass zero for both to use system roots.
+Explicit paths replace the defaults. The final argument accepts the same
+options as `bhash_tls13_new_x509_ex`.
+
+```c
+bhash_tls13 client = bhash_tls13_new_x509_store(0, 0,
+    (uintptr_t)"server.example.test", sizeof("server.example.test") - 1,
+    unix_time, (uintptr_t)entropy, input, output, 0);
+```
+
+Linux searches the standard Debian, Fedora and `/etc/ssl/cert.pem` bundles
+and `/etc/ssl/certs`. Windows reads the current user and local machine
+`ROOT` stores and checks `Disallowed`. The library uses explicit paths
+instead of reading process environment overrides. The TLS certificate list
+is limited to 32 entries of at most 8 KiB each within the handshake limit.
+The existing RSA/SHA-256 TLS leaf profile still applies.
+[OpenSSL trust locations](https://docs.openssl.org/3.5/man3/SSL_CTX_load_verify_locations/)
 
 ### Client HelloRetryRequest
 

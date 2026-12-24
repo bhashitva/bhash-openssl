@@ -411,8 +411,8 @@ int64_t bhash_tls13_server_request_client_cert(bhash_tls13 server, uintptr_t ca_
 int64_t bhash_tls13_server_early_client_cert_sha256(bhash_tls13 server, uintptr_t dest);
 /*
  * Starts a TLS 1.3 client with a caller-trusted, self-signed CA certificate
- * in DER form and an exact ASCII DNS reference name. The CA must sign the
- * server certificate directly. Pass trusted UTC Unix time in seconds.
+ * in DER form and an exact ASCII DNS reference name. The server may send
+ * intermediate certificates. Pass trusted UTC Unix time in seconds.
  * Trust anchor and DNS bytes are only read during this call. Entropy and BIO
  * requirements are the same as for bhash_tls13_new. Returns zero on failure.
  */
@@ -423,6 +423,15 @@ bhash_tls13 bhash_tls13_new_x509(uintptr_t ca_der, int64_t ca_length, uintptr_t 
 bhash_tls13 bhash_tls13_new_x509_ex(uintptr_t ca_der, int64_t ca_length, uintptr_t dns_name,
                                    int64_t dns_length, int64_t unix_time, uintptr_t entropy,
                                    bhash_bio input, bhash_bio output, int64_t options);
+/*
+ * Use a PEM CA bundle, an OpenSSL-style hashed CA directory, or both.
+ * Paths are NUL-terminated UTF-8. Pass zero for both to use native system
+ * roots. Explicit paths replace the defaults. Paths are consumed during
+ * construction. Other arguments and options match bhash_tls13_new_x509_ex.
+ */
+bhash_tls13 bhash_tls13_new_x509_store(uintptr_t ca_file, uintptr_t ca_path, uintptr_t dns_name,
+                                      int64_t dns_length, int64_t unix_time, uintptr_t entropy,
+                                      bhash_bio input, bhash_bio output, int64_t options);
 /*
  * Returns 0 when more input is needed, 1 when the handshake is locally
  * complete, 2 when a stateless retry is queued, or -1 on failure. On 2, drain
