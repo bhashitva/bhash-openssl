@@ -24,6 +24,63 @@ trap 'rm -rf -- "$stage"' EXIT
 (
     cd "$stage"
     umask 022
+    # Verify each private key with OpenSSL and compare the public DER byte for byte.
+    for algorithm in RSA EC ED25519; do
+        echo "Linux key CLI testing $algorithm"
+        options=()
+        case "$algorithm" in
+            RSA) options=(-pkeyopt rsa_keygen_bits:2048 -pkeyopt rsa_keygen_pubexp:65537) ;;
+            EC) options=(-pkeyopt ec_paramgen_curve:P-256) ;;
+        esac
+        "$pki" genpkey -algorithm "$algorithm" "${options[@]}" -out "native-$algorithm.pem"
+        test "$(stat -c %a "native-$algorithm.pem")" = 600
+        "$reference" pkey -check -noout -in "native-$algorithm.pem"
+        "$reference" pkey -in "native-$algorithm.pem" -pubout -outform DER -out "ref-$algorithm.spki"
+        "$pki" pkey -in "native-$algorithm.pem" -check -pubout -outform DER -out "native-$algorithm.spki"
+        cmp "native-$algorithm.spki" "ref-$algorithm.spki"
+        "$pki" pkey -pubin -inform DER -pubcheck -out "public-$algorithm.pem" <"ref-$algorithm.spki"
+        "$reference" pkey -pubin -in "public-$algorithm.pem" -pubcheck -noout
+        "$pki" pkey -pubin -in "public-$algorithm.pem" -text_pub -noout >"public-$algorithm.txt"
+        grep -q 'public key' "public-$algorithm.txt"
+        if grep -qi 'private' "public-$algorithm.txt"; then exit 1; fi
+
+        "$reference" genpkey -algorithm "$algorithm" "${options[@]}" -out "ref-$algorithm.pem"
+        "$pki" pkey -in "ref-$algorithm.pem" -check -outform DER -out "converted-$algorithm.der"
+        "$reference" pkcs8 -topk8 -nocrypt -in "ref-$algorithm.pem" -outform DER -out "ref-$algorithm.der"
+        cmp "converted-$algorithm.der" "ref-$algorithm.der"
+        "$pki" pkey -inform DER -in "ref-$algorithm.der" -out "converted-$algorithm.pem"
+        "$reference" pkey -check -in "converted-$algorithm.pem" -noout
+        if [[ $algorithm != ED25519 ]]; then
+            "$pki" pkey -in "converted-$algorithm.pem" -traditional -out "legacy-$algorithm.pem"
+            "$reference" pkey -in "legacy-$algorithm.pem" -check -noout
+            "$pki" pkey -in "legacy-$algorithm.pem" -outform DER >"roundtrip-$algorithm.der"
+            cmp "roundtrip-$algorithm.der" "ref-$algorithm.der"
+        fi
+        echo "Linux genpkey and pkey $algorithm passed OpenSSL private and public key interoperability"
+    done
+    "$pki" genpkey -algorithm ed25519 -outform DER | "$reference" pkey -inform DER -check -noout
+    "$pki" pkey -in native-RSA.pem -text -noout | grep 'privateExponent'
+    "$pki" pkey -in native-RSA.pem -text_pub -noout >public-view.txt
+    if grep -qi private public-view.txt; then exit 1; fi
+    cp ref-EC.der invalid-ec.der
+    flip_byte invalid-ec.der 137
+    cp ref-RSA.der invalid-rsa.der
+    flip_byte invalid-rsa.der "$(($(wc -c < invalid-rsa.der) - 1))"
+    if "$pki" pkey -inform DER -in invalid-rsa.der -check -out rejected.pem; then exit 1; fi
+    cp ref-ED25519.spki invalid-ed.der
+    printf '\001' | dd of=invalid-ed.der bs=1 seek=12 conv=notrunc status=none
+    dd if=/dev/zero of=invalid-ed.der bs=1 seek=13 count=31 conv=notrunc status=none
+    if "$pki" pkey -pubin -inform DER -in invalid-ed.der -pubcheck -out rejected.pem; then exit 1; fi
+    if "$pki" pkey -inform DER -in invalid-ec.der -check -out rejected.pem; then exit 1; fi
+    if "$pki" pkey -in native-RSA.pem -pubin -out rejected.pem; then exit 1; fi
+    if "$pki" genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out rejected.pem; then exit 1; fi
+    if "$pki" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out rejected.pem; then exit 1; fi
+    test ! -e rejected.pem
+    if "$pki" genpkey -algorithm ED25519 -out native-EC.pem; then exit 1; fi
+    "$pki" pkey -in native-EC.pem -pubout -outform DER >preserved.spki
+    cmp preserved.spki ref-EC.spki
+    echo 'Linux key CLI rejected invalid points, mismatched key types and unsupported parameters'
+
     enc=(-aes-256-cbc -salt -pass file:enc.pass)
     printf '%090d\n' 1 > enc.pass
     dd if=/dev/urandom of=plaintext bs=16400 count=1 status=none

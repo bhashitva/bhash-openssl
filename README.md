@@ -1179,6 +1179,41 @@ implies `-ign_eof`. Use `-no_ign_eof` to send close_notify on stdin EOF.
 The server's `-www` returns a diagnostic HTTP response. `-rev` reverses
 the bytes in each input line.
 
+## Key generation and conversion
+
+Use `bhash-openssl genpkey -help` and `bhash-openssl pkey -help` to list
+the supported options. These commands use unencrypted private keys.
+
+```sh
+bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem
+bhash-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.pem
+bhash-openssl genpkey -algorithm ED25519 -out ed.pem
+bhash-openssl pkey -in ec.pem -check -noout
+bhash-openssl pkey -in ec.pem -pubout -outform DER -out ec-public.der
+bhash-openssl pkey -pubin -inform DER -in ec-public.der -pubcheck -text_pub -noout
+```
+
+RSA generation uses 2048 bits and exponent 65537. For EC, select the
+named curve with `ec_paramgen_curve` or `group`. The names `P-256`,
+`prime256v1` and `secp256r1` select the same curve. Ed25519 needs no
+parameters. Each command writes to stdout unless you give it a new
+file with `-out`. Private output files use owner-only permissions on
+Linux and protected ACLs on Windows. Existing files are preserved.
+
+`pkey` reads from stdin by default. Input and output default to PEM.
+Use `-inform DER` or `-outform DER` for binary keys. Private output
+uses PKCS#8. The reader also accepts PKCS#1 RSA and SEC1 EC private
+keys. Use `-traditional` to write those formats. Public keys use
+SubjectPublicKeyInfo. Use `-pubin` for public input and `-pubout` to
+extract the public key from a private key. The public reader also
+supports RSA-3072 and RSA-4096 with exponent 65537.
+
+`-check` validates private key consistency. `-pubcheck` checks the
+public key, including curve point validity for EC and Ed25519. Use
+`-noout` to suppress the encoded key. For inspection, pair `-noout`
+with `-text_pub` for public details or `-text` to include private
+components. A failed check returns a nonzero exit status.
+
 ## Certificate authority CLI
 
 Build the Linux x86-64 `bhash-openssl` executable with the same toolchain as

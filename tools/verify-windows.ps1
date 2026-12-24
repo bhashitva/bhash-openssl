@@ -195,6 +195,36 @@ try {
     Assert-Condition (!(Test-Path -LiteralPath cms-absent.dec)) 'Failed CMS decryption published output.'
     'Windows CMS AES-256-GCM interoperated with OpenSSL both ways and rejected tampering'
 
+    foreach ($algorithm in 'RSA','EC','ED25519') {
+        "Windows key CLI testing $algorithm"
+        $options = @()
+        if ($algorithm -eq 'RSA') { $options = @('-pkeyopt','rsa_keygen_bits:2048') }
+        if ($algorithm -eq 'EC') { $options = @('-pkeyopt','ec_paramgen_curve:prime256v1') }
+        $nativeKey = "native-$algorithm.pem"
+        $referenceKey = "ref-$algorithm.pem"
+        Invoke-Checked $pki (@('genpkey','-algorithm',$algorithm,'-out',$nativeKey) + $options)
+        "Windows genpkey created $algorithm"
+        Invoke-Checked $OpenSsl @('pkey','-check','-noout','-in',$nativeKey)
+        Invoke-Checked $OpenSsl @('pkey','-in',$nativeKey,'-pubout','-outform','DER','-out',"ref-$algorithm.spki")
+        Invoke-Checked $pki @('pkey','-in',$nativeKey,'-check','-pubout','-outform','DER','-out',"native-$algorithm.spki")
+        Assert-Condition ((Get-FileHash "ref-$algorithm.spki").Hash -eq (Get-FileHash "native-$algorithm.spki").Hash) "$algorithm public key differs."
+        Invoke-Checked $pki @('pkey','-pubin','-pubcheck','-inform','DER','-in',"ref-$algorithm.spki",'-out',"pub-$algorithm.pem")
+        Invoke-Checked $OpenSsl @('pkey','-pubin','-pubcheck','-noout','-in',"pub-$algorithm.pem")
+        Invoke-Checked $OpenSsl (@('genpkey','-algorithm',$algorithm,'-out',$referenceKey) + $options)
+        Invoke-Checked $pki @('pkey','-in',$referenceKey,'-check','-outform','DER','-out',"converted-$algorithm.der")
+        Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in',$referenceKey,'-outform','DER','-out',"ref-$algorithm.der")
+        Assert-Condition ((Get-FileHash "ref-$algorithm.der").Hash -eq (Get-FileHash "converted-$algorithm.der").Hash) "$algorithm private key differs."
+        Invoke-Checked $pki @('pkey','-inform','DER','-in',"ref-$algorithm.der",'-out',"converted-$algorithm.pem")
+        Invoke-Checked $OpenSsl @('pkey','-check','-noout','-in',"converted-$algorithm.pem")
+        $view = Invoke-Checked $pki @('pkey','-in',$nativeKey,'-text_pub','-noout')
+        Assert-Condition (($view -join ' ') -match 'public key' -and ($view -join ' ') -notmatch 'private') "Invalid public view for $algorithm."
+        "Windows genpkey and pkey $algorithm passed OpenSSL private and public key interoperability"
+    }
+    & $pki genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out rejected.pem
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted an unsupported RSA size.'
+    & $pki pkey -in native-EC.pem -pubin -out rejected.pem
+    Assert-Condition ($LASTEXITCODE -ne 0 -and !(Test-Path rejected.pem)) 'Accepted a private key as a public key.'
+
     Invoke-Checked $pki @('genrsa','-out','cms-recipient.key','2048')
     Invoke-Checked $OpenSsl @('req','-new','-x509','-key','cms-recipient.key','-set_serial','1',
         '-subj','/CN=CMS Recipient','-addext','keyUsage=critical,keyEncipherment','-out','cms-recipient.pem')
