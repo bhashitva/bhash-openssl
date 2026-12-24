@@ -203,13 +203,14 @@ _Noreturn void bhash_windows_peer_start(void)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && argc >= 2);
     int server = argv[1][0] == L's';
-    int mtls = server && argc == 3 && argv[2][0] == L'm';
+    int chain_server = server && argc == 3 && argv[2][0] == L'c';
+    int mtls = chain_server || (server && argc == 3 && argv[2][0] == L'm');
     int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
     int rsa = server && argc == 3 && argv[2][0] == L'r';
     int native_client = argv[1][0] == L'p';
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
-    int mutual_peer = mode == L'u';
+    int mutual_peer = mode == L'u' || mode == L'c';
     unsigned port = 0;
     if (!server) {
         require(verify ? mode != 0 : argc == 3);
@@ -239,17 +240,12 @@ _Noreturn void bhash_windows_peer_start(void)
         for (size_t i = 0; i < sizeof(ed25519_pkcs8_prefix); i++)
             require(private_key[i] == ed25519_pkcs8_prefix[i]);
     }
-    if (mtls) {
-        client_ca_length = read_fixture(L"root.der", client_ca, sizeof(client_ca));
-        require(read_fixture(L"client.sha256", expected_fingerprint, sizeof(expected_fingerprint)) ==
-                sizeof(fingerprint));
+    if (mtls)
+        client_ca_length = read_fixture(chain_server ? L"tls-root.der" : L"root.der", client_ca, sizeof(client_ca));
+    if (mtls || mutual_peer || mode == L'a') {
+        const wchar_t *digest = chain_server || mode == L'c' || mode == L'a' ? L"tls-client.sha256" : L"client.sha256";
+        require(read_fixture(digest, expected_fingerprint, sizeof(expected_fingerprint)) == sizeof(fingerprint));
     }
-    if (mutual_peer)
-        require(read_fixture(L"client.sha256", expected_fingerprint, sizeof(expected_fingerprint)) ==
-                sizeof(fingerprint));
-    if (mode == L'a')
-        require(read_fixture(L"tls-client.sha256", expected_fingerprint, sizeof(expected_fingerprint)) ==
-                sizeof(fingerprint));
     uint64_t stop = GetTickCount64() + 15000;
     int64_t listener = -1;
     if (server) {
@@ -293,18 +289,19 @@ _Noreturn void bhash_windows_peer_start(void)
                 (uintptr_t)dns, dns_length, unix_time(), (uintptr_t)entropy, bio, bio, 0);
             if (mode == L'a' || mutual_peer) {
                 static unsigned char leaf[8193], issuer[8193], client_key[8193];
-                const wchar_t *certificate_file = mutual_peer ? L"client.der" : L"tls-client.der";
-                const wchar_t *key_file = mutual_peer ? L"client-key.der" : L"tls-client-key.der";
+                int direct = mode == L'u';
+                const wchar_t *certificate_file = direct ? L"client.der" : L"tls-client.der";
+                const wchar_t *key_file = direct ? L"client-key.der" : L"tls-client-key.der";
                 bhash_tls13_der_certificate client_chain[2] = {
                     {(uintptr_t)leaf, read_fixture(certificate_file, leaf, sizeof(leaf))}
                 };
-                if (!mutual_peer) {
+                if (!direct) {
                     client_chain[1].der = (uintptr_t)issuer;
                     client_chain[1].length = read_fixture(L"tls-issuer.der", issuer, sizeof(issuer));
                 }
                 unsigned long length = read_fixture(key_file, client_key, sizeof(client_key));
                 require(bhash_tls13_client_set_certificate(connection, (uintptr_t)client_chain,
-                    mutual_peer ? 1 : 2, (uintptr_t)client_key, length) == 1);
+                    direct ? 1 : 2, (uintptr_t)client_key, length) == 1);
                 for (unsigned long i = 0; i < length; i++)
                     client_key[i] = 0;
             }

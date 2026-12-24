@@ -374,7 +374,8 @@ int64_t bhash_tls13_server_enable_stateless_retry(bhash_tls13 server, uintptr_t 
  */
 int64_t bhash_tls13_server_set_early_data(bhash_tls13 server, int64_t limit);
 /*
- * Require a directly issued RSA or Ed25519 client certificate on an X.509 server.
+ * Require an RSA or Ed25519 client leaf on an X.509 server. The peer
+ * supplies its intermediates. The verified path must reach the configured CA.
  * Call before processing ClientHello. Supply one self-signed RSA or Ed25519 CA in
  * DER form and trusted UTC Unix time in seconds. The CA is read only during
  * this call. With server tickets enabled, resumption can carry forward the
@@ -403,6 +404,7 @@ enum {
 int64_t bhash_tls13_server_post_handshake_auth_status(bhash_tls13 server);
 /*
  * Queue a required CertificateRequest on an established, opted-in connection.
+ * The peer supplies the intermediates needed to reach the configured CA.
  * Pass a self-signed RSA or Ed25519 CA in DER, trusted UTC Unix time in seconds,
  * and a pointer to 24 fresh bytes from a trusted random source. Only one
  * request can be pending. Returns 1 if queued, 0 if unavailable or invalid,

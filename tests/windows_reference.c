@@ -177,7 +177,8 @@ _Noreturn void bhash_windows_reference_start(void)
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && (argc == 3 || argc == 4 ||
-        (argc == 5 && (argv[4][0] == L'x' || argv[4][0] == L'm' || argv[4][0] == L'r'))));
+        (argc == 5 && (argv[4][0] == L'x' || argv[4][0] == L'm' ||
+                       argv[4][0] == L'r' || argv[4][0] == L'c'))));
     void *crypto_library = LoadLibraryExW(argv[1], NULL, 0x1100);
     void *ssl_library = LoadLibraryExW(argv[2], NULL, 0x1100);
     require(crypto_library && ssl_library);
@@ -224,7 +225,8 @@ _Noreturn void bhash_windows_reference_start(void)
         require(SSL_CTX_load_verify_file(context, trust) == 1);
         SSL_CTX_set_verify(context, 1, NULL); // SSL_VERIFY_PEER
         unsigned port = parse_port(argv[3]);
-        int mtls = argv[4][0] == L'm';
+        int chain = argv[4][0] == L'c';
+        int mtls = chain || argv[4][0] == L'm';
         if (mtls) {
             IMPORT(ssl_library, SSL_CTX_set_info_callback,
                    void (*SSL_CTX_set_info_callback)(void *, void (*)(const void *, int, int)));
@@ -239,13 +241,13 @@ _Noreturn void bhash_windows_reference_start(void)
         ERR_clear_error();
 
         if (mtls) {
-            IMPORT(ssl_library, SSL_CTX_use_certificate_file,
-                   int (*SSL_CTX_use_certificate_file)(void *, const char *, int));
+            IMPORT(ssl_library, SSL_CTX_use_certificate_chain_file,
+                   int (*SSL_CTX_use_certificate_chain_file)(void *, const char *));
             IMPORT(ssl_library, SSL_CTX_use_PrivateKey_file,
                    int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int));
             IMPORT(ssl_library, SSL_CTX_check_private_key, int (*SSL_CTX_check_private_key)(const void *));
             // SSL_FILETYPE_PEM
-            require(SSL_CTX_use_certificate_file(context, "client.pem", 1) &&
+            require(SSL_CTX_use_certificate_chain_file(context, chain ? "client-chain.pem" : "client.pem") &&
                 SSL_CTX_use_PrivateKey_file(context, "client.key", 1) && SSL_CTX_check_private_key(context));
         }
         client = SSL_new(context);

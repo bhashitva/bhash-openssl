@@ -222,17 +222,20 @@ ClientHello binder verifies. A retry discards in-flight early data.
    ClientHello, call `bhash_tls13_server_require_client_cert` with a trusted
    self-signed RSA or Ed25519 CA in DER and the trusted UTC Unix time in seconds.
 2. Configure the client to trust the Bhash server certificate's issuer and
-   present an RSA or Ed25519 leaf directly signed by the configured client CA.
-   The CA signs with Ed25519 or SHA-256 with RSA PKCS #1 v1.5. The leaf must
-   have `digitalSignature` key usage and `clientAuth` extended key usage.
+   present an RSA or Ed25519 leaf followed by its issuing intermediates.
+   The server builds a path to the configured CA and checks signatures, validity,
+   CA constraints, path length, key usage and extended key usage. Issuers can use
+   Ed25519 or SHA-256 with RSA PKCS #1 v1.5. The leaf must have
+   `digitalSignature` key usage and `clientAuth` extended key usage.
    The TLS handshake uses `ed25519` or `rsa_pss_rsae_sha256` according to
-   the leaf key. The client may send a copy of the configured CA after its leaf.
+   the leaf key. The client may include a copy of the configured CA at the end.
 3. Drive the handshake with `bhash_tls13_step`. After it returns `1`, call
    `bhash_tls13_server_client_cert_sha256` to copy the authenticated leaf's
    SHA-256 fingerprint into a 32-byte buffer for application authorization.
 
-The client certificate and CA DER are limited to 8,192 bytes each, subject to
-the connection's shared 32 KiB handshake transcript limit.
+The server accepts up to 32 distinct certificates including the configured
+root. Each DER certificate is limited to 8,192 bytes, subject to the
+connection's shared 32 KiB handshake transcript limit.
 
 For mTLS resumption, attach the same ticket cache or configure the same
 stateless ticket key, then configure the client CA on each connection before
@@ -243,7 +246,7 @@ replacement tickets carry that same identity. Reapply application
 authorization to the fingerprint on each connection.
 
 Mutual TLS ticket validity is capped by
-the original client certificate, client CA, and server credential deadlines,
+the earliest expiry in the verified client path and the server credential deadlines,
 and replacement tickets inherit that cap. An unusable ticket triggers a full
 handshake under the connection's current trust policy. Discard the session
 cache or rotate the stateless ticket key to invalidate outstanding tickets
@@ -260,7 +263,7 @@ in the corresponding mode.
 2. After the initial handshake, call `bhash_tls13_server_request_client_cert`
    with the client CA in DER, the current trusted Unix time in seconds, and
    24 fresh bytes from a trusted random source. The request uses the same
-   directly issued RSA or Ed25519 client certificate profile as initial mTLS.
+   RSA or Ed25519 client certificate and intermediate chain policy as initial mTLS.
 3. Drain the output BIO, feed the peer's response, and use
    `bhash_tls13_read` to process it. Wait for
    `BHASH_TLS13_POST_HANDSHAKE_AUTH_AUTHENTICATED` before authorizing work
@@ -279,7 +282,7 @@ a new ticket if the certificate validity window permits it. Drain the
 output BIO after reading the response so the client receives the ticket.
 Each ticket binds the fingerprint verified by that exchange to the exact
 client CA, server certificate chain, and ClientHello server name. Its lifetime
-is capped by the connection's existing deadline and the client leaf and CA
+is capped by the connection's existing deadline and the verified client path
 expiration dates. Earlier tickets retain the identity they had when issued.
 To resume with the post-handshake identity, use the same cache or stateless
 ticket key and configure the same CA using
@@ -1085,10 +1088,11 @@ suppresses ticket issuance.
 The server 0-RTT tests cover fragmented delivery before Client Finished,
 empty and multi-record early flights, byte limits, a reused ticket, policy and
 age rejection, and continued 1-RTT traffic.
-The mutual TLS tests use an OpenSSL client to authenticate with a directly
-issued certificate, check the leaf fingerprint and encrypted data exchange,
-and verify rejection for a missing certificate, an untrusted issuer, expiry,
-and invalid key usage or extended key usage.
+The mutual TLS tests use Bhash and OpenSSL clients with directly issued and
+intermediate-issued RSA and Ed25519 leaves. They check leaf fingerprints,
+encrypted data exchange and ticket expiry. Negative cases cover missing
+certificates, untrusted issuers, invalid signatures, expired intermediates,
+path length violations and invalid key usage or extended key usage.
 The mTLS resumption tests confirm that OpenSSL can reuse a ticket without
 presenting a fresh client certificate, that Bhash restores the original
 fingerprint on resumed connections and replacements, and that a reused ticket,

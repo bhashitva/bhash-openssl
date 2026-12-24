@@ -664,6 +664,7 @@ try {
         'extendedKeyUsage=clientAuth'
     ))
     Invoke-Checked $OpenSsl @('x509','-in','root.pem','-outform','DER','-out','root.der')
+    Invoke-Checked $OpenSsl @('x509','-in','cms-sign-ca.pem','-outform','DER','-out','tls-root.der')
     foreach ($algorithm in 'RSA','Ed25519') {
         if ($algorithm -eq 'RSA') {
             Invoke-Checked $pki @('genrsa','-out','client.key','2048')
@@ -680,6 +681,8 @@ try {
         Invoke-Checked $OpenSsl @('x509','-req','-in','client.csr','-CA','cms-sign-issuer.pem',
             '-CAkey','cms-sign-issuer.key','-set_serial',$serial,'-extfile','client.ext','-sha256','-days','1',
             '-outform','DER','-out','tls-client.der')
+        Invoke-Checked $OpenSsl @('x509','-in','tls-client.der','-inform','DER','-out','tls-client.pem')
+        Get-Content tls-client.pem,cms-sign-issuer.pem | Set-Content -Encoding ascii client-chain.pem
         Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','tls-client-key.der')
         Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','tls-client.sha256','tls-client.der')
         $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem','-Verify','3',
@@ -693,17 +696,20 @@ try {
         Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','client-key.der')
         Invoke-Checked $OpenSsl @('x509','-in','client.pem','-outform','DER','-out','client.der')
         Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','client.sha256','client.der')
-        $listener = Start-BhashListener $peer $stage (Join-Path $stage "mtls-$algorithm.port") 'mtls'
-        $nativeServer = $listener.Process
-        Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'mtls')
-        Wait-Success $nativeServer
-        "$version passed $algorithm mutual TLS 1.3 TCP loopback, missing certificate rejection, and client fingerprint verification"
+        foreach ($profile in 'mtls','chain') {
+            $listener = Start-BhashListener $peer $stage (Join-Path $stage "$profile-$algorithm.port") $profile
+            $nativeServer = $listener.Process
+            Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",$profile)
+            Wait-Success $nativeServer
+            "$version passed $algorithm $profile client authentication, missing certificate rejection and fingerprint verification"
 
-        $listener = Start-BhashListener $peer $stage (Join-Path $stage "peer-mtls-$algorithm.port") 'mtls'
-        $nativeServer = $listener.Process
-        Invoke-Checked $peer @('verify',"$($listener.Port)",'user-cert')
-        Wait-Success $nativeServer
-        "Windows Bhash peers passed $algorithm client authentication and fingerprint checks over loopback"
+            $listener = Start-BhashListener $peer $stage (Join-Path $stage "peer-$profile-$algorithm.port") $profile
+            $nativeServer = $listener.Process
+            $mode = if ($profile -eq 'chain') { 'chain' } else { 'user-cert' }
+            Invoke-Checked $peer @('verify',"$($listener.Port)",$mode)
+            Wait-Success $nativeServer
+            "Windows Bhash peers passed $algorithm $profile client authentication and fingerprint checks over loopback"
+        }
     }
 
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'reference.port')
