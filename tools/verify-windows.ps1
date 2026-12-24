@@ -673,6 +673,23 @@ try {
     }
     "Windows TLS 1.3 intermediate CA, CA bundle, hashed directory and system trust rejection passed with $version"
 
+    Get-Content server.ext | ForEach-Object {
+        $_ -replace 'DNS:server.example.test','DNS:*.example.test,IP:127.0.0.1,IP:2001:db8::1'
+    } | Set-Content -Encoding ascii san.ext
+    Invoke-Checked $OpenSsl @('x509','-req','-in','tls.csr','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
+        '-set_serial','21','-extfile','san.ext','-sha256','-days','1','-out','san.pem')
+    $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
+        '-ciphersuites','TLS_CHACHA20_POLY1305_SHA256','-cert','san.pem','-key','cms-recipient.key',
+        '-cert_chain','tls-chain.pem')
+    $referenceServer = Start-Process @launch
+    Wait-OpenSslListener $referenceServer $port
+    foreach ($mode in '1-wildcard','4-ipv4','6-ipv6','5-deep-name','2-wrong-ipv4','3-wrong-ipv6') {
+        Invoke-Checked $peer @('verify',"$port",$mode)
+        "Windows TLS SAN verification passed $mode with OpenSSL"
+    }
+    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+    $referenceServer.WaitForExit()
+
     $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem','-alpn','http/1.1,h2')
     $referenceServer = Start-Process @launch
     Wait-OpenSslListener $referenceServer $port

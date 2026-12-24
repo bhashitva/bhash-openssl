@@ -219,6 +219,7 @@ _Noreturn void bhash_windows_peer_start(void)
     int native_client = argv[1][0] == L'p';
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
+    int wrong_identity = mode == L'2' || mode == L'3' || mode == L'5';
     int alpn = (profile == L'x' && argv[2][1] == L'a') || mode == L'h';
     int sni = profile == L'x' && argv[2][1] == L's';
     static const unsigned char protocols[] = "\x02h2\x08http/1.1";
@@ -356,8 +357,16 @@ _Noreturn void bhash_windows_peer_start(void)
             bhash_tls13_session_free(ticket);
             ticket = 0;
         } else if (verify) {
-            const char *dns = mode == L'w' ? "wrong.example.test" : "server.example.test";
-            size_t dns_length = mode == L'w' ? sizeof("wrong.example.test") - 1 : sizeof("server.example.test") - 1;
+            const char *dns = "server.example.test";
+            if (mode == L'w') dns = "wrong.example.test";
+            if (mode == L'1') dns = "API.example.test";
+            if (mode == L'2') dns = "127.0.0.2";
+            if (mode == L'3') dns = "2001:db8::2";
+            if (mode == L'4') dns = "127.0.0.1";
+            if (mode == L'5') dns = "deep.api.example.test";
+            if (mode == L'6') dns = "2001:db8::1";
+            size_t dns_length = 0;
+            while (dns[dns_length]) dns_length++;
             const char *file = mode == L'n' || mode == L'd' ? NULL : "cms-sign-ca.pem";
             if (mode == L'e' || mode == L'f' || (mutual_peer && !p256_peer) || (staple_client && mode != L'q'))
                 file = "root.pem";
@@ -524,7 +533,7 @@ _Noreturn void bhash_windows_peer_start(void)
             }
             continue;
         }
-        if (verify && (mode == L'w' || mode == L'n' || mode == L'm' || mode == L'j' ||
+        if (verify && (wrong_identity || mode == L'w' || mode == L'n' || mode == L'm' || mode == L'j' ||
                        (server_crl && !server_ocsp && status_case != L'v') ||
                        (server_ocsp && server_ocsp != L'g' && server_ocsp != L'c'))) {
             require(result == -1);

@@ -797,8 +797,17 @@ static int test_sni(SSL *ssl, int *alert, void *arg)
 {
     (void)alert;
     const char *actual = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    if (!arg) {
+        assert(!actual);
+        return SSL_TLSEXT_ERR_NOACK;
+    }
     assert(actual && strcmp(actual, (const char *)arg) == 0);
     return SSL_TLSEXT_ERR_OK;
+}
+
+static int ip_literal(const char *name)
+{
+    return strchr(name, ':') != NULL || strspn(name, "0123456789.") == strlen(name);
 }
 
 static int reference_cert_result(X509 *anchor, X509 *leaf, const char *dns, time_t now)
@@ -810,9 +819,12 @@ static int reference_cert_result(X509 *anchor, X509 *leaf, const char *dns, time
     assert(X509_STORE_CTX_set_purpose(ctx, X509_PURPOSE_SSL_SERVER) == 1);
     X509_VERIFY_PARAM *param = X509_STORE_CTX_get0_param(ctx);
     X509_VERIFY_PARAM_set_time(param, now);
-    X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_WILDCARDS |
+    X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
                                            X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
-    assert(X509_VERIFY_PARAM_set1_host(param, dns, 0) == 1);
+    if (ip_literal(dns))
+        assert(X509_VERIFY_PARAM_set1_ip_asc(param, dns) == 1);
+    else
+        assert(X509_VERIFY_PARAM_set1_host(param, dns, 0) == 1);
     int result = X509_verify_cert(ctx);
     X509_STORE_CTX_free(ctx);
     X509_STORE_free(store);
@@ -1126,7 +1138,7 @@ static bhash_tls13_session client_resume_retry(SSL_CTX *ctx, bhash_tls13_session
 }
 
 static void client_certificate_retry(X509 *anchor, X509 *leaf, EVP_PKEY *key, time_t now,
-                                     int use_cookie, int defer_share)
+                                     int use_cookie, int defer_share, const unsigned char *ip, size_t ip_size)
 {
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
@@ -1160,9 +1172,17 @@ static void client_certificate_retry(X509 *anchor, X509 *leaf, EVP_PKEY *key, ti
     bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
     assert(input && output);
     const char *dns = "server.example.test";
-    bhash_tls13 client = bhash_tls13_new_x509_ex((uintptr_t)der, der_length, (uintptr_t)dns,
-        strlen(dns), now, (uintptr_t)entropy, input, output,
-        defer_share ? BHASH_TLS13_CLIENT_DEFER_KEY_SHARE : 0);
+    int options = defer_share ? BHASH_TLS13_CLIENT_DEFER_KEY_SHARE : 0;
+    if (ip) {
+        options |= BHASH_TLS13_CLIENT_BINARY_IP;
+        SSL_CTX_set_tlsext_servername_callback(ctx, test_sni);
+        assert(!bhash_tls13_new_x509_ex((uintptr_t)der, der_length, (uintptr_t)ip, 3,
+            now, (uintptr_t)entropy, input, output, options));
+        assert(!bhash_bio_pending(output));
+    }
+    bhash_tls13 client = bhash_tls13_new_x509_ex((uintptr_t)der, der_length,
+        ip ? (uintptr_t)ip : (uintptr_t)dns, ip ? ip_size : strlen(dns),
+        now, (uintptr_t)entropy, input, output, options);
     OPENSSL_cleanse(entropy, sizeof(entropy));
     OPENSSL_free(der);
     assert(client);
@@ -1331,7 +1351,7 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
     if (send_anchor)
         assert(SSL_CTX_add1_chain_cert(ctx, anchor) == 1);
     SSL_CTX_set_tlsext_servername_callback(ctx, test_sni);
-    SSL_CTX_set_tlsext_servername_arg(ctx, (void *)dns);
+    SSL_CTX_set_tlsext_servername_arg(ctx, ip_literal(dns) ? NULL : (void *)dns);
     if (stapled) {
         SSL_CTX_set_tlsext_status_cb(ctx, staple_response);
         SSL_CTX_set_tlsext_status_arg(ctx, (void *)policy);
@@ -1772,6 +1792,62 @@ static void intermediate_checks(EVP_PKEY *root_key, EVP_PKEY *issuer_key, EVP_PK
     X509_free(root);
 }
 
+static void san_checks(X509 *anchor, EVP_PKEY *ca_key, EVP_PKEY *server_key, time_t now)
+{
+    X509 *mixed = make_cert(server_key, anchor, ca_key, 12, now - 3600, now + 3600,
+        "critical,DNS:*.Example.test,IP:127.0.0.1,IP:2001:db8::1,IP:2001:db8:abcd::", "serverAuth");
+    X509 *dns_only = make_cert(server_key, anchor, ca_key, 13, now - 3600, now + 3600,
+        "DNS:127.0.0.1,DNS:2001:db8::1,DNS:api*.example.test", "serverAuth");
+    X509 *ip_only = make_cert(server_key, anchor, ca_key, 14, now - 3600, now + 3600,
+        "IP:127.0.0.1", "serverAuth");
+    const struct {
+        X509 *leaf;
+        const char *identity;
+        int match;
+    } cases[] = {
+        {mixed, "API.example.TEST", 1},
+        {mixed, "example.test", 0},
+        {mixed, "deep.api.example.test", 0},
+        {mixed, "api.other.test", 0},
+        {dns_only, "api1.example.test", 0},
+        {mixed, "127.0.0.1", 1},
+        {mixed, "127.0.0.2", 0},
+        {mixed, "2001:0DB8:0:0:0:0:0:1", 1},
+        {mixed, "2001:db8:abcd::", 1},
+        {mixed, "2001:db8::2", 0},
+        {mixed, "::ffff:127.0.0.1", 0},
+        {dns_only, "127.0.0.1", 0},
+        {dns_only, "2001:db8::1", 0},
+        {ip_only, "server.example.test", 0}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+        cert_handshake("SAN identity", anchor, cases[i].leaf, server_key, cases[i].identity,
+                       now, 0, cases[i].match, 17);
+    const unsigned char ipv4[] = {127, 0, 0, 1};
+    const unsigned char ipv6[16] = {0x20, 0x01, 0x0d, 0xb8, [15] = 1};
+    client_certificate_retry(anchor, mixed, server_key, now, 0, 1, ipv4, sizeof(ipv4));
+    client_certificate_retry(anchor, mixed, server_key, now, 0, 1, ipv6, sizeof(ipv6));
+    unsigned char *der = NULL, entropy[64];
+    int length = i2d_X509(anchor, &der);
+    assert(length > 0);
+    random_bytes(entropy, sizeof(entropy));
+    bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
+    const char *invalid[] = {"*.example.test", "127.0.0.01", "256.0.0.1", "2001::db8::1",
+                             "[::1]", "fe80::1%eth0", "host.example.test:443", "bad..example.test"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        assert(!bhash_tls13_new_x509((uintptr_t)der, length, (uintptr_t)invalid[i], strlen(invalid[i]),
+            now, (uintptr_t)entropy, input, output));
+        assert(!bhash_bio_pending(output));
+    }
+    bhash_bio_free(input);
+    bhash_bio_free(output);
+    OPENSSL_free(der);
+    X509_free(ip_only);
+    X509_free(dns_only);
+    X509_free(mixed);
+    puts("TLS wildcard DNS and IPv4/IPv6 SAN verification passed with OpenSSL, including retry and resumption");
+}
+
 static void certificate_checks(void)
 {
     const char *dns = "server.example.test";
@@ -1813,9 +1889,10 @@ static void certificate_checks(void)
     cert_handshake("clientAuth-only EKU", anchor, wrong_eku, server_key, dns, now, 0, 0, 17);
     cert_handshake("unsupported critical extension", anchor, critical, server_key, dns, now, 0, 0, 17);
     cert_handshake("second valid anchor", other, foreign, server_key, dns, now, 0, 1, 8192);
-    client_certificate_retry(anchor, leaf, server_key, now, 0, 1);
-    client_certificate_retry(anchor, leaf, server_key, now, 1, 0);
-    client_certificate_retry(anchor, leaf, server_key, now, 1, 1);
+    client_certificate_retry(anchor, leaf, server_key, now, 0, 1, NULL, 0);
+    client_certificate_retry(anchor, leaf, server_key, now, 1, 0, NULL, 0);
+    client_certificate_retry(anchor, leaf, server_key, now, 1, 1, NULL, 0);
+    san_checks(anchor, ca_key, server_key, now);
     intermediate_checks(ca_key, other_key, server_key, now);
 
     X509_free(anchor);
