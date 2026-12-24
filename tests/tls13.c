@@ -778,7 +778,8 @@ static int reference_cert_result(X509 *anchor, X509 *leaf, const char *dns, time
     return result;
 }
 
-static bhash_tls13_session resume_confirmed(SSL_CTX *ctx, bhash_tls13_session ticket)
+static bhash_tls13_session resume_checked(SSL_CTX *ctx, bhash_tls13_session ticket,
+                                          X509 *client_leaf, int options)
 {
     SSL *server = SSL_new(ctx);
     BIO *server_in = BIO_new(BIO_s_mem());
@@ -791,11 +792,36 @@ static bhash_tls13_session resume_confirmed(SSL_CTX *ctx, bhash_tls13_session ti
     unsigned char entropy[64];
     assert(input && output);
     random_bytes(entropy, sizeof(entropy));
-    bhash_tls13 client = bhash_tls13_resume(ticket, (uintptr_t)entropy, input, output);
+    unsigned char fingerprint[32], observed[32];
+    bhash_tls13 client;
+    if (client_leaf) {
+        unsigned length;
+        assert(X509_digest(client_leaf, EVP_sha256(), fingerprint, &length) && length == sizeof(fingerprint));
+        assert(bhash_tls13_session_client_cert_sha256(ticket, (uintptr_t)observed) == 1);
+        assert(memcmp(fingerprint, observed, sizeof(fingerprint)) == 0);
+        observed[31] ^= 1;
+        assert(!bhash_tls13_resume_mtls(ticket, (uintptr_t)observed, (uintptr_t)entropy, input, output, 0));
+        assert(!bhash_tls13_resume_mtls(ticket, 0, (uintptr_t)entropy, input, output, 0));
+        assert(!bhash_tls13_resume_mtls(ticket, (uintptr_t)fingerprint, (uintptr_t)entropy,
+                                      input, output, BHASH_TLS13_CLIENT_EARLY_DATA));
+        assert(!bhash_tls13_resume(ticket, (uintptr_t)entropy, input, output));
+        assert(!bhash_tls13_resume_early(ticket, (uintptr_t)entropy, input, output));
+        assert(!bhash_tls13_session_max_early_data(ticket) && !bhash_bio_pending(output));
+        client = bhash_tls13_resume_mtls(ticket, (uintptr_t)fingerprint, (uintptr_t)entropy,
+                                         input, output, options);
+        assert(!bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
+        assert(!bhash_tls13_session_client_cert_sha256(ticket, (uintptr_t)observed));
+    } else {
+        assert(!bhash_tls13_session_client_cert_sha256(ticket, (uintptr_t)observed));
+        assert(!bhash_tls13_resume_mtls(ticket, (uintptr_t)observed, (uintptr_t)entropy, input, output, 0));
+        client = bhash_tls13_resume(ticket, (uintptr_t)entropy, input, output);
+    }
     assert(client && bhash_tls13_take_session(client) == 0);
     assert(bhash_tls13_early_status(client) == BHASH_TLS13_EARLY_NOT_OFFERED);
     drain_client(output, server_in);
     assert(bhash_tls13_resume(ticket, (uintptr_t)entropy, input, output) == 0);
+    if (client_leaf)
+        assert(!bhash_tls13_resume_mtls(ticket, (uintptr_t)fingerprint, (uintptr_t)entropy, input, output, 0));
     assert(bhash_bio_pending(output) == 0);
     OPENSSL_cleanse(entropy, sizeof(entropy));
 
@@ -805,6 +831,14 @@ static bhash_tls13_session resume_confirmed(SSL_CTX *ctx, bhash_tls13_session ti
         ERR_print_errors_fp(stderr);
     assert(progress == -1 && error == SSL_ERROR_WANT_READ);
     feed_server(server_out, input);
+    if (options == BHASH_TLS13_CLIENT_DEFER_KEY_SHARE) {
+        assert(bhash_tls13_step(client) == 0);
+        assert(!bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
+        drain_client(output, server_in);
+        progress = SSL_do_handshake(server);
+        assert(progress == -1 && SSL_get_error(server, progress) == SSL_ERROR_WANT_READ);
+        feed_server(server_out, input);
+    }
     assert(bhash_tls13_step(client) == 1);
     assert(bhash_tls13_early_status(client) == BHASH_TLS13_EARLY_NOT_OFFERED);
     drain_client(output, server_in);
@@ -812,6 +846,15 @@ static bhash_tls13_session resume_confirmed(SSL_CTX *ctx, bhash_tls13_session ti
     if (progress != 1)
         ERR_print_errors_fp(stderr);
     assert(progress == 1 && SSL_is_init_finished(server) && SSL_session_reused(server));
+    if (client_leaf) {
+        assert(SSL_get_verify_result(server) == X509_V_OK);
+        X509 *peer = SSL_get0_peer_certificate(server);
+        assert(peer && X509_cmp(peer, client_leaf) == 0);
+        assert(bhash_tls13_client_cert_sha256(client, (uintptr_t)observed) == 1);
+        assert(memcmp(fingerprint, observed, sizeof(fingerprint)) == 0);
+    } else {
+        assert(!bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
+    }
     assert(SSL_get_negotiated_group(server) == NID_X25519);
     assert(strcmp(SSL_get_cipher_name(server), "TLS_CHACHA20_POLY1305_SHA256") == 0);
     assert(BIO_ctrl_pending(server_out) > 0);
@@ -823,6 +866,11 @@ static bhash_tls13_session resume_confirmed(SSL_CTX *ctx, bhash_tls13_session ti
     bhash_bio_free(output);
     SSL_free(server);
     return replacement;
+}
+
+static bhash_tls13_session resume_confirmed(SSL_CTX *ctx, bhash_tls13_session ticket)
+{
+    return resume_checked(ctx, ticket, NULL, 0);
 }
 
 enum { TEST_EARLY_LIMIT = 20000 };
@@ -1116,7 +1164,8 @@ static void client_certificate_retry(X509 *anchor, X509 *leaf, EVP_PKEY *key, ti
     SSL_CTX_free(ctx);
 }
 
-static void reject_unrecognized_session(bhash_tls13_session ticket, X509 *leaf, EVP_PKEY *key)
+static void reject_unrecognized_session(bhash_tls13_session ticket, X509 *leaf, EVP_PKEY *key,
+                                        const unsigned char *fingerprint)
 {
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
@@ -1138,7 +1187,9 @@ static void reject_unrecognized_session(bhash_tls13_session ticket, X509 *leaf, 
     random_bytes(entropy, sizeof(entropy));
     assert(bhash_tls13_session_max_early_data(ticket) == 0);
     assert(bhash_tls13_resume_early(ticket, (uintptr_t)entropy, input, output) == 0);
-    bhash_tls13 client = bhash_tls13_resume(ticket, (uintptr_t)entropy, input, output);
+    bhash_tls13 client = fingerprint
+        ? bhash_tls13_resume_mtls(ticket, (uintptr_t)fingerprint, (uintptr_t)entropy, input, output, 0)
+        : bhash_tls13_resume(ticket, (uintptr_t)entropy, input, output);
     OPENSSL_cleanse(entropy, sizeof(entropy));
     assert(client);
     drain_client(output, server_in);
@@ -1148,6 +1199,8 @@ static void reject_unrecognized_session(bhash_tls13_session ticket, X509 *leaf, 
     assert(BIO_ctrl_pending(server_out) > 0);
     feed_server(server_out, input);
     assert(bhash_tls13_step(client) == BHASH_TLS13_ERROR);
+    unsigned char observed[32];
+    assert(!bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
     assert(bhash_tls13_take_session(client) == 0 && bhash_bio_pending(output) == 0);
     bhash_tls13_free(client);
     bhash_bio_free(input);
@@ -1272,7 +1325,7 @@ static void cert_chain_handshake(const char *description, X509 *anchor, X509 *le
     } else if (session && check_certificate_expiry) {
         reject_expired_session(session, intermediate ? 1801 : 3601);
     } else if (session) {
-        reject_unrecognized_session(session, leaf, leaf_key);
+        reject_unrecognized_session(session, leaf, leaf_key, NULL);
     }
     bhash_tls13_session_free(session);
     SSL_CTX_free(ctx);
@@ -1302,7 +1355,10 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
     assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
     assert(SSL_CTX_set1_groups_list(ctx, "X25519"));
-    assert(SSL_CTX_set_num_tickets(ctx, 0));
+    const unsigned char session_scope[] = "bhash-client-mtls";
+    assert(SSL_CTX_set_session_id_context(ctx, session_scope, sizeof(session_scope) - 1));
+    assert(SSL_CTX_set_num_tickets(ctx, 2));
+    SSL_CTX_set_timeout(ctx, 7200);
     assert(SSL_CTX_use_certificate(ctx, server_leaf) == 1);
     assert(SSL_CTX_use_PrivateKey(ctx, server_key) == 1);
     assert(SSL_CTX_add1_chain_cert(ctx, issuer) == 1);
@@ -1350,6 +1406,11 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
     bhash_tls13 client = bhash_tls13_new_x509_ex((uintptr_t)anchor, anchor_size, (uintptr_t)dns,
         strlen(dns), now, (uintptr_t)entropy, input, output, options);
     assert(client);
+    unsigned char observed[32], fingerprint[32];
+    unsigned length;
+    assert(X509_digest(client_leaf, EVP_sha256(), fingerprint, &length) && length == sizeof(fingerprint));
+    assert(!bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
+    bhash_tls13_session ticket = 0;
     if (mode == AUTH_CHAIN) {
         assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2, (uintptr_t)key, key_size - 1));
         assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 0, (uintptr_t)key, key_size));
@@ -1401,6 +1462,7 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
     }
     if (mode == AUTH_WRONG_HOST) {
         assert(step == -1 && bhash_bio_pending(output) == 0);
+        assert(!bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
     } else {
         assert(step == 1);
         drain_client(output, server_in);
@@ -1425,9 +1487,18 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
                 STACK_OF(X509) *sent = SSL_get_peer_cert_chain(server);
                 assert(sk_X509_num(sent) == 1 && X509_cmp(sk_X509_value(sent, 0), issuer) == 0);
                 assert(sk_X509_num(SSL_get0_verified_chain(server)) == 3);
+                assert(bhash_tls13_client_cert_sha256(client, (uintptr_t)observed) == 1);
+                assert(memcmp(fingerprint, observed, sizeof(fingerprint)) == 0);
                 exchange_application_data(client, input, output, server, 0);
+                ticket = bhash_tls13_take_session(client);
+                assert(ticket && !bhash_tls13_take_session(client));
             } else {
                 assert(!peer);
+                assert(!bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
+                feed_server(server_out, input);
+                assert(bhash_tls13_read(client, (uintptr_t)observed, sizeof(observed)) == 0);
+                ticket = bhash_tls13_take_session(client);
+                assert(ticket && !bhash_tls13_session_client_cert_sha256(ticket, (uintptr_t)observed));
             }
         }
     }
@@ -1435,6 +1506,21 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
     bhash_bio_free(input);
     bhash_bio_free(output);
     SSL_free(server);
+    if (mode == AUTH_CHAIN) {
+        bhash_tls13_session replacement = resume_checked(ctx, ticket, client_leaf, 0);
+        bhash_tls13_session renewed = resume_checked(ctx, replacement, client_leaf,
+                                                     BHASH_TLS13_CLIENT_DEFER_KEY_SHARE);
+        // Replacement tickets inherit the original client leaf's earlier deadline.
+        clock_offset = 901;
+        assert(!bhash_tls13_session_client_cert_sha256(renewed, (uintptr_t)observed));
+        clock_offset = 0;
+        reject_unrecognized_session(renewed, server_leaf, server_key, fingerprint);
+        bhash_tls13_session_free(renewed);
+        bhash_tls13_session_free(replacement);
+    } else if (mode == AUTH_RETRY) {
+        reject_unrecognized_session(ticket, server_leaf, server_key, fingerprint);
+    }
+    bhash_tls13_session_free(ticket);
     SSL_CTX_free(ctx);
 }
 
@@ -1455,13 +1541,14 @@ static void intermediate_checks(EVP_PKEY *root_key, EVP_PKEY *issuer_key, EVP_PK
     replace_extension(root, root, NID_basic_constraints, "critical,CA:TRUE,pathlen:1");
     assert(X509_sign(root, root_key, EVP_sha256()) > 0);
     EVP_PKEY *client_key = rsa_key(2048);
-    X509 *client_leaf = make_cert(client_key, issuer, issuer_key, 23, now - 3600, now + 3600,
+    X509 *client_leaf = make_cert(client_key, issuer, issuer_key, 23, now - 3600, now + 900,
                                   NULL, "clientAuth");
     for (enum client_auth_case mode = AUTH_CHAIN; mode <= AUTH_WRONG_HOST; mode++)
         client_auth_handshake(root, issuer, leaf, leaf_key, client_leaf, client_key, now, mode);
     X509_free(client_leaf);
     EVP_PKEY_free(client_key);
     puts("Bhash client TLS 1.3 certificate chain and OpenSSL mutual authentication checks passed");
+    puts("Bhash client mTLS resumption preserved the peer identity, replacement tickets and expiry");
     cert_chain_handshake("intermediate and ticket expiry", root, leaf, leaf_key, dns, now, issuer, 0, 1, 1);
     cert_chain_handshake("missing intermediate", root, leaf, leaf_key, dns, now, NULL, 0, 0, 17);
     cert_chain_handshake("wrong hostname through intermediate", root, leaf, leaf_key,

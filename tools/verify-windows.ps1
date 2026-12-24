@@ -636,6 +636,7 @@ try {
         '-outform','DER','-out','tls-client.der')
     Invoke-Checked $OpenSsl @('x509','-in','cms-sign-issuer.pem','-outform','DER','-out','tls-issuer.der')
     Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','tls-client-key.der')
+    Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','tls-client.sha256','tls-client.der')
     $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem','-Verify','3',
         '-verify_return_error','-CAfile','cms-sign-ca.pem')
     $referenceServer = Start-Process @launch
@@ -643,7 +644,7 @@ try {
     Invoke-Checked $peer @('verify',"$port",'auth')
     if (!$referenceServer.HasExited) { $referenceServer.Kill() }
     $referenceServer.WaitForExit()
-    "Windows Bhash TLS 1.3 client presented its leaf and intermediate to the OpenSSL $version server"
+    "Windows Bhash TLS 1.3 client authenticated with its intermediate and resumed with the same identity on $version"
     Invoke-Checked $OpenSsl @('x509','-in','root.pem','-outform','DER','-out','root.der')
     Invoke-Checked $OpenSsl @('x509','-in','client.pem','-outform','DER','-out','client.der')
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','client.sha256','client.der')

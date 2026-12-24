@@ -455,11 +455,40 @@ authenticated session tickets.
    handshake constructor on a new connection if you want to retry.
 
 The client consumes a ticket when it queues the resumption ClientHello. It
-checks ticket age using the Linux realtime clock and limits resumption to the
+checks ticket age using the system realtime clock and limits resumption to the
 original authentication window, including the certificate validity deadline
 in X.509 mode. Tickets larger than 8,192 bytes are ignored. The API keeps
 tickets in memory. The ordinary `bhash_tls13_resume` path uses 1-RTT application data.
 [TLS 1.3 tickets and PSK age](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6.1)
+
+### Client mTLS resumption
+
+After a full handshake, `bhash_tls13_client_cert_sha256` returns the SHA-256
+fingerprint of the DER client leaf actually sent. The client exposes this
+identity only after the handshake completes. Use
+`bhash_tls13_session_client_cert_sha256` to inspect the identity on an
+unexpired, unused ticket. Both functions write 32 bytes and return 1 when
+an identity is available.
+
+Use the expected fingerprint for the selected client identity, the same
+service and trust policy, fresh entropy and new BIOs.
+
+```c
+bhash_tls13 resumed = bhash_tls13_resume_mtls(ticket, (uintptr_t)expected_sha256,
+    (uintptr_t)entropy, input, output, 0);
+```
+
+The final argument also accepts `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE`. A
+fingerprint mismatch leaves the ticket unused and queues no bytes. Once
+the client queues the ClientHello, free the consumed handle as usual.
+The server must accept the ticket and complete the handshake. Otherwise
+start a fresh connection with the client certificate and private key.
+
+The resumed connection and replacement tickets retain the original client
+fingerprint and authentication deadline. The deadline includes the earliest
+expiry in the verified server path and the supplied client chain. Only
+1-RTT is available for these tickets. Use the ordinary resumption functions
+for tickets issued without a client identity.
 
 ### Client 0-RTT early data
 
@@ -938,8 +967,9 @@ checks that OpenSSL rejects a mismatched hostname. The mutual TLS test checks
 that Bhash rejects a missing client certificate and reports the SHA-256
 fingerprint of the authenticated client certificate.
 The reverse test requires the Bhash client to authenticate to an OpenSSL
-server that trusts only the root. The client supplies the intermediate and
-receives an HTTP response over the authenticated connection.
+server that trusts only the root. The client supplies the intermediate, then
+resumes using a ticket. The test checks the server's HTTP report for session
+reuse and compares its peer certificate with the original DER leaf.
 
 ```powershell
 $env:OPENSSL_CLI = 'C:\path\to\openssl.exe'
@@ -992,7 +1022,11 @@ wrong names, wrong CA keys, invalid dates, missing DNS SAN, incompatible key
 purpose, and unsupported critical extensions. The fixtures are checked with
 OpenSSL's X.509 validator as well. The client authentication tests check
 the exact peer chain, a HelloRetryRequest, optional authentication, and
-rejection of missing credentials or an incomplete chain. The application-data suite covers both
+rejection of missing credentials or an incomplete chain. The mTLS client
+tests check the OpenSSL server's peer certificate after ticket reuse and
+replacement, including a retry. They check identity mismatch, expiry,
+single use and rejection by a server with different ticket keys.
+The application-data suite covers both
 authentication modes, multi-record binary transfers, partial reads, record
 padding and fragmentation, KeyUpdate, and orderly shutdown. It checks that a
 tampered record yields no plaintext and that OpenSSL receives a

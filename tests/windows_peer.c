@@ -138,6 +138,65 @@ static void read_prefix(bhash_tls13 connection, const char *expected, size_t len
     }
 }
 
+static size_t find_text(const unsigned char *data, size_t length, const char *text)
+{
+    for (size_t i = 0; i < length; i++) {
+        size_t j = 0;
+        while (i + j < length && text[j] && data[i + j] == (unsigned char)text[j])
+            j++;
+        if (!text[j])
+            return i;
+    }
+    return length;
+}
+
+static void check_client_report(bhash_tls13 client, int resumed, uint64_t stop)
+{
+    // OpenSSL s_server -www reports the negotiated session and its peer certificate.
+    static const char request[] = "GET / HTTP/1.0\r\n\r\n";
+    static unsigned char report[32768], leaf[8193];
+    send_message(client, request, sizeof(request) - 1, stop);
+    size_t length = 0;
+    while (find_text(report, length, "</pre></BODY></HTML>") == length) {
+        require(length < sizeof(report) && GetTickCount64() < stop);
+        int64_t count = bhash_tls13_read(client, (uintptr_t)(report + length), sizeof(report) - length);
+        if (count > 0) {
+            length += (size_t)count;
+        } else {
+            require(count == 0 || count == BHASH_TLS13_WANT_READ || count == BHASH_TLS13_WANT_WRITE);
+            Sleep(1);
+        }
+    }
+    require(find_text(report, length, "HTTP/1.0 200") == 0);
+    require(find_text(report, length, resumed ? "Reused, TLSv1.3" : "New, TLSv1.3") < length);
+    size_t start = find_text(report, length, "-----BEGIN CERTIFICATE-----");
+    require(start < length);
+    bhash_bio view = bhash_bio_new_view((uintptr_t)(report + start), length - start);
+    bhash_pem pem = bhash_pem_read(view);
+    unsigned long size = read_fixture(L"tls-client.der", leaf, sizeof(leaf));
+    require(pem && bhash_pem_length(pem) == size);
+    const unsigned char *peer = (const unsigned char *)bhash_pem_data(pem);
+    for (unsigned long i = 0; i < size; i++)
+        require(leaf[i] == peer[i]);
+    bhash_pem_free(pem);
+    bhash_bio_free(view);
+}
+
+static void drain_connection(bhash_epoll loop, bhash_tls13 connection, uint64_t stop)
+{
+    require(bhash_tls13_epoll_drain(loop, connection, 3000) == 1);
+    for (;;) {
+        int64_t status = bhash_tls13_epoll_step(loop, connection, 42);
+        if (status == BHASH_TLS13_CLOSED)
+            break;
+        require(status == 0 || status == BHASH_TLS13_WANT_READ || status == BHASH_TLS13_WANT_WRITE);
+        bhash_epoll_event event;
+        int64_t count = bhash_epoll_wait(loop, &event, 1, 100);
+        require(count >= 0 && (count == 0 || event.events != BHASH_EPOLL_SHUTDOWN_TIMEOUT));
+        require(GetTickCount64() < stop);
+    }
+}
+
 _Noreturn void bhash_windows_peer_start(void)
 {
     int argc = 0;
@@ -183,6 +242,9 @@ _Noreturn void bhash_windows_peer_start(void)
         require(read_fixture(L"client.sha256", expected_fingerprint, sizeof(expected_fingerprint)) ==
                 sizeof(fingerprint));
     }
+    if (mode == L'a')
+        require(read_fixture(L"tls-client.sha256", expected_fingerprint, sizeof(expected_fingerprint)) ==
+                sizeof(fingerprint));
     uint64_t stop = GetTickCount64() + 15000;
     int64_t listener = -1;
     if (server) {
@@ -197,6 +259,7 @@ _Noreturn void bhash_windows_peer_start(void)
     require(loop != 0);
     bhash_bio bio;
     bhash_tls13 connection;
+    bhash_tls13_session ticket = 0;
     for (;;) {
         int64_t socket = open_peer(listener, port, stop);
         require(socket >= 0);
@@ -204,7 +267,15 @@ _Noreturn void bhash_windows_peer_start(void)
         require(bio != 0);
         unsigned char entropy[64];
         require(BCryptGenRandom(NULL, entropy, sizeof(entropy), 2) == 0);
-        if (verify) {
+        int resumed = ticket != 0;
+        if (resumed) {
+            require(!bhash_tls13_resume(ticket, (uintptr_t)entropy, bio, bio));
+            connection = bhash_tls13_resume_mtls(ticket, (uintptr_t)expected_fingerprint,
+                                                (uintptr_t)entropy, bio, bio, 0);
+            require(connection && !bhash_tls13_client_cert_sha256(connection, (uintptr_t)fingerprint));
+            bhash_tls13_session_free(ticket);
+            ticket = 0;
+        } else if (verify) {
             const char *dns = mode == L'w' ? "wrong.example.test" : "server.example.test";
             size_t dns_length = mode == L'w' ? sizeof("wrong.example.test") - 1 : sizeof("server.example.test") - 1;
             const char *file = mode == L'n' || mode == L'd' ? NULL : "cms-sign-ca.pem";
@@ -237,6 +308,25 @@ _Noreturn void bhash_windows_peer_start(void)
             require(bhash_tls13_server_require_client_cert(connection, (uintptr_t)client_ca,
                 client_ca_length, unix_time()) == 1);
         int result = establish(loop, connection, stop);
+        if (mode == L'a') {
+            require(result == 1 && bhash_tls13_client_cert_sha256(connection, (uintptr_t)fingerprint) == 1);
+            for (size_t i = 0; i < sizeof(fingerprint); i++)
+                require(fingerprint[i] == expected_fingerprint[i]);
+            check_client_report(connection, resumed, stop);
+            ticket = bhash_tls13_take_session(connection);
+            require(ticket && bhash_tls13_session_client_cert_sha256(ticket, (uintptr_t)fingerprint) == 1);
+            for (size_t i = 0; i < sizeof(fingerprint); i++)
+                require(fingerprint[i] == expected_fingerprint[i]);
+            drain_connection(loop, connection, stop);
+            bhash_tls13_free(connection);
+            bhash_bio_free(bio);
+            if (resumed) {
+                bhash_tls13_session_free(ticket);
+                bhash_epoll_free(loop);
+                ExitProcess(0);
+            }
+            continue;
+        }
         if (verify && (mode == L'w' || mode == L'n' || mode == L'm')) {
             require(result == -1);
             bhash_tls13_free(connection);
@@ -271,17 +361,7 @@ _Noreturn void bhash_windows_peer_start(void)
         send_message(connection, request, sizeof(request) - 1, stop);
         read_prefix(connection, "HTTP/1.0 200", 12, stop);
     }
-    require(bhash_tls13_epoll_drain(loop, connection, 3000) == 1);
-    for (;;) {
-        int64_t status = bhash_tls13_epoll_step(loop, connection, 42);
-        if (status == BHASH_TLS13_CLOSED)
-            break;
-        require(status == 0 || status == BHASH_TLS13_WANT_READ || status == BHASH_TLS13_WANT_WRITE);
-        bhash_epoll_event event;
-        int64_t count = bhash_epoll_wait(loop, &event, 1, 100);
-        require(count >= 0 && (count == 0 || event.events != BHASH_EPOLL_SHUTDOWN_TIMEOUT));
-        require(GetTickCount64() < stop);
-    }
+    drain_connection(loop, connection, stop);
     bhash_epoll_free(loop);
     bhash_tls13_free(connection);
     bhash_bio_free(bio);

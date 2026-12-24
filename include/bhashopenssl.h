@@ -492,8 +492,26 @@ int64_t bhash_tls13_shutdown(bhash_tls13 connection);
  */
 bhash_tls13_session bhash_tls13_take_session(bhash_tls13 client);
 /*
- * Queue a resumption-only ClientHello using a ticket from the same authenticated
- * service and trust policy. Entropy and BIO requirements match bhash_tls13_new.
+ * Copy the SHA-256 fingerprint of the DER client leaf into 32 writable bytes.
+ * The connection getter requires a completed handshake. The session getter
+ * requires a usable, unconsumed ticket. Return 1 for an mTLS identity or 0
+ * without writing dest when no identity is available.
+ */
+int64_t bhash_tls13_client_cert_sha256(bhash_tls13 client, uintptr_t dest);
+int64_t bhash_tls13_session_client_cert_sha256(bhash_tls13_session session, uintptr_t dest);
+/*
+ * Resume only the same service, trust policy and client identity. Supply the
+ * expected 32-byte SHA-256 fingerprint of the client leaf. A mismatch returns
+ * zero before queueing a ClientHello or consuming the ticket. Options are 0
+ * or BHASH_TLS13_CLIENT_DEFER_KEY_SHARE. Only 1-RTT is available. Otherwise
+ * ticket ownership, entropy and BIO requirements match bhash_tls13_resume.
+ */
+bhash_tls13 bhash_tls13_resume_mtls(bhash_tls13_session session, uintptr_t expected_client_sha256,
+                                   uintptr_t entropy, bhash_bio input, bhash_bio output, int64_t options);
+/*
+ * For tickets without a client identity, queue a resumption-only ClientHello
+ * using a ticket from the same authenticated service and trust policy.
+ * Entropy and BIO requirements match bhash_tls13_new.
  * A ClientHello successfully queued consumes the ticket. The caller still
  * frees the session handle. Returns zero if unusable or setup fails. A peer
  * that declines the offered PSK causes the subsequent handshake step to fail.
