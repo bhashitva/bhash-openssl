@@ -1838,11 +1838,11 @@ static void stateless_server_checks(X509 *leaf, X509 *anchor, const unsigned cha
 }
 
 enum x509_server_check { X509_SERVER_OK, X509_SERVER_WRONG_HOST,
-                         X509_SERVER_UNTRUSTED, X509_SERVER_NO_ED25519,
-                         X509_SERVER_MISSING_ISSUER, X509_SERVER_RETRY };
+                         X509_SERVER_UNTRUSTED, X509_SERVER_NO_SIGNATURE,
+                         X509_SERVER_MISSING_ISSUER, X509_SERVER_RETRY, X509_SERVER_NO_CERT_SIGNATURE };
 
 static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
-                                  const unsigned char seed[32], enum x509_server_check check,
+                                  const unsigned char *key, int key_length, enum x509_server_check check,
                                   int compat)
 {
     unsigned char *leaf_der = NULL, *issuer_der = NULL;
@@ -1854,19 +1854,37 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
         {(uintptr_t)issuer_der, issuer_len}
     };
     int chain_length = issuer == NULL || check == X509_SERVER_MISSING_ISSUER ? 1 : 2;
-    unsigned char entropy[64], wrong_seed[32];
+    unsigned char entropy[64];
     random_bytes(entropy, sizeof(entropy));
-    memcpy(wrong_seed, seed, sizeof(wrong_seed));
-    wrong_seed[0] ^= 1;
     bhash_bio input = bhash_bio_new();
     bhash_bio output = bhash_bio_new();
     assert(input && output);
-    assert(bhash_tls13_server_new_x509((uintptr_t)chain, chain_length, (uintptr_t)wrong_seed,
-                                       (uintptr_t)entropy, input, output) == 0);
+    bhash_tls13 server;
+    if (key_length) {
+        assert(!bhash_tls13_server_new_x509_rsa((uintptr_t)chain, chain_length, (uintptr_t)key,
+            key_length - 1, (uintptr_t)entropy, input, output));
+        assert(!bhash_tls13_server_new_x509_rsa((uintptr_t)chain, chain_length, (uintptr_t)key,
+            0, (uintptr_t)entropy, input, output));
+        assert(!bhash_tls13_server_new_x509_rsa((uintptr_t)chain, chain_length, (uintptr_t)key,
+            8193, (uintptr_t)entropy, input, output));
+        if (issuer) {
+            bhash_tls13_der_certificate reversed[] = {chain[1], chain[0]};
+            assert(!bhash_tls13_server_new_x509_rsa((uintptr_t)reversed, 2, (uintptr_t)key,
+                key_length, (uintptr_t)entropy, input, output));
+        }
+        server = bhash_tls13_server_new_x509_rsa((uintptr_t)chain, chain_length,
+            (uintptr_t)key, key_length, (uintptr_t)entropy, input, output);
+    } else {
+        unsigned char wrong_seed[32];
+        memcpy(wrong_seed, key, sizeof(wrong_seed));
+        wrong_seed[0] ^= 1;
+        assert(!bhash_tls13_server_new_x509((uintptr_t)chain, chain_length, (uintptr_t)wrong_seed,
+                                          (uintptr_t)entropy, input, output));
+        OPENSSL_cleanse(wrong_seed, sizeof(wrong_seed));
+        server = bhash_tls13_server_new_x509((uintptr_t)chain, chain_length,
+            (uintptr_t)key, (uintptr_t)entropy, input, output);
+    }
     assert(bhash_bio_pending(output) == 0);
-    OPENSSL_cleanse(wrong_seed, sizeof(wrong_seed));
-    bhash_tls13 server = bhash_tls13_server_new_x509((uintptr_t)chain, chain_length,
-        (uintptr_t)seed, (uintptr_t)entropy, input, output);
     OPENSSL_cleanse(entropy, sizeof(entropy));
     OPENSSL_free(leaf_der);
     OPENSSL_free(issuer_der);
@@ -1881,10 +1899,13 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
     assert(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), anchor) == 1);
     if (!compat)
         SSL_CTX_clear_options(ctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
-    if (check == X509_SERVER_NO_ED25519)
-        assert(SSL_CTX_set1_sigalgs_list(ctx, "rsa_pss_rsae_sha256:rsa_pkcs1_sha256"));
-    else if (!compat)
-        assert(SSL_CTX_set1_sigalgs_list(ctx, "ed25519:rsa_pkcs1_sha256"));
+    const char *allowed = key_length ? "rsa_pss_rsae_sha256:rsa_pkcs1_sha256" : "ed25519:rsa_pkcs1_sha256";
+    if (check == X509_SERVER_NO_SIGNATURE)
+        allowed = key_length ? "ed25519:rsa_pkcs1_sha256" : "rsa_pss_rsae_sha256:rsa_pkcs1_sha256";
+    else if (check == X509_SERVER_NO_CERT_SIGNATURE)
+        allowed = "rsa_pss_rsae_sha256";
+    if (!compat)
+        assert(SSL_CTX_set1_sigalgs_list(ctx, allowed));
 
     SSL *client = SSL_new(ctx);
     BIO *client_in = BIO_new(BIO_s_mem());
@@ -1908,7 +1929,7 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
         assert(status == 0);
         status = retry_server_flight(client, server, input, output, 0);
     }
-    if (check == X509_SERVER_NO_ED25519) {
+    if (check == X509_SERVER_NO_SIGNATURE || check == X509_SERVER_NO_CERT_SIGNATURE) {
         assert(status == BHASH_TLS13_ERROR && bhash_bio_pending(output) == 7);
         drain_client(output, client_in);
         progress = SSL_do_handshake(client);
@@ -1925,7 +1946,12 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
             assert(progress == 1 && SSL_is_init_finished(client) && !SSL_session_reused(client));
             assert(SSL_get_verify_result(client) == X509_V_OK);
             X509 *peer = SSL_get0_peer_certificate(client);
-            assert(peer && EVP_PKEY_is_a(X509_get0_pubkey(peer), "ED25519"));
+            assert(peer && X509_cmp(peer, leaf) == 0);
+            if (key_length) {
+                int signature, digest;
+                assert(SSL_get_peer_signature_type_nid(client, &signature) && signature == NID_rsassaPss);
+                assert(SSL_get_peer_signature_nid(client, &digest) && digest == NID_sha256);
+            }
             assert(SSL_get_negotiated_group(client) == NID_X25519);
             assert(strcmp(SSL_get_cipher_name(client), "TLS_CHACHA20_POLY1305_SHA256") == 0);
             feed_server(client_out, input);
@@ -4108,6 +4134,150 @@ static void epoll_timeout_loopback_checks(X509 *server_leaf, X509 *peer_leaf, X5
 }
 #endif
 
+static void transfer_bhash(bhash_bio output, bhash_bio input)
+{
+    unsigned char fragment[53];
+    while (bhash_bio_pending(output)) {
+        int64_t bytes = bhash_bio_read(output, (uintptr_t)fragment, sizeof(fragment));
+        assert(bytes > 0 && bhash_bio_write(input, (uintptr_t)fragment, bytes) == bytes);
+    }
+}
+
+static void rsa_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509 *client_leaf,
+                            const unsigned char *key, int key_length, EVP_PKEY *client_key, time_t now)
+{
+    unsigned char *leaf_der = NULL, *issuer_der = NULL, *anchor_der = NULL, *client_der = NULL;
+    unsigned char *client_private = NULL;
+    int private_size = i2d_PrivateKey(client_key, &client_private);
+    int leaf_size = i2d_X509(leaf, &leaf_der), issuer_size = i2d_X509(issuer, &issuer_der);
+    int anchor_size = i2d_X509(anchor, &anchor_der), client_size = i2d_X509(client_leaf, &client_der);
+    assert(leaf_size > 0 && issuer_size > 0 && anchor_size > 0 && client_size > 0 && private_size > 0);
+    const bhash_tls13_der_certificate chain[] = {
+        {(uintptr_t)leaf_der, leaf_size}, {(uintptr_t)issuer_der, issuer_size}
+    };
+    const bhash_tls13_der_certificate identity = {(uintptr_t)client_der, client_size};
+    const char dns[] = "server.example.test";
+    unsigned char fingerprint[32], observed[32], entropy[64];
+    unsigned length;
+    assert(X509_digest(client_leaf, EVP_sha256(), fingerprint, &length) && length == sizeof(fingerprint));
+    bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(4, 300);
+    assert(cache);
+    bhash_tls13_session ticket = 0;
+    for (int round = 0; round < 3; round++) {
+        bhash_bio si = bhash_bio_new(), so = bhash_bio_new(), ci = bhash_bio_new(), co = bhash_bio_new();
+        assert(si && so && ci && co);
+        random_bytes(entropy, sizeof(entropy));
+        bhash_tls13 server = bhash_tls13_server_new_x509_rsa((uintptr_t)chain, 2, (uintptr_t)key,
+            key_length, (uintptr_t)entropy, si, so);
+        assert(server);
+        random_bytes(entropy, sizeof(entropy));
+        bhash_tls13 client;
+        if (round == 0) {
+            client = bhash_tls13_new_x509((uintptr_t)anchor_der, anchor_size, (uintptr_t)dns,
+                sizeof(dns) - 1, now, (uintptr_t)entropy, ci, co);
+        } else {
+            assert(bhash_tls13_server_require_client_cert(server, (uintptr_t)anchor_der, anchor_size, now));
+            assert(bhash_tls13_server_enable_resumption(server, cache));
+            if (round == 1) {
+                client = bhash_tls13_new_x509_ex((uintptr_t)anchor_der, anchor_size, (uintptr_t)dns,
+                    sizeof(dns) - 1, now, (uintptr_t)entropy, ci, co, BHASH_TLS13_CLIENT_DEFER_KEY_SHARE);
+                assert(bhash_tls13_client_set_certificate(client, (uintptr_t)&identity, 1,
+                                                         (uintptr_t)client_private, private_size));
+            } else {
+                client = bhash_tls13_resume_mtls(ticket, (uintptr_t)fingerprint, (uintptr_t)entropy, ci, co, 0);
+                bhash_tls13_session_free(ticket);
+            }
+        }
+        assert(client);
+        for (int step = 0; step < 4; step++) {
+            transfer_bhash(co, si);
+            int64_t server_status = bhash_tls13_step(server);
+            assert(server_status >= 0);
+            transfer_bhash(so, ci);
+            int64_t client_status = bhash_tls13_step(client);
+            if (client_status < 0)
+                fprintf(stderr, "RSA peer round %d step %d failed on the client\n", round, step);
+            assert(client_status >= 0);
+            if (server_status == 1 && client_status == 1)
+                break;
+        }
+        assert(bhash_tls13_step(client) == 1 && bhash_tls13_step(server) == 1);
+        if (round) {
+            assert(bhash_tls13_server_client_cert_sha256(server, (uintptr_t)observed));
+            assert(memcmp(observed, fingerprint, sizeof(fingerprint)) == 0);
+            assert(bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
+            assert(memcmp(observed, fingerprint, sizeof(fingerprint)) == 0);
+        }
+        const unsigned char message[] = "RSA-PSS handshake";
+        unsigned char received[sizeof(message)];
+        assert(bhash_tls13_write(client, (uintptr_t)message, sizeof(message)) == sizeof(message));
+        transfer_bhash(co, si);
+        assert(bhash_tls13_read(server, (uintptr_t)received, sizeof(received)) == sizeof(received));
+        assert(memcmp(received, message, sizeof(received)) == 0);
+        assert(bhash_tls13_write(server, (uintptr_t)received, sizeof(received)) == sizeof(received));
+        transfer_bhash(so, ci);
+        assert(bhash_tls13_read(client, (uintptr_t)received, sizeof(received)) == sizeof(received));
+        assert(memcmp(received, message, sizeof(received)) == 0);
+        ticket = bhash_tls13_take_session(client);
+        assert((ticket != 0) == (round != 0));
+        bhash_tls13_free(client);
+        bhash_tls13_free(server);
+        bhash_bio_free(ci);
+        bhash_bio_free(co);
+        bhash_bio_free(si);
+        bhash_bio_free(so);
+    }
+    bhash_tls13_session_free(ticket);
+    bhash_tls13_server_sessions_free(cache);
+    OPENSSL_free(leaf_der);
+    OPENSSL_free(issuer_der);
+    OPENSSL_free(anchor_der);
+    OPENSSL_free(client_der);
+    OPENSSL_clear_free(client_private, private_size);
+}
+
+static void rsa_server_checks(X509 *issuer, X509 *anchor, EVP_PKEY *issuer_key, EVP_PKEY *root_key, time_t now)
+{
+    EVP_PKEY *key = rsa_key(2048);
+    X509 *leaf = make_cert(key, issuer, issuer_key, 63, now - 3600, now + 3600,
+                          "DNS:server.example.test", "serverAuth");
+    EVP_PKEY *client_key = rsa_key(2048);
+    X509 *client_leaf = make_cert(client_key, anchor, root_key, 64, now - 3600, now + 3600, NULL, "clientAuth");
+    unsigned char *pkcs1 = NULL, *pkcs8 = NULL, *wrong_key = NULL, *der = NULL;
+    PKCS8_PRIV_KEY_INFO *info = EVP_PKEY2PKCS8(key);
+    assert(info);
+    int size = i2d_PrivateKey(key, &pkcs1);
+    int wrapped_size = i2d_PKCS8_PRIV_KEY_INFO(info, &pkcs8);
+    int wrong_size = i2d_PrivateKey(issuer_key, &wrong_key);
+    int der_size = i2d_X509(leaf, &der);
+    assert(size > 0 && wrapped_size > 0 && wrong_size > 0 && der_size > 0);
+    PKCS8_PRIV_KEY_INFO_free(info);
+    unsigned char entropy[64];
+    random_bytes(entropy, sizeof(entropy));
+    const bhash_tls13_der_certificate chain = {(uintptr_t)der, der_size};
+    bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
+    assert(input && output);
+    assert(!bhash_tls13_server_new_x509_rsa((uintptr_t)&chain, 1, (uintptr_t)wrong_key,
+                                            wrong_size, (uintptr_t)entropy, input, output));
+    assert(!bhash_bio_pending(output));
+    bhash_bio_free(input);
+    bhash_bio_free(output);
+    x509_server_handshake(leaf, issuer, anchor, pkcs8, wrapped_size, X509_SERVER_OK, 1);
+    x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_RETRY, 0);
+    x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_SIGNATURE, 0);
+    x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_CERT_SIGNATURE, 0);
+    rsa_peer_checks(leaf, issuer, anchor, client_leaf, pkcs8, wrapped_size, client_key, now);
+    OPENSSL_clear_free(pkcs1, size);
+    OPENSSL_clear_free(pkcs8, wrapped_size);
+    OPENSSL_clear_free(wrong_key, wrong_size);
+    OPENSSL_free(der);
+    X509_free(client_leaf);
+    EVP_PKEY_free(client_key);
+    X509_free(leaf);
+    EVP_PKEY_free(key);
+    puts("RSA-2048 TLS server passed OpenSSL RSA-PSS and Bhash peer mTLS, retry and resumption checks");
+}
+
 static void x509_server_checks(int native_only)
 {
     time_t now = time(NULL);
@@ -4146,9 +4316,10 @@ static void x509_server_checks(int native_only)
     X509 *tcp_rsa_leaf = make_cert(issuer_key, anchor, root_key, 62,
                                    now - 3600, now + 3600, san, "serverAuth");
 
-    x509_server_handshake(leaf, issuer, anchor, seed, X509_SERVER_OK, 1);
-    x509_server_handshake(direct, NULL, anchor, seed, X509_SERVER_OK, 0);
-    x509_server_handshake(direct, NULL, anchor, seed, X509_SERVER_RETRY, 0);
+    x509_server_handshake(leaf, issuer, anchor, seed, 0, X509_SERVER_OK, 1);
+    x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_OK, 0);
+    x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_RETRY, 0);
+    rsa_server_checks(issuer, anchor, issuer_key, root_key, now);
     if (native_only) {
         tcp_bio_checks();
         tcp_nonblocking_bio_checks();
@@ -4183,11 +4354,11 @@ static void x509_server_checks(int native_only)
         epoll_drain_loopback_checks(tcp_rsa_leaf, anchor, issuer_key, seed, now);
 #endif
         stateless_server_checks(direct, anchor, seed);
-        x509_server_handshake(ed_leaf, NULL, ed_anchor, seed, X509_SERVER_OK, 0);
-        x509_server_handshake(leaf, issuer, anchor, seed, X509_SERVER_WRONG_HOST, 1);
-        x509_server_handshake(leaf, issuer, untrusted, seed, X509_SERVER_UNTRUSTED, 0);
-        x509_server_handshake(leaf, issuer, anchor, seed, X509_SERVER_MISSING_ISSUER, 0);
-        x509_server_handshake(direct, NULL, anchor, seed, X509_SERVER_NO_ED25519, 0);
+        x509_server_handshake(ed_leaf, NULL, ed_anchor, seed, 0, X509_SERVER_OK, 0);
+        x509_server_handshake(leaf, issuer, anchor, seed, 0, X509_SERVER_WRONG_HOST, 1);
+        x509_server_handshake(leaf, issuer, untrusted, seed, 0, X509_SERVER_UNTRUSTED, 0);
+        x509_server_handshake(leaf, issuer, anchor, seed, 0, X509_SERVER_MISSING_ISSUER, 0);
+        x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_NO_SIGNATURE, 0);
         X509 *rotated = make_cert(key, anchor, root_key, 27, now - 3600, now + 3600, san, "serverAuth");
         bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(8, 120);
         assert(cache);

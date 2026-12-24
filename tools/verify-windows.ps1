@@ -620,6 +620,20 @@ try {
     }
     "Windows TLS 1.3 intermediate CA, CA bundle, hashed directory and system trust rejection passed with $version"
 
+    # Both clients trust only the root, so the server must send the issuing intermediate.
+    Invoke-Checked $OpenSsl @('x509','-in','tls.pem','-outform','DER','-out','tls-server.der')
+    Invoke-Checked $OpenSsl @('x509','-in','cms-sign-issuer.pem','-outform','DER','-out','tls-issuer.der')
+    Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','cms-recipient.key','-outform','DER','-out','tls-server-key.der')
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'rsa-reference.port') 'rsa'
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'rsa')
+    Wait-Success $nativeServer
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'rsa-bhash.port') 'rsa'
+    $nativeServer = $listener.Process
+    Invoke-Checked $peer @('verify',"$($listener.Port)",'bhash')
+    Wait-Success $nativeServer
+    "Windows Bhash RSA-2048 TLS 1.3 server passed with OpenSSL and Bhash clients over loopback"
+
     Invoke-Checked $pki @('genrsa','-out','client.key','2048')
     Invoke-Checked $OpenSsl @('req','-new','-key','client.key','-subj','/CN=Windows mTLS Client',
         '-out','client.csr')
@@ -634,7 +648,6 @@ try {
     Invoke-Checked $OpenSsl @('x509','-req','-in','client.csr','-CA','cms-sign-issuer.pem',
         '-CAkey','cms-sign-issuer.key','-set_serial','11','-extfile','client.ext','-sha256','-days','1',
         '-outform','DER','-out','tls-client.der')
-    Invoke-Checked $OpenSsl @('x509','-in','cms-sign-issuer.pem','-outform','DER','-out','tls-issuer.der')
     Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','tls-client-key.der')
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','tls-client.sha256','tls-client.der')
     $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem','-Verify','3',

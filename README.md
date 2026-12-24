@@ -134,9 +134,10 @@ enabling 1-RTT application I/O. X.509 servers can require a client certificate,
 enable ticket resumption, or combine both. Both resumption modes can opt in
 to 0-RTT.
 
-1. Call `bhash_tls13_server_new_x509` with a leaf-first DER certificate array
-   and its matching raw 32-byte Ed25519 private seed. For external PSK, call
-   `bhash_tls13_server_new` with a provisioned 32-byte PSK and its binary
+1. For X.509, supply a leaf-first DER certificate array followed by the issuing
+   intermediates. Use `bhash_tls13_server_new_x509_rsa` for RSA-2048 or
+   `bhash_tls13_server_new_x509` for a raw 32-byte Ed25519 private seed.
+   For external PSK, call `bhash_tls13_server_new` with a provisioned 32-byte PSK and its binary
    identity. Both constructors take 64 fresh bytes from a trusted random
    source and two distinct memory BIOs.
 2. Feed client records into the input BIO and call `bhash_tls13_step`. Drain
@@ -146,12 +147,29 @@ to 0-RTT.
    and the handle is ready for encrypted reads and writes. On `-1`, the
    handshake has failed. The output BIO may contain a TLS alert.
 
-The X.509 constructor checks that the seed matches the leaf key, copies the
-certificate list, and uses Ed25519 for TLS `CertificateVerify`. Supply any
-intermediate certificates after the leaf. The peer verifies the chain and
-service identity against its own trust configuration. The server profile
-supports Ed25519 and SHA-256 with RSA PKCS #1 v1.5 certificate signatures and
-up to 16,000 bytes in the encoded certificate list.
+The RSA constructor accepts an unencrypted PKCS #1 or PKCS #8 DER private
+key matching the RSA-2048 leaf. It checks the key, certificate usage and
+chain linkage before accepting the connection. The chain uses SHA-256 with
+RSA PKCS #1 v1.5 certificate signatures. The server signs TLS
+`CertificateVerify` with `rsa_pss_rsae_sha256`. The client must allow both
+signature schemes. This profile supports up to 32 certificates of at most
+8192 bytes each and a private key of at most 8192 bytes.
+
+```c
+const bhash_tls13_der_certificate chain[] = {
+    {(uintptr_t)server_der, server_length},
+    {(uintptr_t)issuer_der, issuer_length}
+};
+bhash_tls13 server = bhash_tls13_server_new_x509_rsa(
+    (uintptr_t)chain, 2, (uintptr_t)key_der, key_length,
+    (uintptr_t)entropy, input, output);
+```
+
+The Ed25519 constructor checks the seed against the leaf key and uses
+Ed25519 for TLS `CertificateVerify`. It supports Ed25519 and SHA-256 with
+RSA PKCS #1 v1.5 certificate signatures. Both constructors copy the
+credentials during construction and limit the encoded list to 16,000 bytes.
+The peer verifies the chain and service identity against its own trust configuration.
 [TLS 1.3 certificate authentication](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4) ·
 [Ed25519](https://www.rfc-editor.org/rfc/rfc8032.html) ·
 [Ed25519 X.509 identifiers](https://www.rfc-editor.org/rfc/rfc8410.html)
@@ -192,7 +210,7 @@ ClientHello binder verifies. A retry discards in-flight early data.
 
 ### Mutual TLS
 
-1. Create an X.509 server with `bhash_tls13_server_new_x509`. Before processing
+1. Create an X.509 server using either certificate constructor. Before processing
    ClientHello, call `bhash_tls13_server_require_client_cert` with a trusted
    self-signed RSA CA in DER and the current trusted UTC Unix time in seconds.
 2. Configure the client to trust the Bhash server certificate's issuer and
@@ -966,6 +984,8 @@ TLS shutdown. The X.509 test verifies the server against a generated CA and
 checks that OpenSSL rejects a mismatched hostname. The mutual TLS test checks
 that Bhash rejects a missing client certificate and reports the SHA-256
 fingerprint of the authenticated client certificate.
+The RSA-2048 server test uses both Bhash and OpenSSL clients over loopback.
+Each trusts only the root and receives the issuing intermediate from the server.
 The reverse test requires the Bhash client to authenticate to an OpenSSL
 server that trusts only the root. The client supplies the intermediate, then
 resumes using a ticket. The test checks the server's HTTP report for session

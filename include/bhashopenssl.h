@@ -231,6 +231,17 @@ bhash_tls13 bhash_tls13_server_new_x509(uintptr_t certificates, int64_t certific
                                        uintptr_t ed25519_seed, uintptr_t entropy,
                                        bhash_bio input, bhash_bio output);
 /*
+ * RSA-2048 variant using rsa_pss_rsae_sha256 for TLS CertificateVerify.
+ * Pass a leaf-first chain with SHA-256/RSA PKCS #1 v1.5 certificate signatures
+ * and the matching unencrypted RSA private key in PKCS #8 or PKCS #1 DER.
+ * At most 32 certificates of up to 8192 bytes each, 16000 encoded list bytes
+ * overall, and 8192 key bytes. Inputs are copied during construction.
+ * Entropy, BIO ownership and failure behavior match bhash_tls13_server_new_x509.
+ */
+bhash_tls13 bhash_tls13_server_new_x509_rsa(uintptr_t certificates, int64_t certificate_count,
+                                           uintptr_t key_der, int64_t key_length, uintptr_t entropy,
+                                           bhash_bio input, bhash_bio output);
+/*
  * Creates an in-memory server ticket cache with 1 to 1024 entries and a
  * ticket lifetime of 1 to 604800 seconds. Returns zero on failure.
  */

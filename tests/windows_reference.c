@@ -220,7 +220,8 @@ _Noreturn void bhash_windows_reference_start(void)
         IMPORT(crypto_library, ERR_clear_error, void (*ERR_clear_error)(void));
         IMPORT(ssl_library, SSL_CTX_load_verify_file, int (*SSL_CTX_load_verify_file)(void *, const char *));
         IMPORT(ssl_library, SSL_CTX_set_verify, void (*SSL_CTX_set_verify)(void *, int, int (*)(int, void *)));
-        require(SSL_CTX_load_verify_file(context, "root.pem") == 1);
+        const char *trust = argv[4][0] == L'r' ? "cms-sign-ca.pem" : "root.pem";
+        require(SSL_CTX_load_verify_file(context, trust) == 1);
         SSL_CTX_set_verify(context, 1, NULL); // SSL_VERIFY_PEER
         unsigned port = parse_port(argv[3]);
         int mtls = argv[4][0] == L'm';

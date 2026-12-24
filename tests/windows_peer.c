@@ -205,6 +205,7 @@ _Noreturn void bhash_windows_peer_start(void)
     int server = argv[1][0] == L's';
     int mtls = server && argc == 3 && argv[2][0] == L'm';
     int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
+    int rsa = server && argc == 3 && argv[2][0] == L'r';
     int native_client = argv[1][0] == L'p';
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
@@ -217,7 +218,7 @@ _Noreturn void bhash_windows_peer_start(void)
         }
         require(port >= 1 && port <= 65535);
     } else {
-        require(argc == 2 || x509);
+        require(argc == 2 || x509 || rsa);
     }
     LocalFree(argv);
     static unsigned char certificate[16001];
@@ -294,6 +295,17 @@ _Noreturn void bhash_windows_peer_start(void)
                 for (unsigned long i = 0; i < length; i++)
                     rsa_key[i] = 0;
             }
+        } else if (rsa) {
+            static unsigned char leaf[8193], issuer[8193], rsa_key[8193];
+            const bhash_tls13_der_certificate server_chain[] = {
+                {(uintptr_t)leaf, read_fixture(L"tls-server.der", leaf, sizeof(leaf))},
+                {(uintptr_t)issuer, read_fixture(L"tls-issuer.der", issuer, sizeof(issuer))}
+            };
+            unsigned long length = read_fixture(L"tls-server-key.der", rsa_key, sizeof(rsa_key));
+            connection = bhash_tls13_server_new_x509_rsa((uintptr_t)server_chain, 2,
+                (uintptr_t)rsa_key, length, (uintptr_t)entropy, bio, bio);
+            for (unsigned long i = 0; i < length; i++)
+                rsa_key[i] = 0;
         } else if (x509)
             connection = bhash_tls13_server_new_x509((uintptr_t)&chain, 1,
                 (uintptr_t)(private_key + sizeof(ed25519_pkcs8_prefix)), (uintptr_t)entropy, bio, bio);
@@ -353,7 +365,7 @@ _Noreturn void bhash_windows_peer_start(void)
         read_prefix(connection, "ping", 4, stop);
         static const char reply[] = "windows-bhash-server\n";
         send_message(connection, reply, sizeof(reply) - 1, stop);
-    } else if (native_client) {
+    } else if (native_client || mode == L'b') {
         send_message(connection, "ping", 4, stop);
         read_prefix(connection, "windows-bhash-server", 20, stop);
     } else {
