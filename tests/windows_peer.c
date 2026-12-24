@@ -203,14 +203,17 @@ _Noreturn void bhash_windows_peer_start(void)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && argc >= 2);
     int server = argv[1][0] == L's';
-    int chain_server = server && argc == 3 && argv[2][0] == L'c';
-    int mtls = chain_server || (server && argc == 3 && argv[2][0] == L'm');
+    wchar_t profile = server && argc == 3 ? argv[2][0] : 0;
+    int store = profile == L'b' || profile == L'd' || profile == L'h' || profile == L's';
+    int chain_server = store || profile == L'c';
+    int mtls = chain_server || profile == L'm';
     int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
     int rsa = server && argc == 3 && argv[2][0] == L'r';
     int native_client = argv[1][0] == L'p';
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
-    int mutual_peer = mode == L'u' || mode == L'c';
+    int mutual_peer = mode == L'u' || mode == L'c' || mode == L't';
+    int reject_system = profile == L's' || mode == L't';
     unsigned port = 0;
     if (!server) {
         require(verify ? mode != 0 : argc == 3);
@@ -240,10 +243,10 @@ _Noreturn void bhash_windows_peer_start(void)
         for (size_t i = 0; i < sizeof(ed25519_pkcs8_prefix); i++)
             require(private_key[i] == ed25519_pkcs8_prefix[i]);
     }
-    if (mtls)
+    if (mtls && !store)
         client_ca_length = read_fixture(chain_server ? L"tls-root.der" : L"root.der", client_ca, sizeof(client_ca));
     if (mtls || mutual_peer || mode == L'a') {
-        const wchar_t *digest = chain_server || mode == L'c' || mode == L'a' ? L"tls-client.sha256" : L"client.sha256";
+        const wchar_t *digest = chain_server || mode == L'c' || mode == L't' || mode == L'a' ? L"tls-client.sha256" : L"client.sha256";
         require(read_fixture(digest, expected_fingerprint, sizeof(expected_fingerprint)) == sizeof(fingerprint));
     }
     uint64_t stop = GetTickCount64() + 15000;
@@ -326,7 +329,12 @@ _Noreturn void bhash_windows_peer_start(void)
             connection = bhash_tls13_new((uintptr_t)key, (uintptr_t)identity, sizeof(identity) - 1,
                                         (uintptr_t)entropy, bio, bio);
         require(connection != 0);
-        if (mtls)
+        if (store) {
+            const char *file = profile == L'b' ? "cms-sign-roots.pem" : profile == L'h' ? "root.pem" : NULL;
+            const char *directory = profile == L'd' || profile == L'h' ? "tls-roots" : NULL;
+            require(bhash_tls13_server_require_client_cert_store(connection, (uintptr_t)file,
+                (uintptr_t)directory, unix_time()) == 1);
+        } else if (mtls)
             require(bhash_tls13_server_require_client_cert(connection, (uintptr_t)client_ca,
                 client_ca_length, unix_time()) == 1);
         int result = establish(loop, connection, stop);
@@ -356,8 +364,25 @@ _Noreturn void bhash_windows_peer_start(void)
             bhash_epoll_free(loop);
             ExitProcess(0);
         }
-        if (result == 1)
+        if (reject_system && !server) {
+            require(result == 1);
+            // The client finishes its flight before the server rejects the chain.
+            unsigned char byte;
+            int64_t status;
+            while ((status = bhash_tls13_read(connection, (uintptr_t)&byte, 1)) == BHASH_TLS13_WANT_READ) {
+                require(GetTickCount64() < stop);
+                Sleep(1);
+            }
+            require(status == BHASH_TLS13_ERROR);
+            bhash_tls13_free(connection);
+            bhash_bio_free(bio);
+            bhash_epoll_free(loop);
+            ExitProcess(0);
+        }
+        if (result == 1) {
+            require(!reject_system);
             break;
+        }
         if (mtls) {
             require(result == BHASH_TLS13_ERROR);
             require(bhash_tls13_server_client_cert_sha256(connection, (uintptr_t)fingerprint) == 0);
@@ -379,6 +404,11 @@ _Noreturn void bhash_windows_peer_start(void)
         }
         bhash_tls13_free(connection);
         bhash_bio_free(bio);
+        if (reject_system) {
+            require(bhash_tcp_close(listener) == 1);
+            bhash_epoll_free(loop);
+            ExitProcess(0);
+        }
         require(server && GetTickCount64() < stop);
     }
     if (listener >= 0)

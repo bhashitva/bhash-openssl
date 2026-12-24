@@ -233,14 +233,46 @@ ClientHello binder verifies. A retry discards in-flight early data.
    `bhash_tls13_server_client_cert_sha256` to copy the authenticated leaf's
    SHA-256 fingerprint into a 32-byte buffer for application authorization.
 
-The server accepts up to 32 distinct certificates including the configured
-root. Each DER certificate is limited to 8,192 bytes, subject to the
-connection's shared 32 KiB handshake transcript limit.
+The server accepts up to 32 distinct certificates including the selected
+root. Each peer-supplied DER certificate is limited to 8,192 bytes, subject
+to the connection's shared 32 KiB handshake transcript limit.
+
+### Server trust stores for client certificates
+
+For multiple trusted CAs, call `bhash_tls13_server_require_client_cert_store`
+before the first handshake step. The two location arguments are optional
+NUL-terminated UTF-8 paths to a PEM CA bundle and an OpenSSL-style hashed
+CA directory. The server can use either location or both. For example,
+this server trusts the bundle and looks up additional roots by issuer name
+in the directory.
+
+```c
+if (!bhash_tls13_server_require_client_cert_store(server,
+        (uintptr_t)"client-roots.pem", (uintptr_t)"client-roots", unix_time)) {
+    bhash_tls13_free(server);
+    return 0;
+}
+```
+
+Pass zero for both paths to use system trust. Linux uses the standard CA
+bundles and `/etc/ssl/certs`. Windows checks the current user and local
+machine `ROOT` and `Disallowed` stores. Explicit paths replace these defaults.
+The server reads the bundle during configuration and looks up directory
+entries while verifying the chain. The peer supplies its intermediates.
+Use `bhash_tls13_server_request_client_cert_store` with the same paths and
+24 fresh random bytes for post-handshake authentication.
+
+For a bundle alone, tickets bind the client identity to the SHA-256 digest
+of the exact PEM bytes. Changing the bundle forces a full handshake.
+Directory and system trust can change between connections, so these modes
+require fresh client authentication and disable tickets and 0-RTT for that
+identity.
 
 For mTLS resumption, attach the same ticket cache or configure the same
 stateless ticket key, then configure the client CA on each connection before
-processing ClientHello. The ticket binds the authenticated leaf fingerprint to the exact client CA,
-server certificate chain, and ClientHello server name. After a successful
+processing ClientHello. The ticket binds the authenticated leaf fingerprint
+to the exact client CA or bundle, server certificate chain, and ClientHello
+server name. After a successful
 resumed handshake, the fingerprint API returns the original identity, and
 replacement tickets carry that same identity. Reapply application
 authorization to the fingerprint on each connection.
@@ -281,7 +313,8 @@ When server tickets are enabled, a successful post-handshake exchange queues
 a new ticket if the certificate validity window permits it. Drain the
 output BIO after reading the response so the client receives the ticket.
 Each ticket binds the fingerprint verified by that exchange to the exact
-client CA, server certificate chain, and ClientHello server name. Its lifetime
+client CA or bundle, server certificate chain, and ClientHello server name.
+Its lifetime
 is capped by the connection's existing deadline and the verified client path
 expiration dates. Earlier tickets retain the identity they had when issued.
 To resume with the post-handshake identity, use the same cache or stateless
@@ -995,7 +1028,9 @@ TLS shutdown. The X.509 test verifies the server against a generated CA and
 checks that OpenSSL rejects a mismatched hostname. The mutual TLS tests use
 RSA and Ed25519 client identities between Bhash peers and with OpenSSL in
 both directions. They check missing certificate rejection and the SHA-256
-fingerprint of the authenticated client certificate.
+fingerprint of the authenticated client certificate. The server tests use
+a direct CA, a PEM bundle, a hashed directory and both paths together.
+The Windows system-store test rejects the uninstalled test CA.
 The Bhash client verifies Ed25519 servers over loopback with both Bhash
 and OpenSSL, including RSA-issued and Ed25519-issued leaf certificates.
 The RSA-2048 server test uses both Bhash and OpenSSL clients over loopback.
@@ -1093,6 +1128,9 @@ intermediate-issued RSA and Ed25519 leaves. They check leaf fingerprints,
 encrypted data exchange and ticket expiry. Negative cases cover missing
 certificates, untrusted issuers, invalid signatures, expired intermediates,
 path length violations and invalid key usage or extended key usage.
+Server trust-store tests exercise both clients with bundled and hashed roots,
+bundle replacement at the same path, and removal of a directory entry.
+The Linux syscall fixture supplies a test CA to the system bundle lookup.
 The mTLS resumption tests confirm that OpenSSL can reuse a ticket without
 presenting a fresh client certificate, that Bhash restores the original
 fingerprint on resumed connections and replacements, and that a reused ticket,

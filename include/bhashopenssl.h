@@ -385,6 +385,14 @@ int64_t bhash_tls13_server_set_early_data(bhash_tls13 server, int64_t limit);
 int64_t bhash_tls13_server_require_client_cert(bhash_tls13 server, uintptr_t ca_der,
                                                int64_t ca_length, int64_t unix_time);
 /*
+ * As above, using NUL-terminated UTF-8 paths to a PEM CA bundle, an
+ * OpenSSL-style hashed CA directory, or both. Pass zero for both to use
+ * system trust. A bundle alone supports tickets scoped to its exact bytes.
+ * Directory and system trust require a fresh handshake on each connection.
+ */
+int64_t bhash_tls13_server_require_client_cert_store(bhash_tls13 server, uintptr_t ca_file,
+                                                     uintptr_t ca_path, int64_t unix_time);
+/*
  * Copy 32 bytes of SHA-256 over the authenticated leaf's DER. Returns 1
  * after a full or resumed mTLS handshake or successful post-handshake
  * authentication, or 0 without writing otherwise.
@@ -415,6 +423,10 @@ int64_t bhash_tls13_server_post_handshake_auth_status(bhash_tls13 server);
 int64_t bhash_tls13_server_request_client_cert(bhash_tls13 server, uintptr_t ca_der,
                                                int64_t ca_length, int64_t unix_time,
                                                uintptr_t entropy);
+/* As above, with the same trust locations as server_require_client_cert_store. */
+int64_t bhash_tls13_server_request_client_cert_store(bhash_tls13 server, uintptr_t ca_file,
+                                                     uintptr_t ca_path, int64_t unix_time,
+                                                     uintptr_t entropy);
 /*
  * Copy the 32-byte fingerprint inherited from the original client certificate
  * when mTLS resumption accepted early data. This can return 1 before Finished.

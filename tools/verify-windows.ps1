@@ -696,20 +696,24 @@ try {
         Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','client-key.der')
         Invoke-Checked $OpenSsl @('x509','-in','client.pem','-outform','DER','-out','client.der')
         Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','client.sha256','client.der')
-        foreach ($profile in 'mtls','chain') {
+        foreach ($profile in 'mtls','chain','bundle','directory','hybrid','system') {
             $listener = Start-BhashListener $peer $stage (Join-Path $stage "$profile-$algorithm.port") $profile
             $nativeServer = $listener.Process
             "Testing $algorithm $profile with the OpenSSL client"
-            Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",$profile)
+            $referenceMode = if ($profile -in 'mtls','system') { $profile } else { 'chain' }
+            Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",$referenceMode)
             Wait-Success $nativeServer
-            "$version passed $algorithm $profile client authentication, missing certificate rejection and fingerprint verification"
 
             $listener = Start-BhashListener $peer $stage (Join-Path $stage "peer-$profile-$algorithm.port") $profile
             $nativeServer = $listener.Process
-            $mode = if ($profile -eq 'chain') { 'chain' } else { 'user-cert' }
+            $mode = if ($profile -eq 'mtls') { 'user-cert' } elseif ($profile -eq 'system') { 'trust-rejection' } else { 'chain' }
             Invoke-Checked $peer @('verify',"$($listener.Port)",$mode)
             Wait-Success $nativeServer
-            "Windows Bhash peers passed $algorithm $profile client authentication and fingerprint checks over loopback"
+            if ($profile -eq 'system') {
+                "Windows system trust rejected the uninstalled $algorithm client CA with both clients"
+            } else {
+                "Windows Bhash server verified $algorithm client authentication and fingerprints using $profile with Bhash and $version"
+            }
         }
     }
 

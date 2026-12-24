@@ -2323,11 +2323,32 @@ static void reject_mutual_tls_replay(const bhash_tls13_der_certificate *chain,
     bhash_bio_free(output);
 }
 
+struct ca_locations {
+    const char *file;
+    const char *directory;
+};
+
+static void require_client_identity(bhash_tls13 server, uintptr_t ca, int length,
+                                    time_t now, const struct ca_locations *store)
+{
+    if (store) {
+        assert(!bhash_tls13_server_require_client_cert_store(server, (uintptr_t)"", 0, now));
+        assert(!bhash_tls13_server_require_client_cert_store(server, 0, (uintptr_t)"", now));
+        assert(!bhash_tls13_server_require_client_cert_store(server, (uintptr_t)store->file,
+                                                            (uintptr_t)store->directory, -1));
+        assert(bhash_tls13_server_require_client_cert_store(server, (uintptr_t)store->file,
+                                                           (uintptr_t)store->directory, now) == 1);
+        assert(!bhash_tls13_server_require_client_cert(server, ca, length, now));
+    } else {
+        assert(bhash_tls13_server_require_client_cert(server, ca, length, now) == 1);
+    }
+}
+
 static SSL_SESSION *mutual_tls_chain_handshake(X509 *server_leaf, X509 *server_ca,
                                         const unsigned char seed[32], X509 *client_ca,
                                         X509 *client_leaf, EVP_PKEY *client_key,
                                         time_t verify_time, X509 *sent_issuer, int expected_alert,
-                                        const struct mutual_tls_ticket *ticket)
+                                        const struct mutual_tls_ticket *ticket, const struct ca_locations *store)
 {
     unsigned char *leaf_der = NULL, *ca_der = NULL;
     int leaf_length = i2d_X509(server_leaf, &leaf_der);
@@ -2347,7 +2368,7 @@ static SSL_SESSION *mutual_tls_chain_handshake(X509 *server_leaf, X509 *server_c
         enable_mutual_tls_tickets(server, ticket);
         assert(bhash_tls13_server_set_early_data(server, ticket->early_limit) == 1);
     }
-    assert(bhash_tls13_server_require_client_cert(server, (uintptr_t)ca_der, ca_length, verify_time) == 1);
+    require_client_identity(server, (uintptr_t)ca_der, ca_length, verify_time, store);
     if (ticket && send_ca) {
         enable_mutual_tls_tickets(server, ticket);
         assert(bhash_tls13_server_set_early_data(server, ticket->early_limit) == 1);
@@ -2528,7 +2549,7 @@ static SSL_SESSION *mutual_tls_handshake(X509 *server_leaf, X509 *server_ca,
                                         const struct mutual_tls_ticket *ticket)
 {
     return mutual_tls_chain_handshake(server_leaf, server_ca, seed, client_ca, client_leaf,
-                                      client_key, verify_time, send_ca ? client_ca : NULL, expected_alert, ticket);
+                                      client_key, verify_time, send_ca ? client_ca : NULL, expected_alert, ticket, NULL);
 }
 
 struct post_auth_requests {
@@ -2643,8 +2664,19 @@ static void post_auth_handshake(SSL_CTX *ctx, const bhash_tls13_der_certificate 
             assert(SSL_use_certificate(client, second_leaf) == 1 && SSL_check_private_key(client) == 1);
             random_bytes(request_entropy, sizeof(request_entropy));
         }
-        assert(bhash_tls13_server_request_client_cert(server, (uintptr_t)ca_der, ca_length,
-                                                     now, (uintptr_t)request_entropy) == 1);
+        if (round == 0 || tickets) {
+            assert(bhash_tls13_server_request_client_cert(server, (uintptr_t)ca_der, ca_length,
+                                                         now, (uintptr_t)request_entropy) == 1);
+        } else {
+            char path[] = "build/client-pha.XXXXXX";
+            int fd = mkstemp(path);
+            assert(fd >= 0);
+            FILE *file = fdopen(fd, "w");
+            assert(file && PEM_write_X509(file, client_ca) && fclose(file) == 0);
+            assert(bhash_tls13_server_request_client_cert_store(server, (uintptr_t)path, 0,
+                                                               now, (uintptr_t)request_entropy) == 1);
+            assert(unlink(path) == 0);
+        }
         assert(bhash_tls13_server_post_handshake_auth_status(server) == BHASH_TLS13_POST_HANDSHAKE_AUTH_PENDING);
         assert(bhash_tls13_server_request_client_cert(server, (uintptr_t)ca_der, ca_length,
                                                      now, (uintptr_t)request_entropy) == 0);
@@ -2757,6 +2789,9 @@ static void post_auth_checks(X509 *server_leaf, X509 *server_ca, const unsigned 
     X509_free(ed_leaf);
     EVP_PKEY_free(ed_key);
     X509 *second = make_cert(client_key, client_ca, ca_key, 36, now - 600, now + 600, NULL, "clientAuth");
+    // Switch to a PEM bundle on the second request, with the same trusted CA.
+    post_auth_handshake(ctx, &chain, seed, client_ca, client_leaf, second, client_key, NULL,
+                        now, 1, 0, NULL, NULL, NULL, NULL);
     bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(24, 3600);
     assert(cache);
     const struct mutual_tls_ticket stateful = {.cache = cache};
@@ -4207,7 +4242,8 @@ static void transfer_bhash(bhash_bio output, bhash_bio input)
 }
 
 static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509 *client_leaf, int send_issuer,
-                            const unsigned char *key, int key_length, EVP_PKEY *client_key, time_t now)
+                            const unsigned char *key, int key_length, EVP_PKEY *client_key, time_t now,
+                            const struct ca_locations *store)
 {
     unsigned char *leaf_der = NULL, *issuer_der = NULL, *anchor_der = NULL, *client_der = NULL;
     unsigned char *client_private = NULL;
@@ -4228,7 +4264,8 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
     bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(4, 300);
     assert(cache);
     bhash_tls13_session ticket = 0;
-    for (int round = 0; round < 3; round++) {
+    int resumable = !store || (store->file && !store->directory);
+    for (int round = 0; round < (resumable ? 3 : 2); round++) {
         bhash_bio si = bhash_bio_new(), so = bhash_bio_new(), ci = bhash_bio_new(), co = bhash_bio_new();
         assert(si && so && ci && co);
         random_bytes(entropy, sizeof(entropy));
@@ -4244,7 +4281,7 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
             client = bhash_tls13_new_x509((uintptr_t)anchor_der, anchor_size, (uintptr_t)dns,
                 sizeof(dns) - 1, now, (uintptr_t)entropy, ci, co);
         } else {
-            assert(bhash_tls13_server_require_client_cert(server, (uintptr_t)anchor_der, anchor_size, now));
+            require_client_identity(server, (uintptr_t)anchor_der, anchor_size, now, store);
             assert(bhash_tls13_server_enable_resumption(server, cache));
             if (round == 1) {
                 client = bhash_tls13_new_x509_ex((uintptr_t)anchor_der, anchor_size, (uintptr_t)dns,
@@ -4287,7 +4324,7 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
         assert(bhash_tls13_read(client, (uintptr_t)received, sizeof(received)) == sizeof(received));
         assert(memcmp(received, message, sizeof(received)) == 0);
         ticket = bhash_tls13_take_session(client);
-        assert((ticket != 0) == (round != 0));
+        assert((ticket != 0) == (round != 0 && resumable));
         bhash_tls13_free(client);
         bhash_tls13_free(server);
         bhash_bio_free(ci);
@@ -4334,7 +4371,7 @@ static void rsa_server_checks(X509 *issuer, X509 *anchor, EVP_PKEY *issuer_key, 
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_RETRY, 0);
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_SIGNATURE, 0);
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_CERT_SIGNATURE, 0);
-    certificate_peer_checks(leaf, issuer, anchor, client_leaf, 0, pkcs8, wrapped_size, client_key, now);
+    certificate_peer_checks(leaf, issuer, anchor, client_leaf, 0, pkcs8, wrapped_size, client_key, now, NULL);
     OPENSSL_clear_free(pkcs1, size);
     OPENSSL_clear_free(pkcs8, wrapped_size);
     OPENSSL_clear_free(wrong_key, wrong_size);
@@ -4344,6 +4381,59 @@ static void rsa_server_checks(X509 *issuer, X509 *anchor, EVP_PKEY *issuer_key, 
     X509_free(leaf);
     EVP_PKEY_free(key);
     puts("RSA-2048 TLS server passed OpenSSL RSA-PSS and Bhash peer mTLS, retry and resumption checks");
+}
+
+static void server_trust_checks(X509 *direct, X509 *server_leaf, X509 *issuer, X509 *root, X509 *other,
+                                const unsigned char seed[32], X509 *client_leaf, EVP_PKEY *client_key,
+                                time_t now)
+{
+    char directory[] = "build/client-trust.XXXXXX";
+    assert(mkdtemp(directory));
+    char bundle[128], wrong[128], hashed[128];
+    snprintf(bundle, sizeof(bundle), "%s/roots.pem", directory);
+    snprintf(wrong, sizeof(wrong), "%s/other.pem", directory);
+    snprintf(hashed, sizeof(hashed), "%s/%08lx.0", directory, X509_subject_name_hash(root));
+    FILE *pem = fopen(bundle, "w");
+    assert(pem && PEM_write_X509(pem, other) && PEM_write_X509(pem, root) && !fclose(pem));
+    pem = fopen(wrong, "w");
+    assert(pem && PEM_write_X509(pem, other) && !fclose(pem));
+    pem = fopen(hashed, "w");
+    assert(pem && PEM_write_X509(pem, root) && !fclose(pem));
+
+    const struct ca_locations stores[] = {{bundle, NULL}, {NULL, directory}, {wrong, directory}};
+    for (size_t i = 0; i < sizeof(stores) / sizeof(stores[0]); i++) {
+        certificate_peer_checks(server_leaf, issuer, root, client_leaf, 1, seed, 0, client_key, now, &stores[i]);
+        mutual_tls_chain_handshake(direct, root, seed, root, client_leaf, client_key,
+                                   now, issuer, 0, NULL, &stores[i]);
+    }
+
+    // Only the bundle can safely scope a ticket. Replacing its contents at the same
+    // path must force a full handshake, even when the client offers the old ticket.
+    bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(4, 300);
+    assert(cache);
+    struct mutual_tls_ticket attempt = {.cache = cache};
+    SSL_SESSION *ticket = mutual_tls_chain_handshake(direct, root, seed, root, client_leaf, client_key,
+                                                     now, issuer, 0, &attempt, &stores[0]);
+    assert(ticket);
+    attempt.offered = ticket;
+    attempt.resumed_leaf = client_leaf;
+    SSL_SESSION_free(mutual_tls_chain_handshake(direct, root, seed, root, NULL, NULL,
+                                                now, NULL, 0, &attempt, &stores[0]));
+    assert(rename(wrong, bundle) == 0);
+    attempt.resumed_leaf = NULL;
+    mutual_tls_chain_handshake(direct, root, seed, root, client_leaf, client_key, now, issuer,
+                               SSL_R_SSLV3_ALERT_BAD_CERTIFICATE, &attempt, &stores[0]);
+    SSL_SESSION_free(ticket);
+    attempt.offered = NULL;
+    attempt.expect_no_ticket = 1;
+    mutual_tls_chain_handshake(direct, root, seed, root, client_leaf, client_key, now, issuer,
+                               0, &attempt, &stores[1]);
+    assert(unlink(hashed) == 0);
+    mutual_tls_chain_handshake(direct, root, seed, root, client_leaf, client_key, now, issuer,
+                               SSL_R_SSLV3_ALERT_BAD_CERTIFICATE, NULL, &stores[1]);
+    bhash_tls13_server_sessions_free(cache);
+    assert(unlink(bundle) == 0 && rmdir(directory) == 0);
+    puts("Bhash server mTLS CA bundle, directory, combined trust and ticket scope passed");
 }
 
 static void x509_server_checks(int native_only)
@@ -4390,14 +4480,14 @@ static void x509_server_checks(int native_only)
     rsa_server_checks(issuer, anchor, issuer_key, root_key, now);
     X509 *client_leaf = make_cert(issuer_key, anchor, root_key, 65, now - 3600, now + 3600,
                                   NULL, "clientAuth");
-    certificate_peer_checks(leaf, issuer, anchor, client_leaf, 0, seed, 0, issuer_key, now);
+    certificate_peer_checks(leaf, issuer, anchor, client_leaf, 0, seed, 0, issuer_key, now, NULL);
     X509_free(client_leaf);
     EVP_PKEY *ed_client_key = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519");
     assert(ed_client_key);
     X509 *rsa_issued = make_cert(ed_client_key, anchor, root_key, 69, now - 3600, now + 900, NULL, "clientAuth");
     X509 *ed_issued = make_cert(ed_client_key, ed_anchor, ed_ca_key, 70, now - 3600, now + 900, NULL, "clientAuth");
-    certificate_peer_checks(leaf, issuer, anchor, rsa_issued, 0, seed, 0, ed_client_key, now);
-    certificate_peer_checks(ed_leaf, ed_anchor, ed_anchor, ed_issued, 0, seed, 0, ed_client_key, now);
+    certificate_peer_checks(leaf, issuer, anchor, rsa_issued, 0, seed, 0, ed_client_key, now, NULL);
+    certificate_peer_checks(ed_leaf, ed_anchor, ed_anchor, ed_issued, 0, seed, 0, ed_client_key, now, NULL);
     puts("Bhash peer Ed25519 mTLS passed with RSA and Ed25519 issuers, retry and resumption");
     if (native_only) {
         mutual_tls_handshake(direct, anchor, seed, anchor, rsa_issued, ed_client_key, now, 0, 0, NULL);
@@ -4432,36 +4522,38 @@ static void x509_server_checks(int native_only)
     client_auth_handshake(anchor, ed_issuer, mixed, key, mixed_client, ed_client_key, now, AUTH_RETRY);
     EVP_PKEY *rsa_client_key = rsa_key(2048);
     X509 *rsa_client = make_cert(rsa_client_key, issuer, issuer_key, 74, now - 3600, now + 900, NULL, "clientAuth");
-    certificate_peer_checks(leaf, issuer, anchor, rsa_client, 1, seed, 0, rsa_client_key, now);
-    certificate_peer_checks(mixed, ed_issuer, anchor, mixed_client, 1, seed, 0, ed_client_key, now);
+    certificate_peer_checks(leaf, issuer, anchor, rsa_client, 1, seed, 0, rsa_client_key, now, NULL);
+    certificate_peer_checks(mixed, ed_issuer, anchor, mixed_client, 1, seed, 0, ed_client_key, now, NULL);
     if (native_only) {
-        mutual_tls_chain_handshake(direct, anchor, seed, anchor, rsa_client, rsa_client_key, now, issuer, 0, NULL);
-        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, ed_issuer, 0, NULL);
+        server_trust_checks(direct, leaf, issuer, anchor, untrusted, seed, rsa_client, rsa_client_key, now);
+        server_trust_checks(direct, mixed, ed_issuer, anchor, untrusted, seed, mixed_client, ed_client_key, now);
+        mutual_tls_chain_handshake(direct, anchor, seed, anchor, rsa_client, rsa_client_key, now, issuer, 0, NULL, NULL);
+        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, ed_issuer, 0, NULL, NULL);
         const int bad_cert = SSL_R_SSLV3_ALERT_BAD_CERTIFICATE;
-        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, NULL, bad_cert, NULL);
-        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, issuer, bad_cert, NULL);
-        mutual_tls_chain_handshake(direct, anchor, seed, untrusted, mixed_client, ed_client_key, now, ed_issuer, bad_cert, NULL);
+        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, NULL, bad_cert, NULL, NULL);
+        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, issuer, bad_cert, NULL, NULL);
+        mutual_tls_chain_handshake(direct, anchor, seed, untrusted, mixed_client, ed_client_key, now, ed_issuer, bad_cert, NULL, NULL);
         X509 *invalid_issuer = X509_dup(ed_issuer);
         assert(invalid_issuer && X509_sign(invalid_issuer, issuer_key, EVP_sha256()) > 0);
-        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, invalid_issuer, bad_cert, NULL);
+        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, invalid_issuer, bad_cert, NULL, NULL);
         X509_free(invalid_issuer);
         invalid_issuer = X509_dup(ed_issuer);
         assert(invalid_issuer);
         add_extension(invalid_issuer, anchor, NID_ext_key_usage, "serverAuth");
         assert(X509_sign(invalid_issuer, root_key, EVP_sha256()) > 0);
-        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, invalid_issuer, bad_cert, NULL);
+        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, invalid_issuer, bad_cert, NULL, NULL);
         X509_free(invalid_issuer);
         invalid_issuer = X509_dup(ed_issuer);
         assert(invalid_issuer);
         replace_extension(invalid_issuer, anchor, NID_key_usage, "critical,digitalSignature");
         assert(X509_sign(invalid_issuer, root_key, EVP_sha256()) > 0);
-        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, invalid_issuer, bad_cert, NULL);
+        mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, invalid_issuer, bad_cert, NULL, NULL);
         X509_free(invalid_issuer);
         X509 *limited_root = X509_dup(anchor);
         assert(limited_root);
         replace_extension(limited_root, limited_root, NID_basic_constraints, "critical,CA:TRUE,pathlen:0");
         assert(X509_sign(limited_root, root_key, EVP_sha256()) > 0);
-        mutual_tls_chain_handshake(direct, anchor, seed, limited_root, mixed_client, ed_client_key, now, ed_issuer, bad_cert, NULL);
+        mutual_tls_chain_handshake(direct, anchor, seed, limited_root, mixed_client, ed_client_key, now, ed_issuer, bad_cert, NULL, NULL);
         X509_free(limited_root);
         X509 *short_issuer = X509_dup(ed_issuer);
         assert(short_issuer && ASN1_TIME_set(X509_getm_notAfter(short_issuer), now + 120));
@@ -4470,15 +4562,32 @@ static void x509_server_checks(int native_only)
         assert(cache);
         struct mutual_tls_ticket attempt = {.cache = cache};
         SSL_SESSION *ticket = mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client,
-                                                          ed_client_key, now, short_issuer, 0, &attempt);
+                                                          ed_client_key, now, short_issuer, 0, &attempt, NULL);
         assert(ticket && SSL_SESSION_get_ticket_lifetime_hint(ticket) <= 120);
         SSL_SESSION_free(ticket);
         bhash_tls13_server_sessions_free(cache);
         mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key,
-                                   now + 121, short_issuer, bad_cert, NULL);
+                                   now + 121, short_issuer, bad_cert, NULL, NULL);
         X509_free(short_issuer);
         puts("OpenSSL client RSA and Ed25519 intermediate mTLS, trust, purpose, path length and expiry passed");
     }
+#ifdef BHASH_TEST_WRAP_SYSCALL
+    char fixture[] = "build/client-system.XXXXXX";
+    int fd = mkstemp(fixture);
+    assert(fd >= 0);
+    FILE *pem = fdopen(fd, "w");
+    assert(pem && PEM_write_X509(pem, anchor) && fclose(pem) == 0);
+    system_ca_fixture = fixture;
+    const struct ca_locations system = {0};
+    certificate_peer_checks(leaf, issuer, anchor, rsa_client, 1, seed, 0, rsa_client_key, now, &system);
+    mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, ed_issuer,
+                               0, NULL, &system);
+    system_ca_fixture = NULL;
+    assert(unlink(fixture) == 0);
+    mutual_tls_chain_handshake(direct, anchor, seed, anchor, mixed_client, ed_client_key, now, ed_issuer,
+                               SSL_R_SSLV3_ALERT_BAD_CERTIFICATE, NULL, &system);
+    puts("Bhash server mTLS system trust and untrusted root rejection passed");
+#endif
     X509_free(rsa_client);
     EVP_PKEY_free(rsa_client_key);
     puts("Bhash peer RSA and Ed25519 intermediate mTLS, retry and resumption passed");
