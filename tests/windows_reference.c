@@ -361,12 +361,13 @@ _Noreturn void bhash_windows_reference_start(void)
             require(SSL_ctrl(client, SET_STATUS_TYPE, OCSP_TYPE, NULL) == 1);
         if (alpn) {
             static const unsigned char offered[] = "\x08http/1.1\x02h2";
-            IMPORT(ssl_library, SSL_set_alpn_protos, int (*)(void *, const unsigned char *, unsigned int));
+            IMPORT(ssl_library, SSL_set_alpn_protos, int (*SSL_set_alpn_protos)(void *, const unsigned char *, unsigned int));
             require(SSL_set_alpn_protos(client, offered, sizeof(offered) - 1) == 0);
         }
         exchange_loopback(ssl_library, client, port, "server.example.test", check);
         if (alpn) {
-            IMPORT(ssl_library, SSL_get0_alpn_selected, void (*)(const void *, const unsigned char **, unsigned int *));
+            IMPORT(ssl_library, SSL_get0_alpn_selected,
+                   void (*SSL_get0_alpn_selected)(const void *, const unsigned char **, unsigned int *));
             const unsigned char *name = NULL;
             unsigned int length = 0;
             SSL_get0_alpn_selected(client, &name, &length);
