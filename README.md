@@ -1214,6 +1214,44 @@ public key, including curve point validity for EC and Ed25519. Use
 with `-text_pub` for public details or `-text` to include private
 components. A failed check returns a nonzero exit status.
 
+## File digests and signatures
+
+`bhash-openssl dgst` reads files in 32 KiB chunks. With no filenames it
+reads stdin. The default is SHA-256 with hexadecimal output. Use
+`-sha384` or `-sha512` to select another digest. Use `-c` for
+colon-separated hex, `-r` for checksum-first lines, or `-binary`
+for raw bytes. When you give multiple files, the command produces one
+digest per file in argument order.
+
+```sh
+bhash-openssl dgst -sha384 report.txt
+bhash-openssl dgst -sha512 -r report.txt notes.txt
+bhash-openssl dgst -sha256 -binary -out report.sha256 report.txt
+bhash-openssl dgst -sha256 -mac HMAC -macopt hexkey:000102ff report.txt
+```
+
+HMAC supports all three digests. Use `-hmac` with a text key or
+`-mac HMAC -macopt hexkey:...` with hexadecimal bytes. The example
+uses a public test key. Command-line keys can appear in shell history
+and process listings.
+
+For detached signatures, use SHA-256 with RSA-2048 PKCS#1 v1.5 or
+ECDSA P-256. Signing defaults to binary output. Use a private key
+with `-sign` and a public key with `-verify`. To verify using the
+private key, use `-prverify`. Keys default to PEM. Use `-keyform DER`
+for DER keys. A signature operation takes one file or stdin.
+
+```sh
+bhash-openssl dgst -sha256 -sign ec.pem -out report.sig report.txt
+bhash-openssl dgst -sha256 -verify ec-public.der -keyform DER \
+    -signature report.sig report.txt
+```
+
+Verification returns zero on success and a nonzero status on failure.
+Use `-out` with a new filename. The command writes the result only
+after all inputs have been read successfully. Run `dgst -help` for
+the supported options.
+
 ## Certificate authority CLI
 
 Build the Linux x86-64 `bhash-openssl` executable with the same toolchain as
