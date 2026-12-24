@@ -318,6 +318,49 @@ trap 'rm -rf -- "$stage"' EXIT
     cmp cms-sign.plain cms-sign-noattr.dec
     echo 'CMS signers with certfile intermediates interoperated with OpenSSL in DER, PEM and S/MIME'
 
+    : > cms-crl-index.txt
+    for ca in cms-sign-ca cms-sign-ca2 cms-sign-issuer cms-sign-issuer2; do
+        cakey="$ca.key"
+        if [[ $ca == cms-sign-ca ]]; then cakey=cms-unlisted.key; fi
+        "$pki" crl -CA "$ca.pem" -CAkey "$cakey" -out "$ca-bhash.crl"
+        printf '%s\n' '[ca]' 'default_ca = issuer' '[issuer]' 'database = cms-crl-index.txt' \
+            "certificate = $ca.pem" "private_key = $cakey" 'default_md = sha256' 'default_crl_days = 1' > cms-crl.cnf
+        "$reference" ca -config cms-crl.cnf -gencrl -out "$ca-openssl.crl"
+    done
+    cat cms-sign-roots.pem cms-sign-{ca,ca2,issuer,issuer2}-bhash.crl > cms-crl-bhash.pem
+    cat cms-sign-roots.pem cms-sign-{ca,ca2,issuer,issuer2}-openssl.crl > cms-crl-openssl.pem
+    verified=(cms -verify -binary -inform DER -content cms-sign.plain)
+    "$reference" "${verified[@]}" -out cms-crl-reference.dec -CAfile cms-crl-bhash.pem -crl_check_all -in cms-sign-DER-detached-bhash
+    cmp cms-sign.plain cms-crl-reference.dec
+    "$pki" "${verified[@]}" -out cms-crl.dec -CAfile cms-crl-openssl.pem -crl_check_all -in cms-sign-DER-detached-openssl
+    cmp cms-sign.plain cms-crl.dec
+
+    "$pki" crl -CA cms-sign-issuer2.pem -CAkey cms-sign-issuer2.key -revoke cms-signer2.pem -out cms-crl-revoked-signer.crl
+    "$pki" crl -CA cms-sign-ca2.pem -CAkey cms-sign-ca2.key -revoke cms-sign-issuer2.pem -out cms-crl-revoked-issuer.crl
+    cat cms-sign-{ca,ca2,issuer}-openssl.crl cms-crl-revoked-signer.crl > cms-crl-signer.crl
+    cat cms-sign-{ca,issuer,issuer2}-openssl.crl cms-crl-revoked-issuer.crl > cms-crl-issuer.crl
+    cat cms-sign-{issuer,issuer2}-openssl.crl > cms-crl-missing-issuer.crl
+    "$reference" crl -in cms-sign-issuer2-openssl.crl -badsig -out cms-crl-badsig.crl
+    cat cms-sign-{ca,ca2,issuer}-openssl.crl cms-crl-badsig.crl > cms-crl-invalid.crl
+    "$reference" ca -config cms-crl.cnf -gencrl -crl_lastupdate 20000101000000Z \
+        -crl_nextupdate 20000102000000Z -out cms-crl-expired.crl
+    cat cms-sign-{ca,ca2,issuer}-openssl.crl cms-crl-expired.crl > cms-crl-stale.crl
+    for kind in signer issuer missing-issuer invalid stale; do
+        cat cms-sign-roots.pem "cms-crl-$kind.crl" > "cms-crl-$kind.pem"
+        if "$reference" "${verified[@]}" -out cms-crl-reference.dec -CAfile "cms-crl-$kind.pem" \
+               -crl_check_all -in cms-sign-DER-detached-bhash ||
+           "$pki" "${verified[@]}" -out cms-crl.dec -CAfile cms-sign-roots.pem -CRLfile "cms-crl-$kind.crl" \
+               -crl_check_all -in cms-sign-DER-detached-openssl; then
+            echo "CMS verification accepted the $kind CRL case" >&2
+            exit 1
+        fi
+        cmp cms-sign.plain cms-crl.dec
+    done
+    "$pki" "${verified[@]}" -out cms-crl.dec -CAfile cms-sign-roots.pem -CRLfile cms-crl-missing-issuer.crl \
+        -crl_check -in cms-sign-DER-detached-openssl
+    cmp cms-sign.plain cms-crl.dec
+    echo 'CMS CRL checks interoperated with OpenSSL and rejected revoked signers and intermediate CAs'
+
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048
         [[ $(stat -c %a "$name.key") == 600 ]]

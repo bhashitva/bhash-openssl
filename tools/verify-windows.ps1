@@ -386,6 +386,59 @@ try {
     Assert-Condition ((Get-FileHash cms-sign-noattr.dec).Hash -eq $signedHash) 'CMS verification failure changed the output.'
     'Windows CMS signers with certfile intermediates interoperated with OpenSSL in DER, PEM and S/MIME'
 
+    New-Item -ItemType File -Path cms-crl-index.txt | Out-Null
+    foreach ($ca in 'cms-sign-ca','cms-sign-ca2','cms-sign-issuer','cms-sign-issuer2') {
+        $caKey = "$ca.key"
+        if ($ca -eq 'cms-sign-ca') { $caKey = 'cms-unlisted.key' }
+        Invoke-Checked $pki @('crl','-CA',"$ca.pem",'-CAkey',$caKey,'-out',"$ca-bhash.crl")
+        @('[ca]','default_ca = issuer','[issuer]','database = cms-crl-index.txt',
+            "certificate = $ca.pem","private_key = $caKey",'default_md = sha256',
+            'default_crl_days = 1') | Set-Content -Encoding ascii cms-crl.cnf
+        Invoke-Checked $OpenSsl @('ca','-config','cms-crl.cnf','-gencrl','-out',"$ca-openssl.crl")
+    }
+    foreach ($tool in 'bhash','openssl') {
+        Get-Content cms-sign-roots.pem,"cms-sign-ca-$tool.crl","cms-sign-ca2-$tool.crl",
+            "cms-sign-issuer-$tool.crl","cms-sign-issuer2-$tool.crl" | Set-Content -Encoding ascii "cms-crl-$tool.pem"
+    }
+    $verifyCrl = @('cms','-verify','-binary','-inform','DER','-content','cms-sign.plain')
+    Invoke-Checked $OpenSsl ($verifyCrl + @('-out','cms-crl-reference.dec','-CAfile','cms-crl-bhash.pem',
+        '-crl_check_all','-in','cms-sign-DER-detached-bhash'))
+    Assert-Condition ((Get-FileHash cms-crl-reference.dec).Hash -eq $signedHash) 'OpenSSL CRL verification differed.'
+    Invoke-Checked $pki ($verifyCrl + @('-out','cms-crl.dec','-CAfile','cms-crl-openssl.pem',
+        '-crl_check_all','-in','cms-sign-DER-detached-openssl'))
+    Assert-Condition ((Get-FileHash cms-crl.dec).Hash -eq $signedHash) 'Bhash CRL verification differed.'
+
+    Invoke-Checked $pki @('crl','-CA','cms-sign-issuer2.pem','-CAkey','cms-sign-issuer2.key',
+        '-revoke','cms-signer2.pem','-out','cms-crl-revoked-signer.crl')
+    Invoke-Checked $pki @('crl','-CA','cms-sign-ca2.pem','-CAkey','cms-sign-ca2.key',
+        '-revoke','cms-sign-issuer2.pem','-out','cms-crl-revoked-issuer.crl')
+    Get-Content cms-sign-ca-openssl.crl,cms-sign-ca2-openssl.crl,cms-sign-issuer-openssl.crl,cms-crl-revoked-signer.crl |
+        Set-Content -Encoding ascii cms-crl-signer.crl
+    Get-Content cms-sign-ca-openssl.crl,cms-sign-issuer-openssl.crl,cms-sign-issuer2-openssl.crl,cms-crl-revoked-issuer.crl |
+        Set-Content -Encoding ascii cms-crl-issuer.crl
+    Get-Content cms-sign-issuer-openssl.crl,cms-sign-issuer2-openssl.crl | Set-Content -Encoding ascii cms-crl-missing-issuer.crl
+    Invoke-Checked $OpenSsl @('crl','-in','cms-sign-issuer2-openssl.crl','-badsig','-out','cms-crl-badsig.crl')
+    Get-Content cms-sign-ca-openssl.crl,cms-sign-ca2-openssl.crl,cms-sign-issuer-openssl.crl,cms-crl-badsig.crl |
+        Set-Content -Encoding ascii cms-crl-invalid.crl
+    Invoke-Checked $OpenSsl @('ca','-config','cms-crl.cnf','-gencrl','-crl_lastupdate','20000101000000Z',
+        '-crl_nextupdate','20000102000000Z','-out','cms-crl-expired.crl')
+    Get-Content cms-sign-ca-openssl.crl,cms-sign-ca2-openssl.crl,cms-sign-issuer-openssl.crl,cms-crl-expired.crl |
+        Set-Content -Encoding ascii cms-crl-stale.crl
+    foreach ($kind in 'signer','issuer','missing-issuer','invalid','stale') {
+        Get-Content cms-sign-roots.pem,"cms-crl-$kind.crl" | Set-Content -Encoding ascii "cms-crl-$kind.pem"
+        & $OpenSsl @verifyCrl -out cms-crl-reference.dec -CAfile "cms-crl-$kind.pem" -crl_check_all -in cms-sign-DER-detached-bhash
+        Assert-Condition ($LASTEXITCODE -ne 0) "OpenSSL accepted the $kind CRL case."
+        $check = $verifyCrl + @('-out','cms-crl.dec','-CAfile','cms-sign-roots.pem','-CRLfile',"cms-crl-$kind.crl",
+            '-crl_check_all','-in','cms-sign-DER-detached-openssl')
+        & $pki @check
+        Assert-Condition ($LASTEXITCODE -ne 0) "Bhash accepted the $kind CRL case."
+        Assert-Condition ((Get-FileHash cms-crl.dec).Hash -eq $signedHash) 'Failed CRL verification changed output.'
+    }
+    Invoke-Checked $pki ($verifyCrl + @('-out','cms-crl.dec','-CAfile','cms-sign-roots.pem','-CRLfile','cms-crl-missing-issuer.crl',
+        '-crl_check','-in','cms-sign-DER-detached-openssl'))
+    Assert-Condition ((Get-FileHash cms-crl.dec).Hash -eq $signedHash) 'Signer-only CRL verification differed.'
+    'Windows CMS CRL checks interoperated with OpenSSL and rejected revoked signers and intermediate CAs'
+
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
     Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')

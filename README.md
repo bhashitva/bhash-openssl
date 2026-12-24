@@ -812,6 +812,17 @@ OpenSSL's SHA-256 signed attributes and signatures made with `-noattr`.
 Verification checks every signature and every signer's certificate chain.
 Use `-noverify` to check all signatures without checking certificate trust.
 
+Add `-crl_check_all` to check every signer and intermediate CA for revocation.
+Use `-crl_check` to check every signer certificate only. Supply current, full
+issuer CRLs in a PEM `-CRLfile` bundle, in the PEM `-CAfile` bundle, or embedded
+in the CMS message. Verification fails if a required CRL is missing, expired,
+or cannot be authenticated. These options use local CRLs and require
+certificate trust verification.
+
+```sh
+bhash-openssl cms -verify -binary -inform SMIME -in signed.eml -CAfile signer-roots.pem -CRLfile issuer-crls.pem -crl_check_all -out verified.bin
+```
+
 ## Windows x86-64
 
 Install a JDK 17 or newer, LLVM with `clang`, `lld-link`, and `llvm-lib`, and
