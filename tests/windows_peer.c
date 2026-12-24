@@ -215,6 +215,19 @@ _Noreturn void bhash_windows_peer_start(void)
     int native_client = argv[1][0] == L'p';
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
+    // The peer- prefix selects the Bhash ping protocol for the same CRL cases.
+    int crl_peer = mode == L'p';
+    wchar_t crl_case = mode;
+    if (crl_peer) {
+        for (int i = 0; i < 5; i++)
+            require(argv[3][i] == L"peer-"[i]);
+        crl_case = argv[3][5];
+    }
+    const char *server_crl = NULL;
+    if (crl_case == L'v') server_crl = "client-valid.crl";
+    if (crl_case == L'l') server_crl = "server-revoked.crl";
+    if (crl_case == L'i') server_crl = "issuer-revoked.crl";
+    if (crl_case == L'z') server_crl = "cms-sign-issuer-openssl.crl";
     int mutual_peer = mode == L'u' || mode == L'c' || mode == L't';
     int reject_client = profile == L's' || mode == L't' || (revocation && profile != L'v') ||
                         (ocsp && ocsp != L'g' && ocsp != L'c');
@@ -294,6 +307,8 @@ _Noreturn void bhash_windows_peer_start(void)
             const char *directory = mode == L'd' ? "tls-roots" : NULL;
             connection = bhash_tls13_new_x509_store((uintptr_t)file, (uintptr_t)directory,
                 (uintptr_t)dns, dns_length, unix_time(), (uintptr_t)entropy, bio, bio, 0);
+            if (server_crl)
+                require(bhash_tls13_client_set_server_crl_file(connection, (uintptr_t)server_crl));
             if (mode == L'a' || mutual_peer) {
                 static unsigned char leaf[8193], issuer[8193], client_key[8193];
                 int direct = mode == L'u';
@@ -382,7 +397,8 @@ _Noreturn void bhash_windows_peer_start(void)
             }
             continue;
         }
-        if (verify && (mode == L'w' || mode == L'n' || mode == L'm')) {
+        if (verify && (mode == L'w' || mode == L'n' || mode == L'm' ||
+                       (server_crl && crl_case != L'v'))) {
             require(result == -1);
             bhash_tls13_free(connection);
             bhash_bio_free(bio);
@@ -448,7 +464,7 @@ _Noreturn void bhash_windows_peer_start(void)
         read_prefix(connection, "ping", 4, stop);
         static const char reply[] = "windows-bhash-server\n";
         send_message(connection, reply, sizeof(reply) - 1, stop);
-    } else if (native_client || mode == L'r' || mode == L'e' || mutual_peer) {
+    } else if (native_client || mode == L'r' || mode == L'e' || mutual_peer || crl_peer) {
         send_message(connection, "ping", 4, stop);
         read_prefix(connection, "windows-bhash-server", 20, stop);
     } else {

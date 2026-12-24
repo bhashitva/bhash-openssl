@@ -670,6 +670,27 @@ try {
     Invoke-Checked $pki @('crl','-CA','cms-sign-ca.pem','-CAkey','cms-unlisted.key',
         '-revoke','cms-sign-issuer.pem','-out','revoked-intermediate.crl')
     Get-Content revoked-intermediate.crl,cms-sign-issuer-openssl.crl | Set-Content -Encoding ascii issuer-revoked.crl
+    Invoke-Checked $pki @('crl','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
+        '-revoke','tls.pem','-out','revoked-server.crl')
+    Get-Content cms-sign-ca-openssl.crl,revoked-server.crl | Set-Content -Encoding ascii server-revoked.crl
+    # Both listeners accept another connection after a fatal alert. Finish with a clean chain.
+    $crlCases = @('leaf-revoked','issuer-revoked','zero-root-crl','valid-crl')
+    $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem')
+    $referenceServer = Start-Process @launch
+    Wait-OpenSslListener $referenceServer $port
+    foreach ($case in $crlCases) {
+        Invoke-Checked $peer @('verify',"$port",$case)
+    }
+    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+    $referenceServer.WaitForExit()
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'server-crl.port') 'rsa'
+    $nativeServer = $listener.Process
+    foreach ($case in $crlCases) {
+        Invoke-Checked $peer @('verify',"$($listener.Port)","peer-$case")
+    }
+    Wait-Success $nativeServer
+    "Windows Bhash TLS 1.3 client CRL checks passed with Bhash and $version servers"
+
     foreach ($algorithm in 'RSA','Ed25519') {
         if ($algorithm -eq 'RSA') {
             Invoke-Checked $pki @('genrsa','-out','client.key','2048')

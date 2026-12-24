@@ -82,6 +82,37 @@ is limited to 32 entries of at most 8 KiB each within the handshake limit.
 The same RSA and Ed25519 server profiles apply to explicit and system trust.
 [OpenSSL trust locations](https://docs.openssl.org/3.5/man3/SSL_CTX_load_verify_locations/)
 
+### Server certificate revocation
+
+To enable CRL checking, call the setter once on a fresh X.509 client before
+the first handshake step. Treat a setup failure as fatal to the connection.
+
+```c
+if (!bhash_tls13_client_set_server_crl_file(client, (uintptr_t)"server-crls.pem")) {
+    bhash_tls13_free(client);
+    return 0;
+}
+```
+
+Use a UTF-8 path to a local PEM bundle of full, direct `X509 CRL` lists.
+For a leaf issued by an intermediate, include the intermediate's CRL for
+the leaf and the root's CRL for the intermediate. Each additional
+intermediate needs a list from its issuer. The trust anchor is exempt.
+The client checks issuer, signature, `cRLSign` and the `thisUpdate` to
+`nextUpdate` window against the supplied verification time. It uses the
+newest applicable current list. A revoked certificate triggers
+`certificate_revoked`. A missing or unusable list fails authentication.
+The limits are 32 lists, 120,000 decoded DER bytes and a PEM file smaller
+than 128 KiB. The client reads local files only.
+
+Tickets expire by the earliest certificate or applicable CRL expiry.
+Before resumption, including mTLS and 0-RTT, the client rereads the
+saved path and compares the decoded lists with the original bundle.
+If the file changes or becomes unavailable, resumption fails before
+sending a ClientHello. Start a new authenticated connection with the
+current bundle. Use an absolute path if the working directory can change.
+[X.509 CRLs](https://www.rfc-editor.org/rfc/rfc5280.html#section-5)
+
 ### Client certificate authentication
 
 For mutual TLS, configure a fresh X.509 client before the first handshake step.
