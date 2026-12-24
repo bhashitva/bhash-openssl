@@ -358,8 +358,25 @@ _Noreturn void bhash_windows_peer_start(void)
         }
         if (result == 1)
             break;
-        if (mtls)
+        if (mtls) {
+            require(result == BHASH_TLS13_ERROR);
             require(bhash_tls13_server_client_cert_sha256(connection, (uintptr_t)fingerprint) == 0);
+            // The rejected client may have already sent Finished. Closing with unread
+            // bytes can reset the TCP connection before it receives certificate_required.
+            int64_t status;
+            while ((status = bhash_bio_flush(bio)) == BHASH_BIO_WANT_WRITE) {
+                require(GetTickCount64() < stop);
+                Sleep(1);
+            }
+            require(status == 1);
+            unsigned char discarded[1024];
+            while ((status = bhash_bio_read(bio, (uintptr_t)discarded, sizeof(discarded))) != 0) {
+                require(status > 0 || status == BHASH_BIO_WANT_READ);
+                require(GetTickCount64() < stop);
+                if (status == BHASH_BIO_WANT_READ)
+                    Sleep(1);
+            }
+        }
         bhash_tls13_free(connection);
         bhash_bio_free(bio);
         require(server && GetTickCount64() < stop);
