@@ -144,10 +144,31 @@ certificate triggers `certificate_revoked`. Local CRL and OCSP policies
 also apply when configured. Combine this option with
 `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE` to request stapling across a retry.
 
-Strict clients discard session tickets because a resumed handshake can
-omit the certificate flight. OpenSSL 3.5's single-response API works
-with a directly issued server certificate. For a chain with intermediates,
-the Bhash server can staple a response for each entry.
+A strict client can resume with `bhash_tls13_resume` or the corresponding
+mTLS API. The ticket and its replacements expire by the earliest verified
+certificate, responder, OCSP or CRL deadline. The client checks this
+deadline before sending a ClientHello and again at Finished. Stapled
+tickets prohibit 0-RTT. Configured local revocation files are also checked
+again on resumption.
+
+A resumed TLS 1.3 handshake normally omits the certificate flight. The
+client therefore relies on its previously verified response until expiry
+and on the server to reject tickets when its status changes. To detect
+revocation before that deadline independently of the server, also configure
+local OCSP or CRL files and refresh them before resuming.
+
+For a Bhash server to issue or resume stapled tickets, call
+`bhash_tls13_server_verify_ocsp_staples(server, (uintptr_t)ca_der, ca_length)`
+after setting the responses and before the first step. Supply the DER
+trust anchor used to verify the server chain. Check the return value and
+abort setup on failure. The server limits ticket lifetime to the verified
+deadline and binds the ticket to the exact responses. Changing a response
+requires a fresh handshake. Without verification the server permits only
+a full handshake for an OCSP request.
+
+OpenSSL 3.5's single-response API works with a directly issued server
+certificate. For a chain with intermediates, the Bhash server can staple
+a response for each entry.
 [TLS 1.3 certificate status](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.2.1)
 [OpenSSL status callbacks](https://docs.openssl.org/3.5/man3/SSL_CTX_set_tlsext_status_cb/)
 

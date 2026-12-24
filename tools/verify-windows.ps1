@@ -703,7 +703,7 @@ try {
     $nativeServer = $listener.Process
     Invoke-Checked $peer @('verify',"$($listener.Port)",'qualified-chain')
     Wait-Success $nativeServer
-    "Windows TLS 1.3 OCSP stapling passed in both directions with $version and with Bhash peers"
+    "Windows TLS 1.3 OCSP stapling and resumption passed in both directions with $version and stapling passed with Bhash peers"
     $crlCases = @('leaf-revoked','issuer-revoked','zero-root-crl','valid-crl')
     $ocspCases = @('ocsp-revoked','ocsp-issuer','ocsp-unknown','ocsp-missing','ocsp-badsig',
         'ocsp-expiry','ocsp-good','ocsp-combined')

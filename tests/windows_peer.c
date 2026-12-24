@@ -150,7 +150,7 @@ static size_t find_text(const unsigned char *data, size_t length, const char *te
     return length;
 }
 
-static void check_client_report(bhash_tls13 client, int resumed, uint64_t stop)
+static void check_client_report(bhash_tls13 client, int resumed, int mutual, uint64_t stop)
 {
     // OpenSSL s_server -www reports the negotiated session and its peer certificate.
     static const char request[] = "GET / HTTP/1.0\r\n\r\n";
@@ -169,6 +169,8 @@ static void check_client_report(bhash_tls13 client, int resumed, uint64_t stop)
     }
     require(find_text(report, length, "HTTP/1.0 200") == 0);
     require(find_text(report, length, resumed ? "Reused, TLSv1.3" : "New, TLSv1.3") < length);
+    if (!mutual)
+        return;
     size_t start = find_text(report, length, "-----BEGIN CERTIFICATE-----");
     require(start < length);
     bhash_bio view = bhash_bio_new_view((uintptr_t)(report + start), length - start);
@@ -237,7 +239,7 @@ _Noreturn void bhash_windows_peer_start(void)
     if (status_case == L'l') server_crl = "server-revoked.crl";
     if (status_case == L'i') server_crl = "issuer-revoked.crl";
     if (status_case == L'z') server_crl = "cms-sign-issuer-openssl.crl";
-    int staple_client = mode == L'k' || mode == L'j' || mode == L'g' || mode == L'q';
+    int staple_client = mode == L'k' || mode == L'j' || mode == L'q';
     int mutual_peer = mode == L'u' || mode == L'c' || mode == L't';
     int reject_client = profile == L's' || mode == L't' || (revocation && profile != L'v') ||
                         (ocsp && ocsp != L'g' && ocsp != L'c');
@@ -291,6 +293,12 @@ _Noreturn void bhash_windows_peer_start(void)
     bhash_bio bio;
     bhash_tls13 connection;
     bhash_tls13_session ticket = 0;
+    bhash_tls13_server_sessions staple_cache = 0;
+    int served = 0;
+    if (staple_server && !rsa) {
+        staple_cache = bhash_tls13_server_sessions_new(2, 300);
+        require(staple_cache);
+    }
     for (;;) {
         int64_t socket = open_peer(listener, port, stop);
         require(socket >= 0);
@@ -299,7 +307,12 @@ _Noreturn void bhash_windows_peer_start(void)
         unsigned char entropy[64];
         require(BCryptGenRandom(NULL, entropy, sizeof(entropy), 2) == 0);
         int resumed = ticket != 0;
-        if (resumed) {
+        if (resumed && mode == L'k') {
+            require(!bhash_tls13_resume_early(ticket, (uintptr_t)entropy, bio, bio));
+            connection = bhash_tls13_resume(ticket, (uintptr_t)entropy, bio, bio);
+            bhash_tls13_session_free(ticket);
+            ticket = 0;
+        } else if (resumed) {
             require(!bhash_tls13_resume(ticket, (uintptr_t)entropy, bio, bio));
             connection = bhash_tls13_resume_mtls(ticket, (uintptr_t)expected_fingerprint,
                                                 (uintptr_t)entropy, bio, bio, 0);
@@ -377,6 +390,11 @@ _Noreturn void bhash_windows_peer_start(void)
                 (uintptr_t)"cms-ocsp-root.der"
             };
             require(bhash_tls13_server_set_ocsp_files(connection, (uintptr_t)files, rsa ? 2 : 1));
+            static unsigned char anchor[8193];
+            unsigned long size = read_fixture(rsa ? L"tls-root.der" : L"root.der", anchor, sizeof(anchor));
+            require(bhash_tls13_server_verify_ocsp_staples(connection, (uintptr_t)anchor, size));
+            if (staple_cache)
+                require(bhash_tls13_server_enable_resumption(connection, staple_cache));
         }
         if (store) {
             const char *file = profile == L'b' ? "cms-sign-roots.pem" : profile == L'h' ? "root.pem" : NULL;
@@ -412,11 +430,26 @@ _Noreturn void bhash_windows_peer_start(void)
             require(result == 1 && bhash_tls13_client_cert_sha256(connection, (uintptr_t)fingerprint) == 1);
             for (size_t i = 0; i < sizeof(fingerprint); i++)
                 require(fingerprint[i] == expected_fingerprint[i]);
-            check_client_report(connection, resumed, stop);
+            check_client_report(connection, resumed, 1, stop);
             ticket = bhash_tls13_take_session(connection);
             require(ticket && bhash_tls13_session_client_cert_sha256(ticket, (uintptr_t)fingerprint) == 1);
             for (size_t i = 0; i < sizeof(fingerprint); i++)
                 require(fingerprint[i] == expected_fingerprint[i]);
+            drain_connection(loop, connection, stop);
+            bhash_tls13_free(connection);
+            bhash_bio_free(bio);
+            if (resumed) {
+                bhash_tls13_session_free(ticket);
+                bhash_epoll_free(loop);
+                ExitProcess(0);
+            }
+            continue;
+        }
+        if (mode == L'k') {
+            require(result == 1);
+            check_client_report(connection, resumed, 0, stop);
+            ticket = bhash_tls13_take_session(connection);
+            require(ticket && !bhash_tls13_session_max_early_data(ticket));
             drain_connection(loop, connection, stop);
             bhash_tls13_free(connection);
             bhash_bio_free(bio);
@@ -453,6 +486,16 @@ _Noreturn void bhash_windows_peer_start(void)
         }
         if (result == 1) {
             require(!reject_client);
+            if (staple_cache && !served) {
+                read_prefix(connection, "ping", 4, stop);
+                static const char reply[] = "windows-bhash-server\n";
+                send_message(connection, reply, sizeof(reply) - 1, stop);
+                drain_connection(loop, connection, stop);
+                bhash_tls13_free(connection);
+                bhash_bio_free(bio);
+                served = 1;
+                continue;
+            }
             break;
         }
         if (mtls) {
@@ -485,6 +528,8 @@ _Noreturn void bhash_windows_peer_start(void)
     }
     if (listener >= 0)
         require(bhash_tcp_close(listener) == 1);
+    if (staple_cache)
+        bhash_tls13_server_sessions_free(staple_cache);
     if (mtls || mutual_peer) {
         require((mtls ? bhash_tls13_server_client_cert_sha256(connection, (uintptr_t)fingerprint)
                       : bhash_tls13_client_cert_sha256(connection, (uintptr_t)fingerprint)) == 1);
@@ -496,7 +541,7 @@ _Noreturn void bhash_windows_peer_start(void)
         static const char reply[] = "windows-bhash-server\n";
         send_message(connection, reply, sizeof(reply) - 1, stop);
     } else if (native_client || mode == L'r' || mode == L'e' || mutual_peer || revocation_peer ||
-               mode == L'g' || mode == L'q') {
+               mode == L'q') {
         send_message(connection, "ping", 4, stop);
         read_prefix(connection, "windows-bhash-server", 20, stop);
     } else {

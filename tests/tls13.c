@@ -1362,7 +1362,12 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
         assert(BIO_ctrl_pending(server_out) > 0); /* Encrypted NewSessionTicket records. */
         exchange_application_data(client, input, output, server, send_anchor);
         session = bhash_tls13_take_session(client);
-        assert((session != 0) == !stapled && bhash_tls13_take_session(client) == 0);
+        assert(session && bhash_tls13_take_session(client) == 0);
+        if (stapled) {
+            assert(!bhash_tls13_session_max_early_data(session));
+            assert(!bhash_tls13_resume_early(session, (uintptr_t)entropy, input, output));
+            assert(!bhash_bio_pending(output));
+        }
     } else if (policy) {
         assert(!bhash_tls13_take_session(client));
         assert(bhash_bio_pending(output) > 0);
@@ -1382,6 +1387,16 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
     if (policy) {
         if (session) {
             bhash_tls13_session second = resume_confirmed(ctx, session);
+            if (stapled) {
+                assert(!bhash_tls13_session_max_early_data(second));
+#ifdef BHASH_TEST_WRAP_SYSCALL
+                reject_expired_session(second, 61);
+#endif
+                bhash_tls13_session_free(second);
+                bhash_tls13_session_free(session);
+                SSL_CTX_free(ctx);
+                return 0;
+            }
             bhash_tls13_session third = resume_early_confirmed(ctx, second, 1, 1);
 #ifdef BHASH_TEST_WRAP_SYSCALL
             reject_expired_session(third, 61);
@@ -2108,6 +2123,12 @@ static void x509_server_handshake(X509 *leaf, X509 *issuer, X509 *anchor,
     SSL_CTX_free(ctx);
 }
 
+struct server_staple {
+    const char *file;
+    X509 *anchor;
+    int verified;
+};
+
 static SSL_SESSION *ticket_server_handshake(SSL_CTX *ctx, const bhash_tls13_der_certificate *chain,
                                             const unsigned char seed[32], const char *sni,
                                             bhash_tls13_server_sessions sessions,
@@ -2122,6 +2143,15 @@ static SSL_SESSION *ticket_server_handshake(SSL_CTX *ctx, const bhash_tls13_der_
     bhash_tls13 server = bhash_tls13_server_new_x509((uintptr_t)chain, 1,
         (uintptr_t)seed, (uintptr_t)entropy, input, output);
     OPENSSL_cleanse(entropy, sizeof(entropy));
+    const struct server_staple *staple = SSL_CTX_get_app_data(ctx);
+    if (staple) {
+        const uintptr_t paths[] = {(uintptr_t)staple->file};
+        unsigned char *der = NULL;
+        int length = i2d_X509(staple->anchor, &der);
+        assert(length > 0 && bhash_tls13_server_set_ocsp_files(server, (uintptr_t)paths, 1));
+        assert(bhash_tls13_server_verify_ocsp_staples(server, (uintptr_t)der, length) == staple->verified);
+        OPENSSL_free(der);
+    }
     assert(server && bhash_tls13_server_enable_resumption(server, sessions) == 1);
     assert(bhash_tls13_server_enable_resumption(server, sessions) == 0);
     if (ticket_limit > 0)
@@ -2135,6 +2165,8 @@ static SSL_SESSION *ticket_server_handshake(SSL_CTX *ctx, const bhash_tls13_der_
     SSL_set_connect_state(client);
     assert(SSL_set1_host(client, "server.example.test") == 1);
     assert(SSL_set_tlsext_host_name(client, sni));
+    if (staple)
+        assert(SSL_set_tlsext_status_type(client, TLSEXT_STATUSTYPE_ocsp));
     if (offered) {
         SSL_SESSION *copy = SSL_SESSION_dup(offered);
         assert(copy && SSL_SESSION_is_resumable(copy));
@@ -2189,6 +2221,8 @@ static SSL_SESSION *ticket_server_handshake(SSL_CTX *ctx, const bhash_tls13_der_
             issued = SSL_get1_session(client);
             assert(issued && SSL_SESSION_is_resumable(issued) && SSL_SESSION_has_ticket(issued));
             assert(SSL_SESSION_get_max_early_data(issued) == (uint32_t)ticket_limit);
+            if (staple)
+                assert(SSL_SESSION_get_ticket_lifetime_hint(issued) <= 60);
         }
         exchange_application_data(server, input, output, client, expect_reused);
     }
@@ -4466,7 +4500,7 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
     const struct server_status *status = store ? store->server_status : NULL;
     const int stapled = status && status->require_staple;
     if (stapled)
-        resumable = 0;
+        assert(resumable);
     for (int round = 0; round < (resumable ? 3 : 2); round++) {
         bhash_bio si = bhash_bio_new(), so = bhash_bio_new(), ci = bhash_bio_new(), co = bhash_bio_new();
         assert(si && so && ci && co);
@@ -4477,8 +4511,11 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
             : bhash_tls13_server_new_x509((uintptr_t)chain, 2, (uintptr_t)key,
                 (uintptr_t)entropy, si, so);
         assert(server);
-        if (status && status->staple_count)
+        if (status && status->staple_count) {
             assert(bhash_tls13_server_set_ocsp_files(server, (uintptr_t)status->staples, status->staple_count));
+            if (stapled)
+                assert(bhash_tls13_server_verify_ocsp_staples(server, (uintptr_t)anchor_der, anchor_size) == !status->alert);
+        }
         random_bytes(entropy, sizeof(entropy));
         bhash_tls13 client;
         int options = stapled ? BHASH_TLS13_CLIENT_REQUIRE_OCSP_STAPLE : 0;
@@ -4834,6 +4871,51 @@ static void server_crl_checks(X509 *direct, X509 *server_leaf, const unsigned ch
     puts("Bhash server mTLS CRL checks passed with both clients, including revocation and ticket expiry");
 }
 
+static void stapled_server_tickets(X509 *leaf, X509 *root, EVP_PKEY *root_key,
+                                   const unsigned char seed[32], const char *file)
+{
+    unsigned char *der = NULL;
+    int length = i2d_X509(leaf, &der);
+    assert(length > 0);
+    bhash_tls13_der_certificate chain = {(uintptr_t)der, length};
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
+    assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
+    assert(SSL_CTX_set1_groups_list(ctx, "X25519"));
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    assert(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), root) == 1);
+    struct server_staple staple = {.file = file, .anchor = root, .verified = 1};
+    assert(SSL_CTX_set_app_data(ctx, &staple));
+    bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(8, 300);
+    assert(cache);
+    const char *host = "server.example.test";
+    SSL_SESSION *first = ticket_server_handshake(ctx, &chain, seed, host, cache, NULL, 0, 0);
+    SSL_SESSION *second = ticket_server_handshake(ctx, &chain, seed, host, cache, first, 1, 0);
+    assert(SSL_SESSION_get_ticket_lifetime_hint(second) <= SSL_SESSION_get_ticket_lifetime_hint(first));
+    // A different valid staple forces a new certificate exchange and a fresh ticket.
+    time_t now = time(NULL);
+    write_client_ocsp(file, root, leaf, root, root_key, V_OCSP_CERTSTATUS_GOOD, now - 30, now + 60);
+    SSL_SESSION *third = ticket_server_handshake(ctx, &chain, seed, host, cache, second, 0, 0);
+#ifdef BHASH_TEST_WRAP_SYSCALL
+    // Expiry alone must also prevent reuse when the DER response has not changed.
+    clock_offset = 61;
+    staple.verified = 0;
+    assert(!ticket_server_handshake(ctx, &chain, seed, host, cache, third, 0, -1));
+    clock_offset = 0;
+#endif
+    // A revoked response cannot authorize the previous ticket or issue a new one.
+    staple.verified = 0;
+    write_client_ocsp(file, root, leaf, root, root_key, V_OCSP_CERTSTATUS_REVOKED, now - 30, now + 60);
+    assert(!ticket_server_handshake(ctx, &chain, seed, host, cache, third, 0, -1));
+    SSL_SESSION_free(third);
+    SSL_SESSION_free(second);
+    SSL_SESSION_free(first);
+    bhash_tls13_server_sessions_free(cache);
+    SSL_CTX_free(ctx);
+    OPENSSL_free(der);
+}
+
 static void stapling_checks(X509 *direct, X509 *leaf, X509 *issuer, X509 *root, EVP_PKEY *root_key,
                             EVP_PKEY *issuer_key, EVP_PKEY *key, const unsigned char seed[32],
                             X509 *client_leaf, EVP_PKEY *client_key)
@@ -4855,14 +4937,15 @@ static void stapling_checks(X509 *direct, X509 *leaf, X509 *issuer, X509 *root, 
         int result = test == REVOKED ? V_OCSP_CERTSTATUS_REVOKED :
                      test == UNKNOWN ? V_OCSP_CERTSTATUS_UNKNOWN : V_OCSP_CERTSTATUS_GOOD;
         write_client_ocsp(direct_path, root, test == WRONG_CERT ? issuer : direct, root, root_key,
-                          result, now - 60, test == STALE ? now - 1 : now + 300);
+                          result, now - 60, test == STALE ? now - 1 : now + 60);
         status.staple_count = test != MISSING;
         status.alert = test == GOOD ? 0 : test == REVOKED ? revoked : invalid;
         assert(!chain_handshake("OpenSSL staple", root, direct, key, "server.example.test", time(NULL),
-                                NULL, 0, !status.alert, 17, &status));
+                                NULL, 1, !status.alert, 17, &status));
         if (test == GOOD) {
             x509_server_handshake(direct, NULL, root, seed, 0, X509_SERVER_RETRY, 0, direct_path);
             x509_server_handshake(direct, NULL, root, seed, 0, X509_SERVER_OK, 1, direct_path);
+            stapled_server_tickets(direct, root, root_key, seed, direct_path);
         }
     }
     const struct ca_locations policy = {.server_status = &status};
@@ -4883,7 +4966,7 @@ static void stapling_checks(X509 *direct, X509 *leaf, X509 *issuer, X509 *root, 
         certificate_peer_checks(leaf, issuer, root, client_leaf, 1, seed, 0, client_key, time(NULL), &policy);
     }
     assert(!unlink(direct_path) && !unlink(leaf_path) && !unlink(ca_path) && !rmdir(folder));
-    puts("TLS 1.3 OCSP stapling passed in both directions with OpenSSL and Bhash peers");
+    puts("TLS 1.3 OCSP stapling and resumption passed in both directions with OpenSSL and Bhash peers");
 }
 
 static void client_ocsp_checks(X509 *leaf, X509 *issuer, X509 *root, EVP_PKEY *root_key,

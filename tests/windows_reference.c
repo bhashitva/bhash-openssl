@@ -82,7 +82,7 @@ static void retry_ssl(int error, uint64_t deadline, unsigned int line)
     retry_before(deadline);
 }
 
-enum loopback_check { LOOPBACK_OK, WRONG_HOST, MISSING_CLIENT_CERT, UNTRUSTED_CLIENT, REVOKED_CLIENT };
+enum loopback_check { LOOPBACK_OK, WRONG_HOST, MISSING_CLIENT_CERT, UNTRUSTED_CLIENT, REVOKED_CLIENT, RESUMED_STAPLE };
 
 static void record_alert(const void *ssl, int event, int value)
 {
@@ -131,7 +131,7 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
         retry_ssl(error, deadline, __LINE__);
     }
     require(check != WRONG_HOST && SSL_version(client) == 0x0304);
-    require(SSL_session_reused(client) == (hostname == NULL));
+    require(SSL_session_reused(client) == (hostname == NULL || check == RESUMED_STAPLE));
     if (hostname)
         require(SSL_get0_peer_certificate(client) && SSL_get_verify_result(client) == 0);
 
@@ -292,6 +292,18 @@ _Noreturn void bhash_windows_reference_start(void)
             require(CloseHandle(file) && length > 0 && (unsigned long)length == size);
             for (unsigned long i = 0; i < size; i++)
                 require(response[i] == expected[i]);
+            IMPORT(ssl_library, SSL_get1_session, void *(*SSL_get1_session)(void *));
+            IMPORT(ssl_library, SSL_set_session, int (*SSL_set_session)(void *, void *));
+            IMPORT(ssl_library, SSL_SESSION_get_max_early_data, uint32_t (*SSL_SESSION_get_max_early_data)(const void *));
+            void *ticket = SSL_get1_session(client);
+            require(ticket && SSL_SESSION_get_max_early_data(ticket) == 0);
+            SSL_free(client);
+            client = SSL_new(context);
+            require(client && SSL_set_session(client, ticket));
+            session.SSL_SESSION_free(ticket);
+            SSL_set_connect_state(client);
+            require(SSL_ctrl(client, SET_STATUS_TYPE, OCSP_TYPE, NULL) == 1);
+            exchange_loopback(ssl_library, client, port, "server.example.test", RESUMED_STAPLE);
         }
         SSL_free(client);
         SSL_CTX_free(context);
