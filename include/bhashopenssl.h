@@ -200,7 +200,8 @@ bhash_tls13 bhash_tls13_new(uintptr_t psk, uintptr_t identity, int64_t identity_
 enum {
     BHASH_TLS13_CLIENT_DEFER_KEY_SHARE = 1,
     BHASH_TLS13_CLIENT_EARLY_DATA = 2, /* bhash_tls13_resume_ex only */
-    BHASH_TLS13_CLIENT_REQUIRE_OCSP_STAPLE = 4 /* X.509 constructors only */
+    BHASH_TLS13_CLIENT_REQUIRE_OCSP_STAPLE = 4, /* X.509 constructors only */
+    BHASH_TLS13_CLIENT_BINARY_IP = 8 /* X.509 constructors with options only */
 };
 /* With DEFER_KEY_SHARE, send an empty key_share and generate the X25519
  * share when the server requests it. Options 0 match bhash_tls13_new. */
@@ -571,9 +572,11 @@ int64_t bhash_tls13_server_request_client_cert_store(bhash_tls13 server, uintptr
 int64_t bhash_tls13_server_early_client_cert_sha256(bhash_tls13 server, uintptr_t dest);
 /*
  * Starts a TLS 1.3 client with a caller-trusted, self-signed CA certificate
- * in DER form and an exact ASCII DNS reference name. The server may send
- * intermediate certificates. Pass trusted UTC Unix time in seconds.
- * Trust anchor and DNS bytes are only read during this call. Entropy and BIO
+ * in DER form and an ASCII DNS name or IPv4 or IPv6 literal. Pass the name
+ * without a port, brackets or trailing NUL. DNS SANs may use a wildcard
+ * for one complete leftmost label. IP literals require an exact iPAddress
+ * SAN and omit SNI. Pass trusted UTC Unix time in seconds.
+ * Trust anchor and identity bytes are only read during this call. Entropy and BIO
  * requirements are the same as for bhash_tls13_new. Returns zero on failure.
  */
 bhash_tls13 bhash_tls13_new_x509(uintptr_t ca_der, int64_t ca_length, uintptr_t dns_name,
@@ -584,6 +587,8 @@ bhash_tls13 bhash_tls13_new_x509(uintptr_t ca_der, int64_t ca_length, uintptr_t 
  * REQUIRE_OCSP_STAPLE as needed. The latter requests and verifies a current
  * OCSP response for every non-root server certificate. Tickets retain the
  * earliest verified expiry. Early data also requires a ticket that permits it.
+ * With BINARY_IP, pass 4 IPv4 or 16 IPv6 bytes in network order in place
+ * of the textual reference name. This flag also works with store and ALPN.
  */
 bhash_tls13 bhash_tls13_new_x509_ex(uintptr_t ca_der, int64_t ca_length, uintptr_t dns_name,
                                    int64_t dns_length, int64_t unix_time, uintptr_t entropy,

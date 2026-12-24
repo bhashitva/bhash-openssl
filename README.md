@@ -40,7 +40,7 @@ connection and two distinct memory BIOs.
 [OpenSSL PSK callback](https://docs.openssl.org/3.5/man3/SSL_CTX_set_psk_client_callback/)
 
 1. Call `bhash_tls13_new_x509` with a trusted CA certificate in DER, the
-   expected DNS name, and trusted UTC Unix time in seconds. Call
+   expected DNS name or IP address, and trusted UTC Unix time in seconds. Call
    `bhash_tls13_new` for the external 32-byte PSK and binary identity mode.
    Take the ClientHello bytes from the output BIO.
 2. Write peer bytes into the input BIO and call `bhash_tls13_step`. A return
@@ -55,7 +55,7 @@ CAs to a trusted root. Certificates sent by the server can help build the
 path. Only locally configured roots establish trust. The client verifies
 certificate signatures, dates, issuer and subject linkage, CA constraints,
 path length, key usage and extended key usage
-when applicable, and an exact case-insensitive DNS SAN. The CA must declare
+when applicable, and the reference identity against the leaf's SAN. The CA must declare
 critical CA basic constraints and the certificate-signing key usage. The
 client rejects unsupported critical extensions. It checks TLS
 `CertificateVerify` with `ed25519` for Ed25519 leaves,
@@ -71,8 +71,34 @@ certificate signatures use SHA-256 with PKCS #1 v1.5.
 
 The client verifies the server Finished before writing its own Finished.
 Session tickets expire no later than the earliest certificate expiry on
-the verified path. This client profile uses exact DNS names and checks
-certificate validity and trust.
+the verified path.
+
+### DNS and IP subject alternative names
+
+Pass the expected ASCII DNS name or IP literal and its byte count, excluding
+the terminating NUL. DNS comparison ignores ASCII case. A certificate SAN
+of `*.example.test` matches `api.example.test` but neither `example.test` nor
+`a.api.example.test`. The wildcard must occupy the entire first label and
+the suffix must contain at least two labels. The client requires a SAN even
+when the Common Name matches.
+
+IPv4 and IPv6 literals such as `192.0.2.1` and `2001:db8::1` require an exact
+binary `iPAddress` SAN. Omit brackets, ports and zone identifiers. A DNS SAN
+containing the same text does not qualify. The client sends SNI only for DNS
+names, including during retries and resumption.
+
+To use an address already in network byte order, pass 4 or 16 bytes and
+`BHASH_TLS13_CLIENT_BINARY_IP` to an X.509 constructor that takes options.
+This works with explicit roots, trust stores and ALPN.
+
+```c
+const unsigned char address[] = {192, 0, 2, 1};
+bhash_tls13 client = bhash_tls13_new_x509_ex(
+    ca_der, ca_length, (uintptr_t)address, sizeof(address), unix_time,
+    entropy, input, output, BHASH_TLS13_CLIENT_BINARY_IP);
+```
+
+[RFC 9525](https://www.rfc-editor.org/rfc/rfc9525.html#section-6)
 
 ### Application protocol negotiation (ALPN)
 
@@ -269,7 +295,7 @@ refresh, ticket expiry and replay protections apply.
 
 For an HTTPS AIA URL, Bhash establishes a fresh TLS 1.3 connection on
 each fetch or refresh. It verifies the responder's certificate chain and
-exact DNS subject alternative name, or the binary IP subject alternative
+matching DNS subject alternative name, or the binary IP subject alternative
 name for a literal address. It sends SNI only for DNS names. The responder
 must support X25519 and at least one of the three X.509 cipher suites.
 
