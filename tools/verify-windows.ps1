@@ -729,6 +729,15 @@ try {
     ))
     Invoke-Checked $OpenSsl @('x509','-in','root.pem','-outform','DER','-out','root.der')
     Invoke-Checked $OpenSsl @('x509','-in','cms-sign-ca.pem','-outform','DER','-out','tls-root.der')
+    Invoke-Checked $OpenSsl @('x509','-inform','DER','-in','sni-server.der','-out','sni-server.pem')
+    ("V",$ocspEnd,"","14","unknown","/CN=server.example.test" -join [char]9) |
+        Set-Content -Encoding ascii cms-ocsp-sni-good.txt
+    Write-OcspResponse sni-good cms-sign-issuer sni-server cms-sign-issuer cms-sign-issuer sni-ocsp-good @('-ndays','1','-sha256')
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'sni-ocsp.port') 'xsni-ocsp'
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'xsni-ocsp')
+    Wait-Success $nativeServer
+    "Windows SNI OCSP staples matched the default and named site DER responses and were omitted without a request"
     # Pair the OpenSSL clean lists with Bhash lists that revoke one chain member.
     Get-Content cms-sign-ca-openssl.crl,cms-sign-issuer-openssl.crl | Set-Content -Encoding ascii client-valid.crl
     Invoke-Checked $pki @('crl','-CA','cms-sign-ca.pem','-CAkey','cms-unlisted.key',
