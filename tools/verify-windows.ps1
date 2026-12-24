@@ -699,6 +699,7 @@ try {
         foreach ($profile in 'mtls','chain') {
             $listener = Start-BhashListener $peer $stage (Join-Path $stage "$profile-$algorithm.port") $profile
             $nativeServer = $listener.Process
+            "Testing $algorithm $profile with the OpenSSL client"
             Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",$profile)
             Wait-Success $nativeServer
             "$version passed $algorithm $profile client authentication, missing certificate rejection and fingerprint verification"
@@ -718,6 +719,9 @@ try {
     Wait-Success $nativeServer
     "$version client and Bhash TLS 1.3 server passed TCP loopback and close_notify"
 } catch {
+    if ($nativeServer -and $nativeServer.HasExited) {
+        "Bhash listener exited with status $($nativeServer.ExitCode)"
+    }
     foreach ($log in @('server.err','client.err')) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 12 }
     }

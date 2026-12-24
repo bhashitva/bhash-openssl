@@ -67,15 +67,17 @@ static void retry_before(uint64_t deadline)
     Sleep(1);
 }
 
-static void retry_ssl(int error, uint64_t deadline)
+static int received_alert;
+
+static void retry_ssl(int error, uint64_t deadline, unsigned int line)
 {
-    require(error == 2 || error == 3); // SSL_ERROR_WANT_READ or SSL_ERROR_WANT_WRITE
+    // Report a peer alert or the failed operation and SSL_get_error result.
+    if (error != 2 && error != 3)
+        ExitProcess(received_alert ? (unsigned int)received_alert : line * 100 + (unsigned int)error);
     retry_before(deadline);
 }
 
 enum loopback_check { LOOPBACK_OK, WRONG_HOST, MISSING_CLIENT_CERT };
-
-static int received_alert;
 
 static void record_alert(const void *ssl, int event, int value)
 {
@@ -121,7 +123,7 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
             require(bhash_tcp_close(socket) == 1);
             return;
         }
-        retry_ssl(error, deadline);
+        retry_ssl(error, deadline, __LINE__);
     }
     require(check != WRONG_HOST && SSL_version(client) == 0x0304);
     require(SSL_session_reused(client) == (hostname == NULL));
@@ -139,7 +141,7 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
                 require(received_alert == 0x0274); // Fatal certificate_required
                 break;
             }
-            retry_ssl(error, deadline);
+            retry_ssl(error, deadline, __LINE__);
         }
         require(bhash_tcp_close(socket) == 1);
         return;
@@ -147,7 +149,7 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
 
     static const char request[] = "ping";
     while ((result = SSL_write(client, request, sizeof(request) - 1)) <= 0)
-        retry_ssl(SSL_get_error(client, result), deadline);
+        retry_ssl(SSL_get_error(client, result), deadline, __LINE__);
     require(result == sizeof(request) - 1);
 
     static const char expected[] = "windows-bhash-server\n";
@@ -158,14 +160,14 @@ static void exchange_loopback(void *ssl_library, void *client, unsigned port,
         if (result > 0)
             received += (size_t)result;
         else
-            retry_ssl(SSL_get_error(client, result), deadline);
+            retry_ssl(SSL_get_error(client, result), deadline, __LINE__);
     }
     for (size_t i = 0; i < sizeof(reply); i++)
         require(reply[i] == expected[i]);
 
     while ((result = SSL_shutdown(client)) != 1) {
         if (result < 0)
-            retry_ssl(SSL_get_error(client, result), deadline);
+            retry_ssl(SSL_get_error(client, result), deadline, __LINE__);
         else
             retry_before(deadline);
     }
@@ -241,14 +243,18 @@ _Noreturn void bhash_windows_reference_start(void)
         ERR_clear_error();
 
         if (mtls) {
+            IMPORT(ssl_library, SSL_CTX_use_certificate_file,
+                   int (*SSL_CTX_use_certificate_file)(void *, const char *, int));
             IMPORT(ssl_library, SSL_CTX_use_certificate_chain_file,
                    int (*SSL_CTX_use_certificate_chain_file)(void *, const char *));
             IMPORT(ssl_library, SSL_CTX_use_PrivateKey_file,
                    int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int));
             IMPORT(ssl_library, SSL_CTX_check_private_key, int (*SSL_CTX_check_private_key)(const void *));
             // SSL_FILETYPE_PEM
-            require(SSL_CTX_use_certificate_chain_file(context, chain ? "client-chain.pem" : "client.pem") &&
-                SSL_CTX_use_PrivateKey_file(context, "client.key", 1) && SSL_CTX_check_private_key(context));
+            require(chain ? SSL_CTX_use_certificate_chain_file(context, "client-chain.pem")
+                          : SSL_CTX_use_certificate_file(context, "client.pem", 1));
+            received_alert = 0;
+            require(SSL_CTX_use_PrivateKey_file(context, "client.key", 1) && SSL_CTX_check_private_key(context));
         }
         client = SSL_new(context);
         require(client);
