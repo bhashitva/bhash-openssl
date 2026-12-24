@@ -152,6 +152,39 @@ try {
     Assert-Condition (!(Get-ChildItem -Force -Filter '.bhash-enc-*')) 'GCM left a temporary output behind.'
     'Windows AES-256-GCM enc round trips, independent known answer, and tamper rejection passed'
 
+    $kek = '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
+    [IO.File]::WriteAllText((Join-Path $stage 'cms.key'), $kek)
+    Invoke-Checked $OpenSsl @('rand','-out','cms.plain','65537')
+    Invoke-Checked $pki @('cms','-encrypt','-binary','-aes-256-gcm','-secretkey','file:cms.key',
+        '-secretkeyid','010203','-in','cms.plain','-outform','DER','-out','cms-bhash.der')
+    Invoke-Checked $OpenSsl @('cms','-decrypt','-binary','-inform','DER','-secretkey',$kek,
+        '-secretkeyid','010203','-in','cms-bhash.der','-out','cms-openssl.dec')
+    $cmsHash = (Get-FileHash -LiteralPath cms.plain).Hash
+    Assert-Condition ((Get-FileHash -LiteralPath cms-openssl.dec).Hash -eq $cmsHash) 'OpenSSL CMS plaintext differed.'
+    Invoke-Checked $OpenSsl @('cms','-encrypt','-binary','-aes-256-gcm','-secretkey',$kek,
+        '-secretkeyid','010203','-in','cms.plain','-outform','DER','-out','cms-openssl.der')
+    Invoke-Checked $pki @('cms','-decrypt','-binary','-inform','DER','-secretkey',$kek,
+        '-in','cms-openssl.der','-out','cms-bhash.dec')
+    Assert-Condition ((Get-FileHash -LiteralPath cms-bhash.dec).Hash -eq $cmsHash) 'Bhash CMS plaintext differed.'
+    Invoke-Checked $pki @('cms','-encrypt','-aes-256-gcm','-secretkey','file:cms.key','-secretkeyid',
+        '01','-in','empty','-out','cms-empty.der')
+    Invoke-Checked $OpenSsl @('cms','-decrypt','-binary','-inform','DER','-secretkey',$kek,
+        '-in','cms-empty.der','-out','cms-empty.dec')
+    Assert-Condition ((Get-Item -LiteralPath cms-empty.dec).Length -eq 0) 'CMS returned bytes for an empty file.'
+    $cmsTampered = [IO.File]::ReadAllBytes((Join-Path $stage 'cms-openssl.der'))
+    $cmsTampered[-1] = $cmsTampered[-1] -bxor 1
+    [IO.File]::WriteAllBytes((Join-Path $stage 'cms-bad.der'), $cmsTampered)
+    & $pki cms -decrypt -secretkey file:cms.key -in cms-bad.der -out cms-bhash.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a tampered CMS tag.'
+    & $pki cms -decrypt -secretkey file:cms.key -secretkeyid 04 -in cms-openssl.der -out cms-bhash.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a mismatched CMS recipient identifier.'
+    Assert-Condition ((Get-FileHash -LiteralPath cms-bhash.dec).Hash -eq $cmsHash) 'Failed CMS decryption changed the output.'
+    $wrongKek = '0' * 64
+    & $pki cms -decrypt -secretkey $wrongKek -in cms-openssl.der -out cms-absent.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a wrong CMS key.'
+    Assert-Condition (!(Test-Path -LiteralPath cms-absent.dec)) 'Failed CMS decryption published output.'
+    'Windows CMS AES-256-GCM interoperated with OpenSSL both ways and rejected tampering'
+
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
     Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')

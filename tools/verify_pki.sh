@@ -81,6 +81,40 @@ trap 'rm -rf -- "$stage"' EXIT
     fi
     echo 'AES-256-GCM enc round trips, independent known answer, and tamper rejection passed'
 
+    kek=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+    printf '%s\n' "$kek" > cms.key
+    dd if=/dev/urandom of=cms.plain bs=65537 count=1 status=none
+    "$pki" cms -encrypt -binary -aes-256-gcm -secretkey file:cms.key -secretkeyid 010203 \
+        -in cms.plain -outform DER -out cms-bhash.der
+    "$reference" cms -decrypt -binary -inform DER -secretkey "$kek" -secretkeyid 010203 \
+        -in cms-bhash.der -out cms-openssl.dec
+    cmp cms.plain cms-openssl.dec
+    "$reference" cms -encrypt -binary -aes-256-gcm -secretkey "$kek" -secretkeyid 010203 \
+        -in cms.plain -outform DER -out cms-openssl.der
+    "$pki" cms -decrypt -binary -inform DER -secretkey "$kek" \
+        -in cms-openssl.der -out cms-bhash.dec
+    cmp cms.plain cms-bhash.dec
+    "$pki" cms -encrypt -aes-256-gcm -secretkey file:cms.key -secretkeyid 01 \
+        -in empty -out cms-empty.der
+    "$reference" cms -decrypt -binary -inform DER -secretkey "$kek" \
+        -in cms-empty.der -out cms-empty.dec
+    [[ ! -s cms-empty.dec ]]
+    cp cms-openssl.der cms-bad.der
+    flip_byte cms-bad.der "$(($(stat -c %s cms-bad.der) - 1))"
+    if "$pki" cms -decrypt -secretkey file:cms.key -in cms-bad.der -out cms-bhash.dec ||
+       "$pki" cms -decrypt -secretkey file:cms.key -secretkeyid 04 -in cms-openssl.der -out cms-bhash.dec; then
+        echo 'Accepted a tampered CMS tag or a mismatched recipient identifier' >&2
+        exit 1
+    fi
+    cmp cms.plain cms-bhash.dec
+    printf '%064d\n' 0 > cms-wrong.key
+    if "$pki" cms -decrypt -secretkey file:cms-wrong.key -in cms-openssl.der -out cms-absent.dec; then
+        echo 'Accepted a wrong CMS key' >&2
+        exit 1
+    fi
+    [[ ! -e cms-absent.dec ]]
+    echo 'CMS AES-256-GCM interoperated with OpenSSL both ways and rejected tampering'
+
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048
         [[ $(stat -c %a "$name.key") == 600 ]]

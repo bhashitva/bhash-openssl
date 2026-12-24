@@ -726,6 +726,25 @@ encryption and decryption. When exchanging files with OpenSSL, use
 `openssl enc -aes-256-cbc -pbkdf2` with the matching iteration count. The CBC
 file format provides confidentiality without authenticating the ciphertext.
 
+## CMS authenticated encryption
+
+`cms` exchanges binary, DER-encoded CMS AuthEnvelopedData with OpenSSL.
+This profile supports one symmetric recipient using an AES-256 key-encryption
+key and a hex key identifier. It generates a fresh AES-256-GCM content key and
+nonce for each file. Decryption verifies the tag before writing the output.
+The plaintext limit is 8 MiB.
+
+```sh
+bhash-openssl cms -encrypt -binary -aes-256-gcm -secretkey file:kek.hex -secretkeyid 01 -in plaintext.bin -outform DER -out message.der
+bhash-openssl cms -decrypt -binary -inform DER -secretkey file:kek.hex -in message.der -out decrypted.bin
+```
+
+`kek.hex` contains 64 hex digits on its first line. BhashOpenSSL also
+accepts OpenSSL's `-secretkey <hex>` syntax. Use `-secretkeyid <hex>` on
+decryption to require a matching recipient identifier. DER is the default
+CMS encoding. The supported key management mode is
+`KEKRecipientInfo`. [OpenSSL CMS documentation](https://docs.openssl.org/3.5/man1/openssl-cms/)
+
 ## Windows x86-64
 
 Install a JDK 17 or newer, LLVM with `clang`, `lld-link`, and `llvm-lib`, and
