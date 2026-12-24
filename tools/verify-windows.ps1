@@ -734,6 +734,28 @@ try {
     Wait-Success $nativeServer
     Wait-Success $ocspServer
     "Windows AIA OCSP discovery, automatic fetch and cached 0-RTT passed with $version"
+    # Use the OpenSSL reference driver as a TLS 1.3 responder for the signed OCSP fixture.
+    $reserve = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $reserve.Start()
+    $httpsPort = $reserve.LocalEndpoint.Port
+    $reserve.Stop()
+    $httpsExtensions = @(Get-Content server.ext | Where-Object { $_ -notlike 'subjectAltName=*' }) +
+        @('subjectAltName=DNS:localhost')
+    [IO.File]::WriteAllLines((Join-Path $stage 'https-responder.ext'), $httpsExtensions)
+    Invoke-Checked $OpenSsl @('x509','-req','-in','tls.csr','-CA','root.pem','-CAkey','root.key',
+        '-set_serial','98','-extfile','https-responder.ext','-sha256','-days','1','-out','https-responder.pem')
+    $httpsAia = @(Get-Content server.ext) + @("authorityInfoAccess=OCSP;URI:https://localhost:$httpsPort/status")
+    [IO.File]::WriteAllLines((Join-Path $stage 'https-server.ext'), $httpsAia)
+    Invoke-Checked $OpenSsl @('x509','-req','-in','server.csr','-CA','root.pem','-CAkey','root.key',
+        '-set_serial',"0x$directSerial",'-extfile','https-server.ext','-sha256','-days','1','-outform','DER','-out','https-server.der')
+    $ocspServer = Start-Process -FilePath $reference -WorkingDirectory $stage -WindowStyle Hidden -PassThru -ArgumentList @($cryptoDll,$sslDll.FullName,"$httpsPort",'https')
+    Start-Sleep -Milliseconds 300
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'https-staple.port') 'x-https'
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'ocsp')
+    Wait-Success $nativeServer
+    Wait-Success $ocspServer
+    "Windows HTTPS AIA OCSP fetch, certificate verification and cached 0-RTT passed with $version"
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'chain-staple.port') 'r-staple'
     $nativeServer = $listener.Process
     Invoke-Checked $peer @('verify',"$($listener.Port)",'qualified-chain')

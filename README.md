@@ -201,10 +201,11 @@ if (!cache || !bhash_tls13_server_set_ocsp_cache(server, cache,
 }
 ```
 
-Discovery selects the first usable HTTP OCSP URI in each certificate's
-AIA extension. It skips `caIssuers` and unsupported schemes. It retains
-the HTTP authority, port, path and query, defaulting to port 80 and
-path `/`. IPv4, bracketed IPv6 and `localhost` work with a null DNS
+Discovery prefers the first usable HTTPS OCSP URI in each certificate's
+AIA extension, then the first usable HTTP URI. It skips `caIssuers` and
+unsupported schemes. It retains the authority, port, path and query.
+The defaults are port 443 for HTTPS, port 80 for HTTP and path `/`.
+IPv4, bracketed IPv6 and `localhost` work with a null DNS
 argument. For other names, pass a numeric `bhash_tcp_endpoint` for a
 trusted TCP DNS resolver. Discovery queries A and then AAAA if needed.
 The timeout covers the entire discovery operation.
@@ -218,6 +219,33 @@ each new connection as described below. The same response verification,
 refresh, ticket expiry and replay protections apply.
 [X.509 AIA](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.2.1)
 [OpenSSL AIA configuration](https://docs.openssl.org/3.5/man5/x509v3_config/)
+
+### HTTPS responder trust
+
+For an HTTPS AIA URL, Bhash establishes a fresh TLS 1.3 connection on
+each fetch or refresh. It verifies the responder's certificate chain and
+exact DNS subject alternative name, or the binary IP subject alternative
+name for a literal address. It sends SNI only for DNS names. The responder
+must support X25519 and TLS_CHACHA20_POLY1305_SHA256.
+
+The system trust store is the default. For a private HTTPS CA, configure
+the cache before its first attachment. Supply a PEM bundle, a hashed CA
+directory, or both. These paths are copied. The DER root passed to
+`bhash_tls13_server_set_ocsp_cache` still verifies the OCSP signing chain.
+
+```c
+if (!bhash_tls13_ocsp_cache_set_https_trust(cache, (uintptr_t)"responder-ca.pem", 0)) {
+    bhash_tls13_ocsp_cache_free(cache);
+    bhash_tls13_free(server);
+    return 0;
+}
+```
+
+A TLS verification failure aborts the fetch and invalidates the cached
+response. Bhash keeps the selected HTTPS endpoint and requires successful
+verification before sending the next request. The fetch timeout includes
+the TLS handshake. [Service identity](https://www.rfc-editor.org/rfc/rfc9525.html)
+[HTTPS URI scheme](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.2)
 
 ### Automatic server staple fetching
 
@@ -265,8 +293,8 @@ The HTTP client sends a SHA-256 CertID in a DER POST and expects a 200
 response with `Content-Length` and `application/ocsp-response`. Use
 numeric IPv4 or IPv6 endpoints, a host shorter than 256 bytes and a path
 shorter than 1024 bytes. The response and chain must fit the server's
-single-record flight. HTTP redirects, chunked bodies and HTTPS are outside
-this interface. [OCSP over HTTP](https://www.rfc-editor.org/rfc/rfc6960.html#appendix-A)
+single-record flight. Redirects and chunked bodies are outside this
+interface. The explicit responder array uses HTTP. [OCSP over HTTP](https://www.rfc-editor.org/rfc/rfc6960.html#appendix-A)
 
 ### Offline OCSP for server certificates
 

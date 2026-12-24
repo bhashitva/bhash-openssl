@@ -417,7 +417,7 @@ bhash_tls13_ocsp_cache bhash_tls13_ocsp_cache_new(const bhash_ocsp_responder *re
                                                  int64_t count, int64_t refresh_before_ms,
                                                  int64_t timeout_ms);
 /*
- * Discover one HTTP OCSP URI per certificate in the configured leaf-first
+ * Discover one HTTP or HTTPS OCSP URI per certificate in the configured leaf-first
  * server chain before the first step. Omit the trust anchor from the chain.
  * IP literals and localhost work without DNS. For other names, supply a
  * numeric TCP DNS resolver endpoint. Discovery and DNS share timeout_ms.
@@ -425,6 +425,13 @@ bhash_tls13_ocsp_cache bhash_tls13_ocsp_cache_new(const bhash_ocsp_responder *re
  */
 bhash_tls13_ocsp_cache bhash_tls13_server_ocsp_cache_from_aia(bhash_tls13 server,
     const bhash_tcp_endpoint *dns, int64_t refresh_before_ms, int64_t timeout_ms);
+/*
+ * HTTPS uses system trust by default. Before attaching the cache, supply
+ * a PEM CA file, hashed CA directory, or both for the HTTPS responder.
+ * Paths are copied. The OCSP signing chain uses the separate server root.
+ */
+int64_t bhash_tls13_ocsp_cache_set_https_trust(bhash_tls13_ocsp_cache cache,
+                                               uintptr_t ca_file, uintptr_t ca_path);
 void bhash_tls13_ocsp_cache_free(bhash_tls13_ocsp_cache cache);
 /*
  * Before the first step, fetch missing or due responses, verify with the

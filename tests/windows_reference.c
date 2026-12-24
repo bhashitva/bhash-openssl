@@ -200,7 +200,7 @@ _Noreturn void bhash_windows_reference_start(void)
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && (argc == 3 || argc == 4 ||
         (argc == 5 && (argv[4][0] == L'x' || argv[4][0] == L'm' ||
-                       argv[4][0] == L'r' || argv[4][0] == L'c' || argv[4][0] == L's' || argv[4][0] == L'v' || argv[4][0] == L'o'))));
+                       argv[4][0] == L'r' || argv[4][0] == L'c' || argv[4][0] == L's' || argv[4][0] == L'v' || argv[4][0] == L'o' || argv[4][0] == L'h'))));
     void *crypto_library = LoadLibraryExW(argv[1], NULL, 0x1100);
     void *ssl_library = LoadLibraryExW(argv[2], NULL, 0x1100);
     require(crypto_library && ssl_library);
@@ -234,11 +234,72 @@ _Noreturn void bhash_windows_reference_start(void)
     IMPORT_SESSION(SSL_SESSION_set_cipher);
     IMPORT_SESSION(SSL_SESSION_set_protocol_version);
 
-    void *context = SSL_CTX_new(TLS_client_method());
+    int https = argc == 5 && argv[4][0] == L'h';
+    IMPORT(ssl_library, TLS_server_method, const void *(*TLS_server_method)(void));
+    void *context = SSL_CTX_new(https ? TLS_server_method() : TLS_client_method());
     char group[] = "X25519";
     require(context && SSL_CTX_ctrl(context, 123, 0x0304, NULL) &&
         SSL_CTX_ctrl(context, 124, 0x0304, NULL) && SSL_CTX_ctrl(context, 92, 0, group) &&
         SSL_CTX_set_ciphersuites(context, "TLS_CHACHA20_POLY1305_SHA256"));
+    if (https) {
+        IMPORT(ssl_library, SSL_CTX_use_certificate_file, int (*SSL_CTX_use_certificate_file)(void *, const char *, int));
+        IMPORT(ssl_library, SSL_CTX_use_PrivateKey_file, int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int));
+        IMPORT(ssl_library, SSL_set_accept_state, void (*SSL_set_accept_state)(void *));
+        IMPORT(ssl_library, SSL_set_fd, int (*SSL_set_fd)(void *, int));
+        IMPORT(ssl_library, SSL_get_servername, const char *(*SSL_get_servername)(const void *, int));
+        require(SSL_CTX_use_certificate_file(context, "https-responder.pem", 1));
+        require(SSL_CTX_use_PrivateKey_file(context, "cms-recipient.key", 1));
+        bhash_tcp_endpoint endpoint = {.address = {127, 0, 0, 1}, .family = BHASH_TCP_IPV4,
+                                      .port = (uint16_t)parse_port(argv[3])};
+        int64_t listener = bhash_tcp_listen(&endpoint, 1);
+        require(listener >= 0);
+        uint64_t deadline = GetTickCount64() + 15000;
+        int64_t socket;
+        while ((socket = bhash_tcp_accept(listener)) == BHASH_TCP_WANT_READ)
+            retry_before(deadline);
+        require(socket >= 0 && bhash_tcp_close(listener) == 1);
+        void *client = SSL_new(context);
+        require(client && SSL_set_fd(client, (int)socket));
+        SSL_set_accept_state(client);
+        int result;
+        while ((result = SSL_do_handshake(client)) != 1)
+            retry_ssl(SSL_get_error(client, result), deadline, __LINE__);
+        const char *sni = SSL_get_servername(client, 0);
+        static const char host[] = "localhost";
+        require(sni);
+        for (unsigned i = 0; i < sizeof(host); i++)
+            require(sni[i] == host[i]);
+        static unsigned char request[4096], response[16384];
+        static const char prefix[] = "POST /status HTTP/1.1\r\nHost: localhost:";
+        unsigned received = 0;
+        while (received < sizeof(prefix) - 1) {
+            result = SSL_read(client, request + received, sizeof(request) - received);
+            if (result > 0) received += (unsigned)result;
+            else retry_ssl(SSL_get_error(client, result), deadline, __LINE__);
+        }
+        for (unsigned i = 0; i < sizeof(prefix) - 1; i++)
+            require(request[i] == (unsigned char)prefix[i]);
+        void *file = CreateFileW(L"direct-ocsp-good.der", 0x80000000, 1, NULL, 3, 0x80, NULL);
+        unsigned long size = 0;
+        require(file != (void *)-1 && ReadFile(file, response, sizeof(response), &size, NULL));
+        require(CloseHandle(file) && size && size < sizeof(response));
+        char header[] = "HTTP/1.1 200 OK\r\nContent-Type: application/ocsp-response\r\nContent-Length: 00000\r\n\r\n";
+        unsigned long number = size;
+        for (unsigned i = sizeof(header) - 6; number; i--) {
+            header[i] = '0' + (char)(number % 10);
+            number /= 10;
+        }
+        while ((result = SSL_write(client, header, sizeof(header) - 1)) <= 0)
+            retry_ssl(SSL_get_error(client, result), deadline, __LINE__);
+        require(result == sizeof(header) - 1);
+        while ((result = SSL_write(client, response, size)) <= 0)
+            retry_ssl(SSL_get_error(client, result), deadline, __LINE__);
+        require(result == (int)size);
+        SSL_free(client);
+        require(bhash_tcp_close(socket) == 1);
+        SSL_CTX_free(context);
+        ExitProcess(0);
+    }
     if (argc == 5) {
         IMPORT(crypto_library, ERR_clear_error, void (*ERR_clear_error)(void));
         IMPORT(ssl_library, SSL_CTX_load_verify_file, int (*SSL_CTX_load_verify_file)(void *, const char *));

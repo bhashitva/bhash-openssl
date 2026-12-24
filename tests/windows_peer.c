@@ -213,7 +213,8 @@ _Noreturn void bhash_windows_peer_start(void)
     int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
     int rsa = server && argc == 3 && argv[2][0] == L'r';
     int staple_server = (rsa || x509) && argv[2][1] == L'-';
-    int fetch_staples = staple_server && argv[2][2] == L'a';
+    int https_staples = staple_server && argv[2][2] == L'h';
+    int fetch_staples = https_staples || (staple_server && argv[2][2] == L'a');
     int native_client = argv[1][0] == L'p';
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
@@ -266,7 +267,8 @@ _Noreturn void bhash_windows_peer_start(void)
     unsigned long client_ca_length = 0;
     unsigned char expected_fingerprint[33], fingerprint[32];
     if (x509) {
-        chain.length = read_fixture(fetch_staples ? L"aia-server.der" : L"server.der", certificate, sizeof(certificate));
+        const wchar_t *name = https_staples ? L"https-server.der" : fetch_staples ? L"aia-server.der" : L"server.der";
+        chain.length = read_fixture(name, certificate, sizeof(certificate));
         require(read_fixture(L"server-key.der", private_key, sizeof(private_key)) == sizeof(private_key) - 1);
         for (size_t i = 0; i < sizeof(ed25519_pkcs8_prefix); i++)
             require(private_key[i] == ed25519_pkcs8_prefix[i]);
@@ -400,8 +402,11 @@ _Noreturn void bhash_windows_peer_start(void)
             static unsigned char anchor[8193];
             unsigned long size = read_fixture(rsa ? L"tls-root.der" : L"root.der", anchor, sizeof(anchor));
             if (fetch_staples) {
-                if (!response_cache)
+                if (!response_cache) {
                     response_cache = bhash_tls13_server_ocsp_cache_from_aia(connection, NULL, 60000, 3000);
+                    if (https_staples)
+                        require(bhash_tls13_ocsp_cache_set_https_trust(response_cache, (uintptr_t)"root.pem", 0));
+                }
                 require(response_cache);
                 require(bhash_tls13_server_set_ocsp_cache(connection, response_cache, (uintptr_t)anchor, size));
             } else {

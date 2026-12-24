@@ -4976,7 +4976,18 @@ static void stapled_server_tickets(X509 *leaf, X509 *root, EVP_PKEY *root_key,
 }
 
 // Inspect Bhash's request with OpenSSL, then return an independently signed response.
-static pid_t ocsp_responder(int listener, X509 *leaf, X509 *issuer, const char *path)
+static ssize_t responder_read(SSL *tls, int peer, void *data, size_t size)
+{
+    return tls ? SSL_read(tls, data, (int)size) : read(peer, data, size);
+}
+
+static ssize_t responder_write(SSL *tls, int peer, const void *data, size_t size)
+{
+    return tls ? SSL_write(tls, data, (int)size) : write(peer, data, size);
+}
+
+static pid_t serve_ocsp(int listener, X509 *leaf, X509 *issuer, const char *path,
+                        SSL_CTX *context, const char *host, int expect_tls_failure)
 {
     pid_t child = fork();
     assert(child >= 0);
@@ -4985,10 +4996,26 @@ static pid_t ocsp_responder(int listener, X509 *leaf, X509 *issuer, const char *
     alarm(10);
     int peer = accept(listener, NULL, NULL);
     assert(peer >= 0);
+    SSL *tls = NULL;
+    if (context) {
+        tls = SSL_new(context);
+        assert(tls && SSL_set_fd(tls, peer));
+        int result = SSL_accept(tls);
+        if (expect_tls_failure) {
+            assert(result <= 0);
+            _exit(0);
+        }
+        assert(result == 1 && SSL_version(tls) == TLS1_3_VERSION);
+        const char *sni = SSL_get_servername(tls, TLSEXT_NAMETYPE_host_name);
+        if (!strcmp(host, "localhost"))
+            assert(sni && !strcmp(sni, host));
+        else
+            assert(!sni);
+    }
     char request[4096] = {0};
     size_t count = 0;
     while (!strstr(request, "\r\n\r\n")) {
-        ssize_t n = read(peer, request + count, sizeof(request) - count - 1);
+        ssize_t n = responder_read(tls, peer, request + count, sizeof(request) - count - 1);
         assert(n > 0);
         count += (size_t)n;
     }
@@ -4996,7 +5023,7 @@ static pid_t ocsp_responder(int listener, X509 *leaf, X509 *issuer, const char *
     socklen_t length_addr = sizeof(address);
     assert(!getsockname(listener, (struct sockaddr *)&address, &length_addr));
     char expected_header[128];
-    snprintf(expected_header, sizeof(expected_header), "POST /status HTTP/1.1\r\nHost: localhost:%u\r\n",
+    snprintf(expected_header, sizeof(expected_header), "POST /status HTTP/1.1\r\nHost: %s:%u\r\n", host,
              ntohs(address.sin_port));
     assert(strstr(request, expected_header));
     assert(strstr(request, "Content-Type: application/ocsp-request\r\n"));
@@ -5007,7 +5034,7 @@ static pid_t ocsp_responder(int listener, X509 *leaf, X509 *issuer, const char *
     size_t total = (size_t)(der - (const unsigned char *)request) + size;
     assert(size && total <= sizeof(request));
     while (count < total) {
-        ssize_t n = read(peer, request + count, total - count);
+        ssize_t n = responder_read(tls, peer, request + count, total - count);
         assert(n > 0);
         count += (size_t)n;
     }
@@ -5024,11 +5051,17 @@ static pid_t ocsp_responder(int listener, X509 *leaf, X509 *issuer, const char *
     assert(size && size < sizeof(response) && !fclose(file));
     int header = snprintf(request, sizeof(request), "HTTP/1.0 200 OK\r\nContent-type: application/ocsp-response\r\n"
                           "Content-Length: %zu\r\n\r\n", size);
-    assert(header > 0 && write(peer, request, header - 1) == header - 1);
-    assert(write(peer, request + header - 1, 1) == 1);
-    assert(write(peer, response, size) == (ssize_t)size);
+    assert(header > 0 && responder_write(tls, peer, request, header - 1) == header - 1);
+    assert(responder_write(tls, peer, request + header - 1, 1) == 1);
+    assert(responder_write(tls, peer, response, size) == (ssize_t)size);
+    SSL_free(tls);
     assert(!close(peer));
     _exit(0);
+}
+
+static pid_t ocsp_responder(int listener, X509 *leaf, X509 *issuer, const char *path)
+{
+    return serve_ocsp(listener, leaf, issuer, path, NULL, "localhost", 0);
 }
 
 static void wait_for_ocsp(pid_t child)
@@ -5080,7 +5113,7 @@ static void aia_discovery_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key, con
 {
     const char *invalid[] = {
         "caIssuers;URI:http://127.0.0.1/issuer",
-        "OCSP;URI:https://127.0.0.1/status",
+        "OCSP;URI:ftp://127.0.0.1/status",
         "OCSP;URI:http://user@127.0.0.1/status",
         "OCSP;URI:http://127.0.0.1:65536/status",
         "OCSP;URI:http://127.0.0.1/status#fragment",
@@ -5093,7 +5126,7 @@ static void aia_discovery_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key, con
         assert(!discover_cache(cert, NULL, seed, NULL));
         X509_free(cert);
     }
-    const char *valid[] = {"OCSP;URI:http://127.0.0.1", "OCSP;URI:HTTP://[::1]:8080/status?test=1",
+    const char *valid[] = {"OCSP;URI:https://127.0.0.1/status", "OCSP;URI:http://127.0.0.1", "OCSP;URI:HTTP://[::1]:8080/status?test=1",
                            "OCSP;URI:http://[2001:db8::1]/status"};
     for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
         X509 *cert = aia_certificate(leaf, root, root_key, valid[i]);
@@ -5138,12 +5171,101 @@ static void aia_discovery_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key, con
     X509_free(cert);
 }
 
+static void https_staple_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key,
+                                const unsigned char seed[32], const char *path)
+{
+    struct sockaddr_in address;
+    int listener = posix_loopback_listener(&address);
+    time_t now = time(NULL);
+    EVP_PKEY *tls_key = rsa_key(2048);
+    X509 *tls_root = make_cert(tls_key, NULL, tls_key, 96, now - 3600, now + 3600, NULL, NULL);
+    X509 *tls_leaf = make_cert(tls_key, tls_root, tls_key, 97, now - 3600, now + 3600,
+                                "DNS:localhost,IP:127.0.0.1", "serverAuth");
+    X509 *wrong_name = make_cert(tls_key, tls_root, tls_key, 98, now - 3600, now + 3600,
+                                 "DNS:other.example.test", "serverAuth");
+    SSL_CTX *context = SSL_CTX_new(TLS_server_method());
+    assert(context && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION));
+    assert(SSL_CTX_set_max_proto_version(context, TLS1_3_VERSION));
+    assert(SSL_CTX_set_ciphersuites(context, "TLS_CHACHA20_POLY1305_SHA256"));
+    assert(SSL_CTX_set1_groups_list(context, "X25519"));
+    assert(SSL_CTX_use_PrivateKey(context, tls_key));
+    char bundle[] = "build/https-ocsp.XXXXXX";
+    int fd = mkstemp(bundle);
+    assert(fd >= 0);
+    FILE *pem = fdopen(fd, "w");
+    assert(pem && PEM_write_X509(pem, tls_root) && !fclose(pem));
+    unsigned char *root_der = NULL;
+    int root_size = i2d_X509(root, &root_der);
+    assert(root_size > 0);
+    enum { DNS, IP, WRONG_HOST, UNTRUSTED };
+    for (int test = DNS; test <= UNTRUSTED; test++) {
+        const char *host = test == IP ? "127.0.0.1" : "localhost";
+        char uri[256];
+        // HTTPS must win even when the plaintext URI comes first.
+        snprintf(uri, sizeof(uri), "OCSP;URI:http://127.0.0.1:1/status,OCSP;URI:https://%s:%u/status",
+                 host, ntohs(address.sin_port));
+        X509 *cert = aia_certificate(leaf, root, root_key, uri);
+        bhash_tls13_ocsp_cache cache = discover_cache(cert, NULL, seed, NULL);
+        assert(cache);
+        assert(bhash_tls13_ocsp_cache_set_https_trust(cache, (uintptr_t)bundle, 0));
+        assert(!bhash_tls13_ocsp_cache_set_https_trust(cache, (uintptr_t)bundle, 0));
+        int failure = test == WRONG_HOST || test == UNTRUSTED;
+        assert(SSL_CTX_use_certificate(context, test == WRONG_HOST ? wrong_name : tls_leaf));
+        if (test == UNTRUSTED) {
+            // A valid certificate from the OCSP signing CA is outside the HTTPS trust store.
+            X509 *untrusted = make_cert(tls_key, root, root_key, 99, now - 3600, now + 3600,
+                                         "DNS:localhost", "serverAuth");
+            assert(SSL_CTX_use_certificate(context, untrusted));
+            X509_free(untrusted);
+        }
+        write_client_ocsp(path, root, cert, root, root_key, V_OCSP_CERTSTATUS_GOOD, now - 60, now + 60);
+        pid_t child = serve_ocsp(listener, cert, root, path, context, host, failure);
+        bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
+        bhash_tls13 server = discovery_server(cert, NULL, seed, input, output);
+        assert(bhash_tls13_server_set_ocsp_cache(server, cache, (uintptr_t)root_der, root_size) == !failure);
+        wait_for_ocsp(child);
+        bhash_tls13_free(server);
+#ifdef BHASH_TEST_WRAP_SYSCALL
+        if (test == DNS) {
+            clock_offset = 35;
+            write_client_ocsp(path, root, cert, root, root_key, V_OCSP_CERTSTATUS_GOOD, now - 60, now + 90);
+            child = serve_ocsp(listener, cert, root, path, context, host, 0);
+            server = discovery_server(cert, NULL, seed, input, output);
+            assert(bhash_tls13_server_set_ocsp_cache(server, cache, (uintptr_t)root_der, root_size));
+            wait_for_ocsp(child);
+            bhash_tls13_free(server);
+            clock_offset = 65;
+            assert(SSL_CTX_use_certificate(context, wrong_name));
+            child = serve_ocsp(listener, cert, root, path, context, host, 1);
+            server = discovery_server(cert, NULL, seed, input, output);
+            assert(!bhash_tls13_server_set_ocsp_cache(server, cache, (uintptr_t)root_der, root_size));
+            wait_for_ocsp(child);
+            bhash_tls13_free(server);
+            clock_offset = 0;
+        }
+#endif
+        bhash_bio_free(input);
+        bhash_bio_free(output);
+        bhash_tls13_ocsp_cache_free(cache);
+        X509_free(cert);
+    }
+    assert(!close(listener) && !unlink(bundle));
+    SSL_CTX_free(context);
+    OPENSSL_free(root_der);
+    X509_free(tls_leaf);
+    X509_free(wrong_name);
+    X509_free(tls_root);
+    EVP_PKEY_free(tls_key);
+    puts("HTTPS AIA OCSP fetching passed with OpenSSL, DNS and IP SANs, trust and refresh checks");
+}
+
 static void fetched_staple_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key,
                                   const unsigned char seed[32], const char *path)
 {
     struct sockaddr_in address;
     int listener = posix_loopback_listener(&address);
     aia_discovery_checks(leaf, root, root_key, seed);
+    https_staple_checks(leaf, root, root_key, seed, path);
     char aia[256];
     snprintf(aia, sizeof(aia), "caIssuers;URI:http://127.0.0.1/issuer,OCSP;URI:https://example.test/,"
              "OCSP;URI:http://localhost:%u/status", ntohs(address.sin_port));
