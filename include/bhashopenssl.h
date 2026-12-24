@@ -243,6 +243,14 @@ bhash_tls13 bhash_tls13_server_new_x509_rsa(uintptr_t certificates, int64_t cert
                                            uintptr_t key_der, int64_t key_length, uintptr_t entropy,
                                            bhash_bio input, bhash_bio output);
 /*
+ * P-256 leaf first, followed by intermediates. The matching private key is
+ * SEC1 or unencrypted PKCS#8 DER with the prime256v1 named curve.
+ * Uses ecdsa_secp256r1_sha256. Limits and ownership match the RSA variant.
+ */
+bhash_tls13 bhash_tls13_server_new_x509_p256(uintptr_t certificates, int64_t certificate_count,
+                                            uintptr_t key_der, int64_t key_length, uintptr_t entropy,
+                                            bhash_bio input, bhash_bio output);
+/*
  * Creates an in-memory server ticket cache with 1 to 1024 entries and a
  * ticket lifetime of 1 to 604800 seconds. Returns zero on failure.
  */
@@ -375,9 +383,9 @@ int64_t bhash_tls13_server_enable_stateless_retry(bhash_tls13 server, uintptr_t 
  */
 int64_t bhash_tls13_server_set_early_data(bhash_tls13 server, int64_t limit);
 /*
- * Require an RSA or Ed25519 client leaf on an X.509 server. The peer
+ * Require an RSA, P-256 or Ed25519 client leaf on an X.509 server. The peer
  * supplies its intermediates. The verified path must reach the configured CA.
- * Call before processing ClientHello. Supply one self-signed RSA or Ed25519 CA in
+ * Call before processing ClientHello. Supply one self-signed RSA, P-256 or Ed25519 CA in
  * DER form and trusted UTC Unix time in seconds. The CA is read only during
  * this call. With server tickets enabled, resumption can carry forward the
  * authenticated client identity under this same CA. Returns 1 on success,
@@ -485,7 +493,7 @@ int64_t bhash_tls13_server_post_handshake_auth_status(bhash_tls13 server);
 /*
  * Queue a required CertificateRequest on an established, opted-in connection.
  * The peer supplies the intermediates needed to reach the configured CA.
- * Pass a self-signed RSA or Ed25519 CA in DER, trusted UTC Unix time in seconds,
+ * Pass a self-signed RSA, P-256 or Ed25519 CA in DER, trusted UTC Unix time in seconds,
  * and a pointer to 24 fresh bytes from a trusted random source. Only one
  * request can be pending. Returns 1 if queued, 0 if unavailable or invalid,
  * or ERROR (-1) on an output failure. Drain output and drive the response
@@ -558,6 +566,7 @@ int64_t bhash_tls13_client_set_server_ocsp_files(bhash_tls13 client, uintptr_t r
  * bytes and the encoded list to 16000 bytes, with at most 32 entries.
  * Use an Ed25519 seed (32 bytes) or unencrypted RFC 8410 PKCS#8 DER.
  * For RSA-2048 use unencrypted PKCS#8 or PKCS#1 DER.
+ * For P-256 use SEC1 or unencrypted PKCS#8 DER with the prime256v1 named curve.
  * The client copies all inputs. Returns 1 on success or 0 on failure.
  */
 int64_t bhash_tls13_client_set_certificate(bhash_tls13 client, uintptr_t certificates,

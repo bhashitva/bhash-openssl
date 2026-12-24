@@ -208,7 +208,8 @@ _Noreturn void bhash_windows_peer_start(void)
     int revocation = profile == L'v' || profile == L'l' || profile == L'i' || profile == L'n';
     // OCSP profiles use the first letter after "ocsp-" to select the response.
     wchar_t ocsp = profile == L'o' ? argv[2][5] : 0;
-    int chain_server = store || revocation || ocsp || profile == L'c';
+    int p256_server = profile == L'p';
+    int chain_server = store || revocation || ocsp || profile == L'c' || p256_server;
     int mtls = chain_server || profile == L'm';
     int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
     int rsa = server && argc == 3 && argv[2][0] == L'r';
@@ -240,7 +241,8 @@ _Noreturn void bhash_windows_peer_start(void)
     if (status_case == L'i') server_crl = "issuer-revoked.crl";
     if (status_case == L'z') server_crl = "cms-sign-issuer-openssl.crl";
     int staple_client = mode == L'k' || mode == L'j' || mode == L'q';
-    int mutual_peer = mode == L'u' || mode == L'c' || mode == L't';
+    int p256_peer = mode == L'y';
+    int mutual_peer = mode == L'u' || mode == L'c' || mode == L't' || p256_peer;
     int reject_client = profile == L's' || mode == L't' || (revocation && profile != L'v') ||
                         (ocsp && ocsp != L'g' && ocsp != L'c');
     unsigned port = 0;
@@ -276,7 +278,7 @@ _Noreturn void bhash_windows_peer_start(void)
     if (mtls && !store)
         client_ca_length = read_fixture(chain_server ? L"tls-root.der" : L"root.der", client_ca, sizeof(client_ca));
     if (mtls || mutual_peer || mode == L'a') {
-        const wchar_t *digest = chain_server || mode == L'c' || mode == L't' || mode == L'a' ? L"tls-client.sha256" : L"client.sha256";
+        const wchar_t *digest = chain_server || p256_peer || mode == L'c' || mode == L't' || mode == L'a' ? L"tls-client.sha256" : L"client.sha256";
         require(read_fixture(digest, expected_fingerprint, sizeof(expected_fingerprint)) == sizeof(fingerprint));
     }
     uint64_t stop = GetTickCount64() + 15000;
@@ -333,7 +335,7 @@ _Noreturn void bhash_windows_peer_start(void)
             const char *dns = mode == L'w' ? "wrong.example.test" : "server.example.test";
             size_t dns_length = mode == L'w' ? sizeof("wrong.example.test") - 1 : sizeof("server.example.test") - 1;
             const char *file = mode == L'n' || mode == L'd' ? NULL : "cms-sign-ca.pem";
-            if (mode == L'e' || mode == L'f' || mutual_peer || (staple_client && mode != L'q'))
+            if (mode == L'e' || mode == L'f' || (mutual_peer && !p256_peer) || (staple_client && mode != L'q'))
                 file = "root.pem";
             if (mode == L's')
                 file = "ed-root.pem";
@@ -373,17 +375,20 @@ _Noreturn void bhash_windows_peer_start(void)
                 for (unsigned long i = 0; i < length; i++)
                     client_key[i] = 0;
             }
-        } else if (rsa) {
-            static unsigned char leaf[8193], issuer[8193], rsa_key[8193];
+        } else if (rsa || p256_server) {
+            static unsigned char leaf[8193], issuer[8193], server_key[8193];
             const bhash_tls13_der_certificate server_chain[] = {
                 {(uintptr_t)leaf, read_fixture(L"tls-server.der", leaf, sizeof(leaf))},
                 {(uintptr_t)issuer, read_fixture(L"tls-issuer.der", issuer, sizeof(issuer))}
             };
-            unsigned long length = read_fixture(L"tls-server-key.der", rsa_key, sizeof(rsa_key));
-            connection = bhash_tls13_server_new_x509_rsa((uintptr_t)server_chain, 2,
-                (uintptr_t)rsa_key, length, (uintptr_t)entropy, bio, bio);
+            unsigned long length = read_fixture(L"tls-server-key.der", server_key, sizeof(server_key));
+            connection = p256_server
+                ? bhash_tls13_server_new_x509_p256((uintptr_t)server_chain, 2,
+                    (uintptr_t)server_key, length, (uintptr_t)entropy, bio, bio)
+                : bhash_tls13_server_new_x509_rsa((uintptr_t)server_chain, 2,
+                    (uintptr_t)server_key, length, (uintptr_t)entropy, bio, bio);
             for (unsigned long i = 0; i < length; i++)
-                rsa_key[i] = 0;
+                server_key[i] = 0;
         } else if (x509)
             connection = bhash_tls13_server_new_x509((uintptr_t)&chain, 1,
                 (uintptr_t)(private_key + sizeof(ed25519_pkcs8_prefix)), (uintptr_t)entropy, bio, bio);

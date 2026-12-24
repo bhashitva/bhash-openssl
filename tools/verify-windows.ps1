@@ -869,6 +869,44 @@ try {
         }
     }
 
+    # Reuse the intermediate and root, issuing fresh P-256 identities for both endpoints.
+    foreach ($side in 'server','client') {
+        $serial = if ($side -eq 'server') { '21' } else { '22' }
+        Invoke-Checked $OpenSsl @('genpkey','-algorithm','EC','-pkeyopt','ec_paramgen_curve:prime256v1',
+            '-out',"$side.key")
+        Invoke-Checked $OpenSsl @('req','-new','-key',"$side.key",'-subj',"/CN=Windows P-256 $side",
+            '-out',"$side.csr")
+        Invoke-Checked $OpenSsl @('x509','-req','-in',"$side.csr",'-CA','cms-sign-issuer.pem',
+            '-CAkey','cms-sign-issuer.key','-set_serial',$serial,'-extfile',"$side.ext",'-sha256','-days','1',
+            '-out',"tls-$side.pem")
+        Invoke-Checked $OpenSsl @('x509','-in',"tls-$side.pem",'-outform','DER','-out',"tls-$side.der")
+        Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in',"$side.key",'-outform','DER',
+            '-out',"tls-$side-key.der")
+    }
+    Get-Content tls-client.pem,cms-sign-issuer.pem | Set-Content -Encoding ascii client-chain.pem
+    Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','tls-client.sha256','tls-client.der')
+    $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
+        '-ciphersuites','TLS_CHACHA20_POLY1305_SHA256','-cert','tls-server.pem','-key','server.key',
+        '-cert_chain','tls-chain.pem','-Verify','3','-verify_return_error','-CAfile','cms-sign-ca.pem')
+    $referenceServer = Start-Process @launch
+    Wait-OpenSslListener $referenceServer $port
+    Invoke-Checked $peer @('verify',"$port",'auth')
+    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+    $referenceServer.WaitForExit()
+    "Windows P-256 mTLS Bhash client to $version server and resumption passed"
+
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'p256-reference.port') 'p256'
+    $nativeServer = $listener.Process
+    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'p256')
+    Wait-Success $nativeServer
+    "Windows P-256 mTLS $version client to Bhash server passed"
+
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'p256-peer.port') 'p256'
+    $nativeServer = $listener.Process
+    Invoke-Checked $peer @('verify',"$($listener.Port)",'yes-p256')
+    Wait-Success $nativeServer
+    "Windows P-256 mTLS Bhash peers passed"
+
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'reference.port')
     $nativeServer = $listener.Process
     Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)")

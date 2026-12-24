@@ -44,8 +44,8 @@ path length, key usage and extended key usage
 when applicable, and an exact case-insensitive DNS SAN. The CA must declare
 critical CA basic constraints and the certificate-signing key usage. The
 client rejects unsupported critical extensions. It checks TLS
-`CertificateVerify` with `ed25519` for Ed25519 leaves and
-`rsa_pss_rsae_sha256` for RSA leaves. RSA keys use exponent 65537 and
+`CertificateVerify` with `ed25519` for Ed25519 leaves,
+`ecdsa_secp256r1_sha256` for P-256 leaves and `rsa_pss_rsae_sha256` for RSA leaves. RSA keys use exponent 65537 and
 2048, 3072 or 4096 bits. The client accepts Ed25519 leaves issued by RSA
 or Ed25519 CAs and verifies Ed25519 signatures across the chain. RSA
 certificate signatures use SHA-256 with PKCS #1 v1.5.
@@ -79,7 +79,7 @@ and `/etc/ssl/certs`. Windows reads the current user and local machine
 `ROOT` stores and checks `Disallowed`. The library uses explicit paths
 instead of reading process environment overrides. The TLS certificate list
 is limited to 32 entries of at most 8 KiB each within the handshake limit.
-The same RSA and Ed25519 server profiles apply to explicit and system trust.
+The same RSA, P-256 and Ed25519 server profiles apply to explicit and system trust.
 [OpenSSL trust locations](https://docs.openssl.org/3.5/man3/SSL_CTX_load_verify_locations/)
 
 ### Server certificate revocation
@@ -351,14 +351,15 @@ if (!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2,
 
 The client copies the inputs during the call. For Ed25519, supply a 32-byte
 seed or an unencrypted PKCS#8 DER key in the [RFC 8410 format](https://www.rfc-editor.org/rfc/rfc8410.html#section-7).
-For RSA-2048, use unencrypted PKCS#8 or PKCS#1 DER. The leaf must permit
+For RSA-2048, use unencrypted PKCS#8 or PKCS#1 DER. For P-256, use SEC1 or
+unencrypted PKCS#8 DER with the named curve `prime256v1`. The leaf must permit
 digital signatures and client authentication when those usage extensions are
 present. The encoded list fits in one TLS record, with up to 32 certificates
 of at most 8192 bytes each and a 16000-byte limit including the entry headers.
 
 The client sends the chain only after the server requests it and the client
 verifies the server certificate, signature and Finished message. It signs
-the handshake transcript with Ed25519 or RSA-PSS and SHA-256 according to
+the handshake transcript with Ed25519, ECDSA P-256 with SHA-256 or RSA-PSS with SHA-256 according to
 the leaf key. It checks the issuer signatures against the server's certificate
 signature list separately. If the client lacks a matching identity, it sends
 an empty list and the server decides whether to continue. This API covers
@@ -391,10 +392,11 @@ enable ticket resumption, or combine both. Both resumption modes can opt in
 to 0-RTT.
 
 1. For X.509, supply a leaf-first DER certificate array followed by the issuing
-   intermediates. Use `bhash_tls13_server_new_x509_rsa` for RSA-2048 or
+   intermediates. Use `bhash_tls13_server_new_x509_rsa` for RSA-2048,
+   `bhash_tls13_server_new_x509_p256` for P-256 or
    `bhash_tls13_server_new_x509` for a raw 32-byte Ed25519 private seed.
    For external PSK, call `bhash_tls13_server_new` with a provisioned 32-byte PSK and its binary
-   identity. Both constructors take 64 fresh bytes from a trusted random
+   identity. All constructors take 64 fresh bytes from a trusted random
    source and two distinct memory BIOs.
 2. Feed client records into the input BIO and call `bhash_tls13_step`. Drain
    the output BIO after every step. A return value of `0` may mean the
@@ -421,9 +423,16 @@ bhash_tls13 server = bhash_tls13_server_new_x509_rsa(
     (uintptr_t)entropy, input, output);
 ```
 
+The P-256 constructor takes the same arguments as the RSA constructor.
+It accepts SEC1 or unencrypted PKCS#8 DER, derives the public point and
+checks it against the leaf. Each endpoint signs its TLS `CertificateVerify`
+with ECDSA and SHA-256 using a fresh random nonce. X25519 remains the key
+exchange group. Certificates can be signed by P-256, Ed25519 or RSA issuers
+with the corresponding supported signature scheme.
+
 The Ed25519 constructor checks the seed against the leaf key and uses
 Ed25519 for TLS `CertificateVerify`. It supports Ed25519 and SHA-256 with
-RSA PKCS #1 v1.5 certificate signatures. Both constructors copy the
+RSA PKCS #1 v1.5 certificate signatures. The X.509 constructors copy the
 credentials during construction and limit the encoded list to 16,000 bytes.
 The peer verifies the chain and service identity against its own trust configuration.
 [TLS 1.3 certificate authentication](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4) ·
@@ -468,14 +477,14 @@ ClientHello binder verifies. A retry discards in-flight early data.
 
 1. Create an X.509 server using either certificate constructor. Before processing
    ClientHello, call `bhash_tls13_server_require_client_cert` with a trusted
-   self-signed RSA or Ed25519 CA in DER and the trusted UTC Unix time in seconds.
+   self-signed RSA, P-256 or Ed25519 CA in DER and the trusted UTC Unix time in seconds.
 2. Configure the client to trust the Bhash server certificate's issuer and
-   present an RSA or Ed25519 leaf followed by its issuing intermediates.
+   present an RSA, P-256 or Ed25519 leaf followed by its issuing intermediates.
    The server builds a path to the configured CA and checks signatures, validity,
    CA constraints, path length, key usage and extended key usage. Issuers can use
-   Ed25519 or SHA-256 with RSA PKCS #1 v1.5. The leaf must have
+   Ed25519, ECDSA P-256 with SHA-256 or SHA-256 with RSA PKCS #1 v1.5. The leaf must have
    `digitalSignature` key usage and `clientAuth` extended key usage.
-   The TLS handshake uses `ed25519` or `rsa_pss_rsae_sha256` according to
+   The TLS handshake uses `ed25519`, `ecdsa_secp256r1_sha256` or `rsa_pss_rsae_sha256` according to
    the leaf key. The client may include a copy of the configured CA at the end.
 3. Drive the handshake with `bhash_tls13_step`. After it returns `1`, call
    `bhash_tls13_server_client_cert_sha256` to copy the authenticated leaf's
@@ -608,7 +617,7 @@ in the corresponding mode.
 2. After the initial handshake, call `bhash_tls13_server_request_client_cert`
    with the client CA in DER, the current trusted Unix time in seconds, and
    24 fresh bytes from a trusted random source. The request uses the same
-   RSA or Ed25519 client certificate and intermediate chain policy as initial mTLS.
+   RSA, P-256 or Ed25519 client certificate and intermediate chain policy as initial mTLS.
 3. Drain the output BIO, feed the peer's response, and use
    `bhash_tls13_read` to process it. Wait for
    `BHASH_TLS13_POST_HANDSHAKE_AUTH_AUTHENTICATED` before authorizing work
@@ -1350,6 +1359,8 @@ responders, invalid signatures, unknown status and missing `nextUpdate`.
 The Bhash client verifies Ed25519 servers over loopback with both Bhash
 and OpenSSL, including RSA-issued and Ed25519-issued leaf certificates.
 The RSA-2048 server test uses both Bhash and OpenSSL clients over loopback.
+P-256 mTLS tests cover Bhash peers and both directions with OpenSSL 3.5.
+Linux tests use a P-256 CA chain and Windows loopback tests use RSA issuers.
 Each trusts only the root and receives the issuing intermediate from the server.
 The reverse test requires the Bhash client to authenticate to an OpenSSL
 server that trusts only the root. The client supplies the intermediate, then
