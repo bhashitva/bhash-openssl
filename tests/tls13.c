@@ -5842,7 +5842,13 @@ static SSL_SESSION *sni_handshake(SSL_CTX *ctx, bhash_tls13_sni_config sites,
     } else {
         assert(status == 0);
         drain_client(output, SSL_get_rbio(client));
-        assert(SSL_do_handshake(client) == 1 && SSL_get_verify_result(client) == X509_V_OK);
+        result = SSL_do_handshake(client);
+        if (result != 1) {
+            fprintf(stderr, "SNI handshake for %s failed, retry %d, expected reuse %d\n",
+                    name ? name : "(default)", retry, reused);
+            ERR_print_errors_fp(stderr);
+        }
+        assert(result == 1 && SSL_get_verify_result(client) == X509_V_OK);
         assert(SSL_session_reused(client) == reused);
         assert(X509_cmp(SSL_get0_peer_certificate(client), expected) == 0);
         feed_server(SSL_get_wbio(client), input);
