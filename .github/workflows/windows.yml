@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   verify:
+    name: Verify Windows x86-64
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
