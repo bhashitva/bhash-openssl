@@ -265,10 +265,27 @@ typedef struct {
  * The immutable configuration can be shared across connections. Keep it
  * alive until all servers using it have been freed. The first site handles
  * clients without SNI. Unknown names receive unrecognized_name (112).
- * A server-wide OCSP staple or responder cache cannot be attached to a
- * multi-site connection. Client certificate verification remains available.
+ * Configure OCSP per site when building the shared configuration.
+ * Client certificate verification remains available.
  */
 bhash_tls13_sni_config bhash_tls13_sni_config_new(const bhash_tls13_sni_site *sites, int64_t count);
+typedef struct {
+    const uintptr_t *response_files;
+    int64_t response_count;
+    uintptr_t ca_der;
+    int64_t ca_length;
+} bhash_tls13_sni_ocsp;
+/*
+ * Pass one OCSP entry per site, in the same order. A zero entry disables
+ * stapling for that site. Otherwise supply NUL-terminated paths to DER
+ * responses in leaf-first order for all non-root certificates and the
+ * DER trust anchor. Responses are copied and verified during construction.
+ * A failed check rejects the entire configuration. Replace the configuration
+ * to refresh responses. A null array is equivalent to sni_config_new.
+ */
+bhash_tls13_sni_config bhash_tls13_sni_config_new_with_ocsp(const bhash_tls13_sni_site *sites,
+                                                          const bhash_tls13_sni_ocsp *ocsp,
+                                                          int64_t count);
 void bhash_tls13_sni_config_free(bhash_tls13_sni_config config);
 bhash_tls13 bhash_tls13_server_new_sni(bhash_tls13_sni_config config, uintptr_t entropy,
                                       bhash_bio input, bhash_bio output);

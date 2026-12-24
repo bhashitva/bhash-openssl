@@ -542,11 +542,41 @@ The first entry handles clients that omit SNI. A name in ClientHello selects
 the matching site case-insensitively. An unknown name gets a fatal
 `unrecognized_name` alert (112). The selected chain and ClientHello name
 scope session tickets. ALPN and client authentication remain per connection.
-Server OCSP stapling requires a single-site constructor.
 
 Free each server with `bhash_tls13_free` and release the configuration with
 `bhash_tls13_sni_config_free` after the last connection closes.
 [RFC 6066, section 3](https://www.rfc-editor.org/rfc/rfc6066.html#section-3)
+
+#### OCSP stapling per site
+
+Use `bhash_tls13_sni_config_new_with_ocsp` with one OCSP entry per site in
+the same order. Each entry supplies the site's DER trust anchor and paths
+to DER responses in leaf-first order, one for each non-root certificate.
+An all-zero entry leaves that site without a staple.
+
+```c
+const uintptr_t www_responses[] = {(uintptr_t)"www.der"};
+const uintptr_t api_responses[] = {(uintptr_t)"api.der", (uintptr_t)"issuer.der"};
+const bhash_tls13_sni_ocsp ocsp[] = {
+    {www_responses, 1, (uintptr_t)www_ca, www_ca_length},
+    {api_responses, 2, (uintptr_t)api_ca, api_ca_length}
+};
+bhash_tls13_sni_config config = bhash_tls13_sni_config_new_with_ocsp(sites, ocsp, 2);
+```
+
+The constructor copies and verifies each response against its site's chain.
+If any check fails, it returns zero. On a plain OCSP request the server
+uses only the selected site's responses, including the default site's when
+SNI is absent. A requested staple that has expired causes a fatal
+`bad_certificate_status_response` alert. Tickets for stapled handshakes
+expire by the earliest verified deadline. Changing the response requires a
+fresh certificate handshake.
+
+To refresh responses, build a replacement configuration from fresh files
+and use it for new connections. Keep the old configuration alive until its
+connections close. The multi-site constructor uses saved responses. The
+automatic responder cache and connection-wide staple setters are available
+for single-site servers.
 
 ### Server HelloRetryRequest
 

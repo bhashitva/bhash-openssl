@@ -222,6 +222,7 @@ _Noreturn void bhash_windows_peer_start(void)
     int wrong_identity = mode == L'2' || mode == L'3' || mode == L'5';
     int alpn = (profile == L'x' && argv[2][1] == L'a') || mode == L'h';
     int sni = profile == L'x' && argv[2][1] == L's';
+    int site_staples = sni && argv[2][4] == L'-';
     static const unsigned char protocols[] = "\x02h2\x08http/1.1";
     // The peer- prefix selects the Bhash ping protocol for the same revocation cases.
     int revocation_peer = mode == L'p';
@@ -293,7 +294,18 @@ _Noreturn void bhash_windows_peer_start(void)
             {(uintptr_t)"other.example.test", 18, alternate, 2,
              (uintptr_t)key_der, length, BHASH_TLS13_SNI_RSA}
         };
-        sites = bhash_tls13_sni_config_new(entries, 2);
+        if (site_staples) {
+            static unsigned char root[8193], other_root[8193];
+            const uintptr_t first[] = {(uintptr_t)"direct-ocsp-good.der"};
+            const uintptr_t second[] = {(uintptr_t)"sni-ocsp-good.der", (uintptr_t)"cms-ocsp-root.der"};
+            const bhash_tls13_sni_ocsp staples[] = {
+                {first, 1, (uintptr_t)root, read_fixture(L"root.der", root, sizeof(root))},
+                {second, 2, (uintptr_t)other_root, read_fixture(L"tls-root.der", other_root, sizeof(other_root))}
+            };
+            sites = bhash_tls13_sni_config_new_with_ocsp(entries, staples, 2);
+        } else {
+            sites = bhash_tls13_sni_config_new(entries, 2);
+        }
         require(sites);
         for (unsigned long i = 0; i < length; i++)
             key_der[i] = 0;
