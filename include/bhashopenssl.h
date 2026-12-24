@@ -13,6 +13,7 @@ typedef uintptr_t bhash_pem;
 typedef uintptr_t bhash_tls13;
 typedef uintptr_t bhash_tls13_session;
 typedef uintptr_t bhash_tls13_server_sessions;
+typedef uintptr_t bhash_tls13_sni_config;
 typedef uintptr_t bhash_tls13_server_replay_cache;
 typedef uintptr_t bhash_tls13_server_ticket_keyring;
 typedef uintptr_t bhash_epoll;
@@ -236,6 +237,40 @@ typedef struct {
     uintptr_t der;
     int64_t length;
 } bhash_tls13_der_certificate;
+
+enum {
+    BHASH_TLS13_SNI_ED25519 = 1,
+    BHASH_TLS13_SNI_RSA = 2,
+    BHASH_TLS13_SNI_P256 = 3
+};
+
+typedef struct {
+    uintptr_t dns_name;
+    int64_t dns_length;
+    const bhash_tls13_der_certificate *certificates;
+    int64_t certificate_count;
+    uintptr_t key;
+    int64_t key_length;
+    int64_t key_type;
+} bhash_tls13_sni_site;
+
+/*
+ * Copy and validate 1–256 sites. Each name must match an exact DNS SAN on
+ * its leaf. Names are case-insensitive ASCII without a trailing dot.
+ * Duplicate names, invalid chains and mismatched keys return zero. Use
+ * the same certificate and key formats as the single-site constructors
+ * below, with key_length 32 for a raw Ed25519 seed.
+ *
+ * The immutable configuration can be shared across connections. Keep it
+ * alive until all servers using it have been freed. The first site handles
+ * clients without SNI. Unknown names receive unrecognized_name (112).
+ * A server-wide OCSP staple or responder cache cannot be attached to a
+ * multi-site connection. Client certificate verification remains available.
+ */
+bhash_tls13_sni_config bhash_tls13_sni_config_new(const bhash_tls13_sni_site *sites, int64_t count);
+void bhash_tls13_sni_config_free(bhash_tls13_sni_config config);
+bhash_tls13 bhash_tls13_server_new_sni(bhash_tls13_sni_config config, uintptr_t entropy,
+                                      bhash_bio input, bhash_bio output);
 
 /*
  * Starts a certificate-authenticated server waiting for ClientHello. The array

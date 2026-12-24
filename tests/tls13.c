@@ -5797,6 +5797,139 @@ static void server_ocsp_checks(X509 *direct, X509 *server_leaf, const unsigned c
     puts("Bhash mTLS OCSP passed with both clients, including revocation, CRL policy and ticket expiry");
 }
 
+static SSL_SESSION *sni_handshake(SSL_CTX *ctx, bhash_tls13_sni_config sites,
+                                  bhash_tls13_server_sessions cache, const char *name,
+                                  X509 *expected, SSL_SESSION *offered, int reused, int retry)
+{
+    unsigned char entropy[64];
+    random_bytes(entropy, sizeof(entropy));
+    bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
+    bhash_tls13 server = bhash_tls13_server_new_sni(sites, (uintptr_t)entropy, input, output);
+    assert(server && bhash_tls13_server_enable_resumption(server, cache));
+    const uintptr_t files[] = {(uintptr_t)"unused.der"};
+    assert(!bhash_tls13_server_set_ocsp_files(server, (uintptr_t)files, 1));
+    SSL *client = SSL_new(ctx);
+    assert(client);
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_connect_state(client);
+    assert(SSL_set1_groups_list(client, retry ? "*P-256:X25519" : "X25519"));
+    if (name)
+        assert(SSL_set_tlsext_host_name(client, name));
+    assert(SSL_set1_host(client, name ? name : "server.example.test"));
+    if (offered) {
+        SSL_SESSION *copy = SSL_SESSION_dup(offered);
+        assert(copy && SSL_set_session(client, copy));
+        SSL_SESSION_free(copy);
+    }
+    int result = SSL_do_handshake(client);
+    assert(result == -1 && SSL_get_error(client, result) == SSL_ERROR_WANT_READ);
+    feed_server(SSL_get_wbio(client), input);
+    int64_t status = bhash_tls13_step(server);
+    if (retry) {
+        assert(status == 0);
+        status = retry_server_flight(client, server, input, output, 0);
+    }
+    SSL_SESSION *ticket = NULL;
+    if (!expected) {
+        unsigned char alert[7];
+        assert(status == BHASH_TLS13_ERROR);
+        assert(bhash_bio_read(output, (uintptr_t)alert, sizeof(alert)) == sizeof(alert));
+        assert(alert[0] == 21 && alert[5] == 2 && alert[6] == SSL_AD_UNRECOGNIZED_NAME);
+        assert(BIO_write(SSL_get_rbio(client), alert, sizeof(alert)) == sizeof(alert));
+        result = SSL_do_handshake(client);
+        assert(result < 0 && SSL_get_error(client, result) == SSL_ERROR_SSL);
+        ERR_clear_error();
+    } else {
+        assert(status == 0);
+        drain_client(output, SSL_get_rbio(client));
+        assert(SSL_do_handshake(client) == 1 && SSL_get_verify_result(client) == X509_V_OK);
+        assert(SSL_session_reused(client) == reused);
+        assert(X509_cmp(SSL_get0_peer_certificate(client), expected) == 0);
+        feed_server(SSL_get_wbio(client), input);
+        assert(bhash_tls13_step(server) == 1);
+        drain_client(output, SSL_get_rbio(client));
+        unsigned char byte;
+        result = SSL_read(client, &byte, 1);
+        assert(result == -1 && SSL_get_error(client, result) == SSL_ERROR_WANT_READ);
+        ticket = SSL_get1_session(client);
+        assert(ticket && SSL_SESSION_has_ticket(ticket));
+        exchange_application_data(server, input, output, client, reused);
+    }
+    SSL_free(client);
+    bhash_tls13_free(server);
+    bhash_bio_free(input);
+    bhash_bio_free(output);
+    return ticket;
+}
+
+static void sni_checks(X509 *anchor, EVP_PKEY *root_key, X509 *direct, const unsigned char *seed,
+                       EVP_PKEY *rsa_key, time_t now)
+{
+    EVP_PKEY *ec_key = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "prime256v1");
+    assert(ec_key);
+    X509 *rsa = make_cert(rsa_key, anchor, root_key, 90, now - 3600, now + 3600,
+                          "DNS:other.example.test", "serverAuth");
+    X509 *ec = make_cert(ec_key, anchor, root_key, 91, now - 3600, now + 3600,
+                         "DNS:ec.example.test", "serverAuth");
+    X509 *leaves[] = {direct, rsa, ec};
+    bhash_tls13_der_certificate chains[3];
+    for (int i = 0; i < 3; i++) {
+        unsigned char *der = NULL;
+        int length = i2d_X509(leaves[i], &der);
+        assert(length > 0);
+        chains[i] = (bhash_tls13_der_certificate){(uintptr_t)der, length};
+    }
+    unsigned char *rsa_der = NULL, *ec_der = NULL;
+    int rsa_size = i2d_PrivateKey(rsa_key, &rsa_der);
+    int ec_size = i2d_PrivateKey(ec_key, &ec_der);
+    assert(rsa_size > 0 && ec_size > 0);
+    bhash_tls13_sni_site entries[] = {
+        {(uintptr_t)"server.example.test", 19, &chains[0], 1, (uintptr_t)seed, 32, BHASH_TLS13_SNI_ED25519},
+        {(uintptr_t)"other.example.test", 18, &chains[1], 1, (uintptr_t)rsa_der, rsa_size, BHASH_TLS13_SNI_RSA},
+        {(uintptr_t)"ec.example.test", 15, &chains[2], 1, (uintptr_t)ec_der, ec_size, BHASH_TLS13_SNI_P256}
+    };
+    assert(!bhash_tls13_sni_config_new(entries, 0));
+    assert(!bhash_tls13_sni_config_new(entries, 257));
+    bhash_tls13_sni_site duplicate[] = {entries[0], entries[0]};
+    duplicate[1].dns_name = (uintptr_t)"SERVER.example.test";
+    assert(!bhash_tls13_sni_config_new(duplicate, 2));
+    duplicate[1] = entries[1];
+    duplicate[1].dns_name = (uintptr_t)"wrong.example.test";
+    assert(!bhash_tls13_sni_config_new(duplicate, 2));
+    duplicate[1] = entries[1];
+    duplicate[1].key = (uintptr_t)ec_der;
+    duplicate[1].key_length = ec_size;
+    assert(!bhash_tls13_sni_config_new(duplicate, 2));
+    bhash_tls13_sni_config sites = bhash_tls13_sni_config_new(entries, 3);
+    assert(sites);
+    for (int i = 0; i < 3; i++)
+        OPENSSL_free((void *)chains[i].der);
+    OPENSSL_clear_free(rsa_der, rsa_size);
+    OPENSSL_clear_free(ec_der, ec_size);
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
+    assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    assert(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), anchor));
+    bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(8, 180);
+    assert(cache);
+    SSL_SESSION_free(sni_handshake(ctx, sites, cache, NULL, direct, NULL, 0, 0));
+    SSL_SESSION *ticket = sni_handshake(ctx, sites, cache, "OTHER.example.test", rsa, NULL, 0, 1);
+    SSL_SESSION_free(sni_handshake(ctx, sites, cache, "ec.example.test", ec, ticket, 0, 0));
+    SSL_SESSION_free(sni_handshake(ctx, sites, cache, "OTHER.example.test", rsa, ticket, 1, 0));
+    SSL_SESSION_free(ticket);
+    assert(!sni_handshake(ctx, sites, cache, "unknown.example.test", NULL, NULL, 0, 0));
+    SSL_SESSION_free(sni_handshake(ctx, sites, cache, "server.example.test", direct, NULL, 0, 0));
+    bhash_tls13_server_sessions_free(cache);
+    bhash_tls13_sni_config_free(sites);
+    SSL_CTX_free(ctx);
+    X509_free(rsa);
+    X509_free(ec);
+    EVP_PKEY_free(ec_key);
+    puts("SNI OpenSSL clients verified Ed25519, RSA and P-256 sites, retry, unknown names and ticket isolation");
+}
+
 static void x509_server_checks(int native_only)
 {
     time_t now = time(NULL);
@@ -5841,6 +5974,7 @@ static void x509_server_checks(int native_only)
     x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_OK, 0, NULL);
     x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_RETRY, 0, NULL);
     rsa_server_checks(issuer, anchor, issuer_key, root_key, now);
+    sni_checks(anchor, root_key, direct, seed, issuer_key, now);
     X509 *client_leaf = make_cert(issuer_key, anchor, root_key, 65, now - 3600, now + 3600,
                                   NULL, "clientAuth");
     certificate_peer_checks(leaf, issuer, anchor, client_leaf, 0, seed, 0, issuer_key, now, NULL);

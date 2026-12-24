@@ -327,6 +327,23 @@ _Noreturn void bhash_windows_reference_start(void)
         void *client;
         int staple = argv[4][0] == L'o';
         int alpn = argv[4][0] == L'x' && argv[4][1] == L'a';
+        if (argv[4][0] == L'x' && argv[4][1] == L's') {
+            require(SSL_CTX_load_verify_file(context, "cms-sign-ca.pem") == 1);
+            IMPORT(ssl_library, SSL_ctrl, long (*SSL_ctrl)(void *, int, long, void *));
+            const char *hosts[] = {"server.example.test", "OTHER.example.test", "server.example.test"};
+            for (unsigned i = 0; i < 3; i++) {
+                client = SSL_new(context);
+                require(client);
+                SSL_set_connect_state(client);
+                // SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name.
+                if (i != 0)
+                    require(SSL_ctrl(client, 55, 0, (void *)hosts[i]) == 1);
+                exchange_loopback(ssl_library, client, port, hosts[i], LOOPBACK_OK);
+                SSL_free(client);
+            }
+            SSL_CTX_free(context);
+            ExitProcess(0);
+        }
         if (check == LOOPBACK_OK && !staple) {
             client = SSL_new(context);
             require(client);
