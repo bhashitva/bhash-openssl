@@ -34,11 +34,11 @@ try {
     New-Item -ItemType Directory -Force build/windows | Out-Null
     $directory = 'build/windows'
     foreach ($name in @('library','pki')) {
-        $sources = @(Get-Content ('src/' + $name + '_sources.txt')) + $windowsSources
+        $sources = @(Get-Content src/library_sources.txt) + $windowsSources
         $exports = 'src/exports.txt'
         if ($name -eq 'pki') {
             $exports = 'src/windows_pki_exports.txt'
-            $sources += 'src/windows_start.bhash'
+            $sources += @(Get-Content src/pki_sources.txt) + 'src/windows_start.bhash'
         }
         Invoke-Native 'java' @('-Dfile.encoding=UTF-8','--class-path',$CompilerJar,
             'tools/EmitStatic.java',($sources -join ','),$exports,"$directory/$name.ll",'windows')

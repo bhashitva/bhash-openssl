@@ -26,6 +26,8 @@ MoveFileExW देशीफाइलस्थान unsigned 3
 GetFinalPathNameByHandleW देशीवास्तविकपथ unsigned 4
 GetFileInformationByHandle देशीफाइलसूचना unsigned 2
 GetFileType देशीफाइलप्रकार unsigned 1
+PeekNamedPipe देशीनलीदेखो unsigned 6
+WaitForSingleObject देशीप्रतीक्षा unsigned 2
 GetFileAttributesW देशीफाइलगुण unsigned 1
 ReadFile देशीफाइलपठन unsigned 5
 WriteFile देशीफाइललेखन unsigned 5
