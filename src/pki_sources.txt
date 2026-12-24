@@ -15,6 +15,7 @@ src/pki_x509.bhash
 src/pki_policy.bhash
 src/pki_commands.bhash
 src/pki_crl.bhash
+src/pki_ocsp.bhash
 src/pki_ca.bhash
 src/pki_pfx_crypto.bhash
 src/pki_enc.bhash

@@ -361,6 +361,60 @@ trap 'rm -rf -- "$stage"' EXIT
     cmp cms-sign.plain cms-crl.dec
     echo 'CMS CRL checks interoperated with OpenSSL and rejected revoked signers and intermediate CAs'
 
+    "$reference" genrsa -out cms-ocsp.key 2048
+    "$reference" req -new -key cms-ocsp.key -subj '/CN=CMS OCSP Responder' -out cms-ocsp.csr
+    printf '%s\n' 'keyUsage=critical,digitalSignature' 'extendedKeyUsage=OCSPSigning' 'noCheck=ignored' > cms-ocsp.ext
+    "$reference" x509 -req -in cms-ocsp.csr -CA cms-sign-issuer.pem -CAkey cms-sign-issuer.key \
+        -set_serial 2 -extfile cms-ocsp.ext -out cms-ocsp.pem
+    ocsp_end=$(date -u -d '+1 day' +%y%m%d%H%M%SZ)
+    ocsp_now=$(date -u +%y%m%d%H%M%SZ)
+    printf 'V\t%s\t\t01\tunknown\t/CN=Issued certificate\n' "$ocsp_end" > cms-ocsp-good.txt
+    printf 'R\t%s\t%s\t01\tunknown\t/CN=Revoked certificate\n' "$ocsp_end" "$ocsp_now" > cms-ocsp-revoked.txt
+    : > cms-ocsp-unknown.txt
+    ocsp_response() {
+        local index=$1 ca=$2 cert=$3 responder=$4 key=$5 output=$6
+        shift 6
+        "$reference" ocsp -index "cms-ocsp-$index.txt" -CA "$ca.pem" -issuer "$ca.pem" \
+            -rsigner "$responder.pem" -rkey "$key.key" -rmd sha256 -no_nonce "$@" \
+            -cert "$cert.pem" -respout "$output.der"
+    }
+    ocsp_response good cms-sign-ca cms-sign-issuer cms-sign-ca cms-unlisted cms-ocsp-root -ndays 1
+    ocsp_response good cms-sign-ca2 cms-sign-issuer2 cms-sign-ca2 cms-sign-ca2 cms-ocsp-root2 -ndays 1
+    ocsp_response good cms-sign-issuer cms-signer cms-ocsp cms-ocsp cms-ocsp-signer -ndays 1 -sha256 -resp_key_id
+    ocsp_response good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-signer2 -ndays 1
+    "$reference" ocsp -respin cms-ocsp-signer.der -issuer cms-sign-issuer.pem -sha256 -cert cms-signer.pem \
+        -no_nonce -verify_other cms-sign-issuer.pem -CAfile cms-sign-roots.pem
+    ocsp_response revoked cms-sign-ca2 cms-sign-issuer2 cms-sign-ca2 cms-sign-ca2 cms-ocsp-revoked-issuer -ndays 1
+    ocsp_response revoked cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-revoked-signer -ndays 1
+    ocsp_response unknown cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-unknown -ndays 1
+    ocsp_response good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-badsig -ndays 1 -badsig
+    ocsp_response good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-no-expiry
+    ocsp_response good cms-sign-issuer2 cms-signer2 cms-signer2 cms-wrong-rsa cms-ocsp-unauthorized -ndays 1
+
+    ocsp_base=(-OCSPfile cms-ocsp-root.der -OCSPfile cms-ocsp-root2.der -OCSPfile cms-ocsp-signer.der)
+    "$pki" "${verified[@]}" -out cms-ocsp.dec -CAfile cms-sign-roots.pem -in cms-sign-DER-detached-openssl \
+        "${ocsp_base[@]}" -OCSPfile cms-ocsp-signer2.der
+    cmp cms-sign.plain cms-ocsp.dec
+    "$reference" "${verified[@]}" -out cms-ocsp-reference.dec -CAfile cms-sign-roots.pem -in cms-sign-DER-detached-bhash
+    cmp cms-sign.plain cms-ocsp-reference.dec
+    for bad in revoked-signer unknown badsig no-expiry unauthorized; do
+        if "$pki" "${verified[@]}" -out cms-ocsp.dec -CAfile cms-sign-roots.pem -in cms-sign-DER-detached-openssl \
+            "${ocsp_base[@]}" -OCSPfile "cms-ocsp-$bad.der"; then
+            echo "CMS verification accepted the $bad OCSP response" >&2
+            exit 1
+        fi
+    done
+    for issuer_status in cms-ocsp-revoked-issuer.der cms-ocsp-signer.der; do
+        if "$pki" "${verified[@]}" -out cms-ocsp.dec -CAfile cms-sign-roots.pem -in cms-sign-DER-detached-openssl \
+            -OCSPfile cms-ocsp-root.der -OCSPfile "$issuer_status" -OCSPfile cms-ocsp-signer.der \
+            -OCSPfile cms-ocsp-signer2.der; then
+            echo 'CMS verification accepted a revoked intermediate or missing OCSP status' >&2
+            exit 1
+        fi
+    done
+    cmp cms-sign.plain cms-ocsp.dec
+    echo 'CMS OCSP verification accepted OpenSSL responses and rejected revoked signers and intermediates'
+
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048
         [[ $(stat -c %a "$name.key") == 600 ]]

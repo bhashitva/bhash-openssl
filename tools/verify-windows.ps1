@@ -439,6 +439,55 @@ try {
     Assert-Condition ((Get-FileHash cms-crl.dec).Hash -eq $signedHash) 'Signer-only CRL verification differed.'
     'Windows CMS CRL checks interoperated with OpenSSL and rejected revoked signers and intermediate CAs'
 
+    Invoke-Checked $OpenSsl @('genrsa','-out','cms-ocsp.key','2048')
+    Invoke-Checked $OpenSsl @('req','-new','-key','cms-ocsp.key','-subj','/CN=CMS OCSP Responder','-out','cms-ocsp.csr')
+    @('keyUsage=critical,digitalSignature','extendedKeyUsage=OCSPSigning','noCheck=ignored') |
+        Set-Content -Encoding ascii cms-ocsp.ext
+    Invoke-Checked $OpenSsl @('x509','-req','-in','cms-ocsp.csr','-CA','cms-sign-issuer.pem',
+        '-CAkey','cms-sign-issuer.key','-set_serial','2','-extfile','cms-ocsp.ext','-out','cms-ocsp.pem')
+    $ocspEnd = [DateTime]::UtcNow.AddDays(1).ToString("yyMMddHHmmss'Z'")
+    $ocspNow = [DateTime]::UtcNow.ToString("yyMMddHHmmss'Z'")
+    ("V","$ocspEnd","","01","unknown","/CN=Issued certificate" -join [char]9) | Set-Content -Encoding ascii cms-ocsp-good.txt
+    ("R","$ocspEnd","$ocspNow","01","unknown","/CN=Revoked certificate" -join [char]9) | Set-Content -Encoding ascii cms-ocsp-revoked.txt
+    New-Item -ItemType File -Path cms-ocsp-unknown.txt | Out-Null
+    function Write-OcspResponse($Index, $Ca, $Cert, $Responder, $Key, $Output, [string[]] $Options) {
+        Invoke-Checked $OpenSsl (@('ocsp','-index',"cms-ocsp-$Index.txt",'-CA',"$Ca.pem",'-issuer',"$Ca.pem",
+            '-rsigner',"$Responder.pem",'-rkey',"$Key.key",'-rmd','sha256','-no_nonce') + $Options +
+            @('-cert',"$Cert.pem",'-respout',"$Output.der"))
+    }
+    Write-OcspResponse good cms-sign-ca cms-sign-issuer cms-sign-ca cms-unlisted cms-ocsp-root @('-ndays','1')
+    Write-OcspResponse good cms-sign-ca2 cms-sign-issuer2 cms-sign-ca2 cms-sign-ca2 cms-ocsp-root2 @('-ndays','1')
+    Write-OcspResponse good cms-sign-issuer cms-signer cms-ocsp cms-ocsp cms-ocsp-signer @('-ndays','1','-sha256','-resp_key_id')
+    Write-OcspResponse good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-signer2 @('-ndays','1')
+    Invoke-Checked $OpenSsl @('ocsp','-respin','cms-ocsp-signer.der','-issuer','cms-sign-issuer.pem','-sha256',
+        '-cert','cms-signer.pem','-no_nonce','-verify_other','cms-sign-issuer.pem','-CAfile','cms-sign-roots.pem')
+    Write-OcspResponse revoked cms-sign-ca2 cms-sign-issuer2 cms-sign-ca2 cms-sign-ca2 cms-ocsp-revoked-issuer @('-ndays','1')
+    Write-OcspResponse revoked cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-revoked-signer @('-ndays','1')
+    Write-OcspResponse unknown cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-unknown @('-ndays','1')
+    Write-OcspResponse good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-badsig @('-ndays','1','-badsig')
+    Write-OcspResponse good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-no-expiry @()
+    Write-OcspResponse good cms-sign-issuer2 cms-signer2 cms-signer2 cms-wrong-rsa cms-ocsp-unauthorized @('-ndays','1')
+
+    $ocspVerify = $verifyCrl + @('-out','cms-ocsp.dec','-CAfile','cms-sign-roots.pem','-in','cms-sign-DER-detached-openssl')
+    $ocspBase = @('-OCSPfile','cms-ocsp-root.der','-OCSPfile','cms-ocsp-root2.der','-OCSPfile','cms-ocsp-signer.der')
+    Invoke-Checked $pki ($ocspVerify + $ocspBase + @('-OCSPfile','cms-ocsp-signer2.der'))
+    Assert-Condition ((Get-FileHash cms-ocsp.dec).Hash -eq $signedHash) 'Bhash OCSP verification differed.'
+    Invoke-Checked $OpenSsl ($verifyCrl + @('-out','cms-ocsp-reference.dec','-CAfile','cms-sign-roots.pem',
+        '-in','cms-sign-DER-detached-bhash'))
+    Assert-Condition ((Get-FileHash cms-ocsp-reference.dec).Hash -eq $signedHash) 'OpenSSL CMS verification differed.'
+    foreach ($bad in 'revoked-signer','unknown','badsig','no-expiry','unauthorized') {
+        & $pki @ocspVerify @ocspBase -OCSPfile "cms-ocsp-$bad.der"
+        Assert-Condition ($LASTEXITCODE -ne 0) "Bhash accepted the $bad OCSP response."
+    }
+    foreach ($issuerStatus in 'cms-ocsp-revoked-issuer.der','cms-ocsp-signer.der') {
+        $check = $ocspVerify + @('-OCSPfile','cms-ocsp-root.der','-OCSPfile',$issuerStatus,
+            '-OCSPfile','cms-ocsp-signer.der','-OCSPfile','cms-ocsp-signer2.der')
+        & $pki @check
+        Assert-Condition ($LASTEXITCODE -ne 0) 'Bhash accepted a revoked intermediate or missing OCSP status.'
+    }
+    Assert-Condition ((Get-FileHash cms-ocsp.dec).Hash -eq $signedHash) 'Failed OCSP verification changed output.'
+    'Windows CMS OCSP verification accepted OpenSSL responses and rejected revoked signers and intermediates'
+
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
     Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')

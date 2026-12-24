@@ -823,6 +823,22 @@ certificate trust verification.
 bhash-openssl cms -verify -binary -inform SMIME -in signed.eml -CAfile signer-roots.pem -CRLfile issuer-crls.pem -crl_check_all -out verified.bin
 ```
 
+Repeat `-OCSPfile` to supply saved DER OCSP responses. This requires current,
+authenticated status for every signer and intermediate CA before writing
+verified content. Bhash accepts SHA-1 and SHA-256 certificate identifiers and
+SHA-256 signatures from the issuer or a directly delegated OCSP responder
+with a noncritical OCSP signing purpose and the `ocsp-nocheck` extension. Responses
+must include `nextUpdate`. OCSP files are checked offline, and certificate
+trust verification is required. When CRL checking is also enabled, both
+checks must pass.
+
+```sh
+bhash-openssl cms -verify -binary -inform SMIME -in signed.eml -CAfile signer-roots.pem -OCSPfile signer-status.der -OCSPfile intermediate-status.der -out verified.bin
+```
+
+Generate or obtain response files with an OCSP client such as
+[OpenSSL ocsp](https://docs.openssl.org/3.5/man1/openssl-ocsp/).
+
 ## Windows x86-64
 
 Install a JDK 17 or newer, LLVM with `clang`, `lld-link`, and `llvm-lib`, and
