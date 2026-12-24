@@ -116,6 +116,42 @@ try {
     Assert-Condition ((Get-FileHash -LiteralPath bhash.dec).Hash -eq $plainHash) 'Failed decryption changed the output.'
     'Windows AES-256-CBC enc interoperated with OpenSSL'
 
+    $gcm = @('-aes-256-gcm','-pass','file:enc.pass')
+    Invoke-Checked $OpenSsl @('rand','-out','gcm.plain','16385')
+    Invoke-Checked $pki (@('enc') + $gcm + @('-iter','12345','-in','gcm.plain','-out','gcm.enc'))
+    Invoke-Checked $pki (@('enc','-d') + $gcm + @('-in','gcm.enc','-out','gcm.dec'))
+    $gcmHash = (Get-FileHash -LiteralPath gcm.plain).Hash
+    Assert-Condition ((Get-FileHash -LiteralPath gcm.dec).Hash -eq $gcmHash) 'GCM decrypted different bytes.'
+    Invoke-Checked $pki (@('enc') + $gcm + @('-in','empty','-out','gcm-empty.enc'))
+    Invoke-Checked $pki (@('enc','-d') + $gcm + @('-in','gcm-empty.enc','-out','gcm-empty.dec'))
+    Assert-Condition ((Get-Item -LiteralPath gcm-empty.dec).Length -eq 0) 'GCM returned bytes for an empty file.'
+    # Independent known answer generated with Node's OpenSSL-backed AES-GCM.
+    $gcmFixture = Join-Path $PSScriptRoot '../tests/enc_gcm.b64'
+    [IO.File]::WriteAllBytes((Join-Path $stage 'gcm-vector.enc'),
+        [Convert]::FromBase64String([IO.File]::ReadAllText($gcmFixture)))
+    [IO.File]::WriteAllText((Join-Path $stage 'gcm-vector.pass'), 'gcm-known-answer')
+    Invoke-Checked $pki @('enc','-d','-aes-256-gcm','-pass','file:gcm-vector.pass',
+        '-in','gcm-vector.enc','-out','gcm-vector.dec')
+    Assert-Condition ([IO.File]::ReadAllText((Join-Path $stage 'gcm-vector.dec')) -ceq 'Bhash AES-GCM known answer') 'GCM known answer did not match.'
+    $gcmCiphertext = [IO.File]::ReadAllBytes((Join-Path $stage 'gcm.enc'))
+    foreach ($offset in @(11,12,28,40,($gcmCiphertext.Length - 1))) {
+        $tampered = $gcmCiphertext.Clone()
+        $tampered[$offset] = $tampered[$offset] -bxor 1
+        [IO.File]::WriteAllBytes((Join-Path $stage 'gcm-bad.enc'), $tampered)
+        & $pki enc -d @gcm -in gcm-bad.enc -out gcm.dec
+        Assert-Condition ($LASTEXITCODE -ne 0) "Accepted GCM tampering at offset $offset."
+        Assert-Condition ((Get-FileHash -LiteralPath gcm.dec).Hash -eq $gcmHash) 'Failed GCM decryption changed the output.'
+    }
+    [Array]::Resize([ref]$gcmCiphertext, $gcmCiphertext.Length - 1)
+    [IO.File]::WriteAllBytes((Join-Path $stage 'gcm-bad.enc'), $gcmCiphertext)
+    & $pki enc -d @gcm -in gcm-bad.enc -out gcm-absent.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted truncated GCM ciphertext.'
+    & $pki enc -d -aes-256-gcm -pass file:gcm-vector.pass -in gcm.enc -out gcm-absent.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a wrong GCM password.'
+    Assert-Condition (!(Test-Path -LiteralPath gcm-absent.dec)) 'Failed GCM decryption published output.'
+    Assert-Condition (!(Get-ChildItem -Force -Filter '.bhash-enc-*')) 'GCM left a temporary output behind.'
+    'Windows AES-256-GCM enc round trips, independent known answer, and tamper rejection passed'
+
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
     Invoke-Checked $pki @('ca','-init','-CA','root.pem','-db','db')

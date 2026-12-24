@@ -694,18 +694,34 @@ OPENSSL_CLI=/absolute/path/to/openssl bash tools/verify_pki.sh
 
 ## Encrypting files
 
-The Linux and Windows x86-64 CLIs support salted AES-256-CBC encryption and
-decryption. Without `-pass`, the CLI prompts for a passphrase without echo and
-asks for confirmation when encrypting.
+The Linux and Windows x86-64 CLIs support AES-256-GCM authenticated encryption
+and salted AES-256-CBC. Without `-pass`, the CLI prompts for a passphrase without
+echo and asks for confirmation when encrypting.
+
+```text
+bhash-openssl enc -aes-256-gcm -in plaintext.txt -out encrypted.gcm
+bhash-openssl enc -d -aes-256-gcm -in encrypted.gcm -out decrypted.txt
+```
+
+GCM uses a BhashOpenSSL file format with a 40-byte authenticated header.
+The header contains the eight ASCII bytes `BHGCM001`, a four-byte big-endian
+PBKDF2-HMAC-SHA256 iteration count, a random 16-byte salt, and a random 12-byte
+nonce. The ciphertext follows the header and ends with a 16-byte tag.
+Encryption defaults to 600,000 iterations. An explicit `-iter N` accepts
+1 to 1,000,000 iterations. Decryption reads the count from the header and
+requires any explicit `-iter` to match. On authentication failure the
+destination is never created or replaced. OpenSSL's `enc` command does not
+support GCM. [OpenSSL enc documentation](https://docs.openssl.org/3.5/man1/openssl-enc/)
+
+For scripts, use `-pass file:path` to read the first line of a passphrase file.
 
 ```text
 bhash-openssl enc -aes-256-cbc -salt -in plaintext.txt -out encrypted.bin
 bhash-openssl enc -d -aes-256-cbc -in encrypted.bin -out plaintext.txt
 ```
 
-For scripts, use `-pass file:path` to read the first line of a passphrase file.
-The CLI always uses PBKDF2-HMAC-SHA256 with an eight-byte salt and 10,000
-iterations by default. Use `-iter N` to set the same custom count for both
+CBC uses PBKDF2-HMAC-SHA256 with an eight-byte salt and 10,000 iterations
+by default. Use `-iter N` to set the same custom count for both
 encryption and decryption. When exchanging files with OpenSSL, use
 `openssl enc -aes-256-cbc -pbkdf2` with the matching iteration count. The CBC
 file format provides confidentiality without authenticating the ciphertext.

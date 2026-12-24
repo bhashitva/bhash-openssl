@@ -18,6 +18,7 @@ flip_byte() {
 }
 bash tools/build_pki.sh
 pki=$PWD/build/bhash-openssl
+gcm_fixture=$PWD/tests/enc_gcm.b64
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 (
@@ -43,6 +44,43 @@ trap 'rm -rf -- "$stage"' EXIT
     fi
     cmp plaintext bhash.dec
     echo 'AES-256-CBC enc interoperated with OpenSSL'
+
+    gcm=(-aes-256-gcm -pass file:enc.pass)
+    head -c 16385 plaintext > gcm.plain
+    "$pki" enc "${gcm[@]}" -iter 12345 -in gcm.plain -out gcm.enc
+    "$pki" enc -d "${gcm[@]}" -in gcm.enc -out gcm.dec
+    cmp gcm.plain gcm.dec
+    "$pki" enc "${gcm[@]}" -in empty -out gcm-empty.enc
+    "$pki" enc -d "${gcm[@]}" -in gcm-empty.enc -out gcm-empty.dec
+    [[ ! -s gcm-empty.dec ]]
+    # Independent known answer generated with Node's OpenSSL-backed AES-GCM.
+    "$reference" base64 -d -in "$gcm_fixture" -out gcm-vector.enc
+    printf '%s\n' gcm-known-answer > gcm-vector.pass
+    printf '%s' 'Bhash AES-GCM known answer' > gcm-vector.plain
+    "$pki" enc -d -aes-256-gcm -pass file:gcm-vector.pass -in gcm-vector.enc -out gcm-vector.dec
+    cmp gcm-vector.plain gcm-vector.dec
+    for offset in 11 12 28 40 "$(($(stat -c %s gcm.enc) - 1))"; do
+        cp gcm.enc gcm-bad.enc
+        flip_byte gcm-bad.enc "$offset"
+        if "$pki" enc -d "${gcm[@]}" -in gcm-bad.enc -out gcm.dec; then
+            echo "Accepted GCM tampering at offset $offset" >&2
+            exit 1
+        fi
+        cmp gcm.plain gcm.dec
+    done
+    head -c -1 gcm.enc > gcm-bad.enc
+    if "$pki" enc -d "${gcm[@]}" -in gcm-bad.enc -out gcm-absent.dec ||
+       "$pki" enc -d -aes-256-gcm -pass file:gcm-vector.pass -in gcm.enc -out gcm-absent.dec; then
+        echo 'Accepted truncated GCM ciphertext or a wrong password' >&2
+        exit 1
+    fi
+    [[ ! -e gcm-absent.dec ]]
+    if compgen -G '.bhash-enc-*' > /dev/null; then
+        echo 'GCM left a temporary output behind' >&2
+        exit 1
+    fi
+    echo 'AES-256-GCM enc round trips, independent known answer, and tamper rejection passed'
+
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048
         [[ $(stat -c %a "$name.key") == 600 ]]

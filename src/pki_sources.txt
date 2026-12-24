@@ -18,6 +18,7 @@ src/pki_crl.bhash
 src/pki_ca.bhash
 src/pki_pfx_crypto.bhash
 src/pki_enc.bhash
+src/pki_enc_gcm.bhash
 src/pki_pfx_certs.bhash
 src/pki_pfx.bhash
 src/pki_p256.bhash
