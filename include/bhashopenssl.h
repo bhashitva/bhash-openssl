@@ -374,8 +374,8 @@ int64_t bhash_tls13_server_enable_stateless_retry(bhash_tls13 server, uintptr_t 
  */
 int64_t bhash_tls13_server_set_early_data(bhash_tls13 server, int64_t limit);
 /*
- * Require a directly issued RSA client certificate on an X.509 server.
- * Call before processing ClientHello. Supply one self-signed RSA CA in
+ * Require a directly issued RSA or Ed25519 client certificate on an X.509 server.
+ * Call before processing ClientHello. Supply one self-signed RSA or Ed25519 CA in
  * DER form and trusted UTC Unix time in seconds. The CA is read only during
  * this call. With server tickets enabled, resumption can carry forward the
  * authenticated client identity under this same CA. Returns 1 on success,
@@ -403,7 +403,7 @@ enum {
 int64_t bhash_tls13_server_post_handshake_auth_status(bhash_tls13 server);
 /*
  * Queue a required CertificateRequest on an established, opted-in connection.
- * Pass a trusted self-signed RSA CA in DER, trusted UTC Unix time in seconds,
+ * Pass a self-signed RSA or Ed25519 CA in DER, trusted UTC Unix time in seconds,
  * and a pointer to 24 fresh bytes from a trusted random source. Only one
  * request can be pending. Returns 1 if queued, 0 if unavailable or invalid,
  * or ERROR (-1) on an output failure. Drain output and drive the response
@@ -448,7 +448,8 @@ bhash_tls13 bhash_tls13_new_x509_store(uintptr_t ca_file, uintptr_t ca_path, uin
  * array of bhash_tls13_der_certificate entries, followed by the issuing
  * intermediates. Omit the trust anchor. Each certificate is limited to 8192
  * bytes and the encoded list to 16000 bytes, with at most 32 entries.
- * The matching RSA-2048 private key must be unencrypted PKCS#8 or PKCS#1 DER.
+ * Use an Ed25519 seed (32 bytes) or unencrypted RFC 8410 PKCS#8 DER.
+ * For RSA-2048 use unencrypted PKCS#8 or PKCS#1 DER.
  * The client copies all inputs. Returns 1 on success or 0 on failure.
  */
 int64_t bhash_tls13_client_set_certificate(bhash_tls13 client, uintptr_t certificates,

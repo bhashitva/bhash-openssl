@@ -101,17 +101,20 @@ if (!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2,
 }
 ```
 
-The client copies the inputs during the call. Use a matching RSA-2048 key
-in unencrypted PKCS#8 or PKCS#1 DER. The leaf must permit digital signatures
-and client authentication when those usage extensions are present. The
-encoded list fits in one TLS record, with up to 32 certificates of at most
-8192 bytes each and a 16000-byte limit including the entry headers.
+The client copies the inputs during the call. For Ed25519, supply a 32-byte
+seed or an unencrypted PKCS#8 DER key in the [RFC 8410 format](https://www.rfc-editor.org/rfc/rfc8410.html#section-7).
+For RSA-2048, use unencrypted PKCS#8 or PKCS#1 DER. The leaf must permit
+digital signatures and client authentication when those usage extensions are
+present. The encoded list fits in one TLS record, with up to 32 certificates
+of at most 8192 bytes each and a 16000-byte limit including the entry headers.
 
 The client sends the chain only after the server requests it and the client
 verifies the server certificate, signature and Finished message. It signs
-the handshake transcript with RSA-PSS and SHA-256. If the client lacks a
-matching identity, it sends an empty list and the server decides whether
-to continue. This API covers initial handshakes. Session tickets carry
+the handshake transcript with Ed25519 or RSA-PSS and SHA-256 according to
+the leaf key. It checks the issuer signatures against the server's certificate
+signature list separately. If the client lacks a matching identity, it sends
+an empty list and the server decides whether to continue. This API covers
+initial handshakes. Session tickets carry
 resumption state without the private key.
 [TLS 1.3 client certificate selection](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.2.3)
 
@@ -217,13 +220,13 @@ ClientHello binder verifies. A retry discards in-flight early data.
 
 1. Create an X.509 server using either certificate constructor. Before processing
    ClientHello, call `bhash_tls13_server_require_client_cert` with a trusted
-   self-signed RSA CA in DER and the current trusted UTC Unix time in seconds.
+   self-signed RSA or Ed25519 CA in DER and the trusted UTC Unix time in seconds.
 2. Configure the client to trust the Bhash server certificate's issuer and
-   present an RSA leaf directly signed by the configured client CA using
-   SHA-256 with RSA PKCS #1 v1.5. The leaf must have `digitalSignature` key
-   usage and `clientAuth` extended key usage. The TLS handshake signature
-   uses `rsa_pss_rsae_sha256`. The client may send a copy of the configured
-   CA after its leaf.
+   present an RSA or Ed25519 leaf directly signed by the configured client CA.
+   The CA signs with Ed25519 or SHA-256 with RSA PKCS #1 v1.5. The leaf must
+   have `digitalSignature` key usage and `clientAuth` extended key usage.
+   The TLS handshake uses `ed25519` or `rsa_pss_rsae_sha256` according to
+   the leaf key. The client may send a copy of the configured CA after its leaf.
 3. Drive the handshake with `bhash_tls13_step`. After it returns `1`, call
    `bhash_tls13_server_client_cert_sha256` to copy the authenticated leaf's
    SHA-256 fingerprint into a 32-byte buffer for application authorization.
@@ -257,7 +260,7 @@ in the corresponding mode.
 2. After the initial handshake, call `bhash_tls13_server_request_client_cert`
    with the client CA in DER, the current trusted Unix time in seconds, and
    24 fresh bytes from a trusted random source. The request uses the same
-   directly issued RSA client certificate profile as initial mTLS.
+   directly issued RSA or Ed25519 client certificate profile as initial mTLS.
 3. Drain the output BIO, feed the peer's response, and use
    `bhash_tls13_read` to process it. Wait for
    `BHASH_TLS13_POST_HANDSHAKE_AUTH_AUTHENTICATED` before authorizing work
@@ -986,8 +989,9 @@ The reference client tests the Bhash server with both memory BIOs and a
 nonblocking loopback socket. The socket tests cover PSK, X.509 server, and mutual
 authentication, encrypted application data in both directions, and a two-way
 TLS shutdown. The X.509 test verifies the server against a generated CA and
-checks that OpenSSL rejects a mismatched hostname. The mutual TLS test checks
-that Bhash rejects a missing client certificate and reports the SHA-256
+checks that OpenSSL rejects a mismatched hostname. The mutual TLS tests use
+RSA and Ed25519 client identities between Bhash peers and with OpenSSL in
+both directions. They check missing certificate rejection and the SHA-256
 fingerprint of the authenticated client certificate.
 The Bhash client verifies Ed25519 servers over loopback with both Bhash
 and OpenSSL, including RSA-issued and Ed25519-issued leaf certificates.
@@ -1049,9 +1053,10 @@ wrong names, wrong CA keys, invalid dates, missing DNS SAN, incompatible key
 purpose, and unsupported critical extensions. The fixtures are checked with
 OpenSSL's X.509 validator as well. Ed25519 client verification covers
 RSA-issued leaves, Ed25519 roots and mixed intermediate chains, as well as
-wrong hostnames, untrusted issuers and invalid signatures. The client authentication tests check
-the exact peer chain, a HelloRetryRequest, optional authentication, and
-rejection of missing credentials or an incomplete chain. The mTLS client
+wrong hostnames, untrusted issuers and invalid signatures. The mTLS tests
+cover RSA and Ed25519 client keys, including raw seeds, PKCS#8, mixed issuers,
+the exact peer chain, HelloRetryRequest, optional authentication and rejection
+of mismatched keys, missing credentials or an incomplete chain. The mTLS client
 tests check the OpenSSL server's peer certificate after ticket reuse and
 replacement, including a retry. They check identity mismatch, expiry,
 single use and rejection by a server with different ticket keys.

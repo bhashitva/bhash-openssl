@@ -1386,7 +1386,13 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
     int leaf_size = i2d_X509(client_leaf, &leaf);
     int issuer_size = i2d_X509(issuer, &intermediate);
     int key_size;
-    if (mode == AUTH_RETRY) {
+    int ed = EVP_PKEY_is_a(client_key, "ED25519");
+    if (mode == AUTH_RETRY && ed) {
+        size_t size = 32;
+        key = OPENSSL_malloc(size);
+        assert(key && EVP_PKEY_get_raw_private_key(client_key, key, &size) == 1 && size == 32);
+        key_size = (int)size;
+    } else if (mode == AUTH_RETRY) {
         key_size = i2d_PrivateKey(client_key, &key);
     } else {
         PKCS8_PRIV_KEY_INFO *pkcs8 = EVP_PKEY2PKCS8(client_key);
@@ -1414,6 +1420,16 @@ static void client_auth_handshake(X509 *root, X509 *issuer, X509 *server_leaf, E
     if (mode == AUTH_CHAIN) {
         assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2, (uintptr_t)key, key_size - 1));
         assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 0, (uintptr_t)key, key_size));
+        if (ed) {
+            // Reject a different seed and a PKCS#8 key with an incorrect algorithm identifier.
+            assert(key_size == 48);
+            key[key_size - 1] ^= 1;
+            assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2, (uintptr_t)key, key_size));
+            key[key_size - 1] ^= 1;
+            key[11] ^= 1;
+            assert(!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2, (uintptr_t)key, key_size));
+            key[11] ^= 1;
+        }
         unsigned char *wrong_key = NULL;
         int wrong_size = i2d_PrivateKey(server_key, &wrong_key);
         assert(wrong_size > 0);
@@ -1547,6 +1563,14 @@ static void intermediate_checks(EVP_PKEY *root_key, EVP_PKEY *issuer_key, EVP_PK
         client_auth_handshake(root, issuer, leaf, leaf_key, client_leaf, client_key, now, mode);
     X509_free(client_leaf);
     EVP_PKEY_free(client_key);
+    client_key = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519");
+    assert(client_key);
+    client_leaf = make_cert(client_key, issuer, issuer_key, 68, now - 3600, now + 900, NULL, "clientAuth");
+    for (enum client_auth_case mode = AUTH_CHAIN; mode <= AUTH_WRONG_HOST; mode++)
+        client_auth_handshake(root, issuer, leaf, leaf_key, client_leaf, client_key, now, mode);
+    X509_free(client_leaf);
+    EVP_PKEY_free(client_key);
+    puts("Bhash client Ed25519 mTLS with an intermediate, retry and resumption passed against OpenSSL");
     puts("Bhash client TLS 1.3 certificate chain and OpenSSL mutual authentication checks passed");
     puts("Bhash client mTLS resumption preserved the peer identity, replacement tickets and expiry");
     cert_chain_handshake("intermediate and ticket expiry", root, leaf, leaf_key, dns, now, issuer, 0, 1, 1);
@@ -2511,7 +2535,7 @@ static void track_post_auth_request(int write, int version, int type, const void
     const unsigned char *data = message;
     struct post_auth_requests *requests = arg;
     if (!write && type == SSL3_RT_HANDSHAKE && length > 0 && data[0] == SSL3_MT_CERTIFICATE_REQUEST) {
-        assert(length == 55 && data[4] == 32 && requests->count < 2);
+        assert(length == 59 && data[4] == 32 && requests->count < 2);
         memcpy(requests->contexts[requests->count++], data + 5, 32);
     } else if (!write && type == SSL3_RT_HANDSHAKE && length > 0 && data[0] == SSL3_MT_NEWSESSION_TICKET) {
         assert(length >= 57 && data[12] == 8 && requests->tickets < 3);
@@ -2693,6 +2717,13 @@ static void post_auth_checks(X509 *server_leaf, X509 *server_ca, const unsigned 
     SSL_CTX_set_mode(ctx, SSL_MODE_NO_AUTO_CHAIN);
     assert(X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), server_ca) == 1);
 
+    EVP_PKEY *ed_key = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519");
+    assert(ed_key);
+    X509 *ed_leaf = make_cert(ed_key, client_ca, ca_key, 73, now - 600, now + 600, NULL, "clientAuth");
+    post_auth_handshake(ctx, &chain, seed, client_ca, ed_leaf, NULL, ed_key,
+                        now, 1, 0, NULL, NULL, NULL, NULL);
+    X509_free(ed_leaf);
+    EVP_PKEY_free(ed_key);
     X509 *second = make_cert(client_key, client_ca, ca_key, 36, now - 600, now + 600, NULL, "clientAuth");
     bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(24, 3600);
     assert(cache);
@@ -4327,6 +4358,30 @@ static void x509_server_checks(int native_only)
                                   NULL, "clientAuth");
     certificate_peer_checks(leaf, issuer, anchor, client_leaf, seed, 0, issuer_key, now);
     X509_free(client_leaf);
+    EVP_PKEY *ed_client_key = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519");
+    assert(ed_client_key);
+    X509 *rsa_issued = make_cert(ed_client_key, anchor, root_key, 69, now - 3600, now + 900, NULL, "clientAuth");
+    X509 *ed_issued = make_cert(ed_client_key, ed_anchor, ed_ca_key, 70, now - 3600, now + 900, NULL, "clientAuth");
+    certificate_peer_checks(leaf, issuer, anchor, rsa_issued, seed, 0, ed_client_key, now);
+    certificate_peer_checks(ed_leaf, ed_anchor, ed_anchor, ed_issued, seed, 0, ed_client_key, now);
+    puts("Bhash peer Ed25519 mTLS passed with RSA and Ed25519 issuers, retry and resumption");
+    if (native_only) {
+        mutual_tls_handshake(direct, anchor, seed, anchor, rsa_issued, ed_client_key, now, 0, 0, NULL);
+        mutual_tls_handshake(direct, anchor, seed, ed_anchor, ed_issued, ed_client_key, now, 1, 0, NULL);
+        X509 *wrong_purpose = make_cert(ed_client_key, ed_anchor, ed_ca_key, 71,
+                                        now - 3600, now + 900, NULL, "serverAuth");
+        mutual_tls_handshake(direct, anchor, seed, ed_anchor, wrong_purpose, ed_client_key, now, 0,
+                             SSL_R_SSLV3_ALERT_BAD_CERTIFICATE, NULL);
+        X509_free(wrong_purpose);
+        X509 *bad_signature = X509_dup(ed_issued);
+        assert(bad_signature && X509_sign(bad_signature, key, NULL) > 0);
+        mutual_tls_handshake(direct, anchor, seed, ed_anchor, bad_signature, ed_client_key, now, 0,
+                             SSL_R_SSLV3_ALERT_BAD_CERTIFICATE, NULL);
+        X509_free(bad_signature);
+        puts("OpenSSL Ed25519 client mTLS and rejection checks passed against Bhash");
+    }
+    X509_free(ed_issued);
+    X509_free(rsa_issued);
     const char *dns = "server.example.test";
     cert_chain_handshake("Ed25519 leaf with RSA issuer", anchor, leaf, key, dns, now, issuer, 0, 1, 17);
     cert_chain_handshake("Ed25519 root and leaf", ed_anchor, ed_leaf, key, dns, now, NULL, 0, 1, 17);
@@ -4338,6 +4393,11 @@ static void x509_server_checks(int native_only)
     X509 *mixed = make_cert(key, ed_issuer, ed_ca_key, 67, now - 3600, now + 3600, san, "serverAuth");
     cert_chain_handshake("Ed25519 intermediate under RSA root", anchor, mixed, key, dns,
                          now, ed_issuer, 0, 1, 17);
+    X509 *mixed_client = make_cert(ed_client_key, ed_issuer, ed_ca_key, 72,
+                                   now - 3600, now + 900, NULL, "clientAuth");
+    client_auth_handshake(anchor, ed_issuer, mixed, key, mixed_client, ed_client_key, now, AUTH_RETRY);
+    X509_free(mixed_client);
+    EVP_PKEY_free(ed_client_key);
     X509_free(mixed);
     X509_free(ed_issuer);
     cert_chain_handshake("Ed25519 hostname mismatch", anchor, direct, key, "wrong.example.test",

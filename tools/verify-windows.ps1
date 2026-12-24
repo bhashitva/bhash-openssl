@@ -658,38 +658,53 @@ try {
     Wait-Success $nativeServer
     "Windows Bhash RSA-2048 TLS 1.3 server passed with OpenSSL and Bhash clients over loopback"
 
-    Invoke-Checked $pki @('genrsa','-out','client.key','2048')
-    Invoke-Checked $OpenSsl @('req','-new','-key','client.key','-subj','/CN=Windows mTLS Client',
-        '-out','client.csr')
     [IO.File]::WriteAllLines((Join-Path $stage 'client.ext'), @(
         'basicConstraints=critical,CA:FALSE',
         'keyUsage=critical,digitalSignature',
         'extendedKeyUsage=clientAuth'
     ))
-    Invoke-Checked $OpenSsl @('x509','-req','-in','client.csr','-CA','root.pem','-CAkey','root.key',
-        '-CAserial','root.srl','-extfile','client.ext','-sha256','-days','1','-out','client.pem')
-    # Trust only the root on the server. The Bhash client must supply the intermediate.
-    Invoke-Checked $OpenSsl @('x509','-req','-in','client.csr','-CA','cms-sign-issuer.pem',
-        '-CAkey','cms-sign-issuer.key','-set_serial','11','-extfile','client.ext','-sha256','-days','1',
-        '-outform','DER','-out','tls-client.der')
-    Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','tls-client-key.der')
-    Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','tls-client.sha256','tls-client.der')
-    $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem','-Verify','3',
-        '-verify_return_error','-CAfile','cms-sign-ca.pem')
-    $referenceServer = Start-Process @launch
-    Wait-OpenSslListener $referenceServer $port
-    Invoke-Checked $peer @('verify',"$port",'auth')
-    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-    $referenceServer.WaitForExit()
-    "Windows Bhash TLS 1.3 client authenticated with its intermediate and resumed with the same identity on $version"
     Invoke-Checked $OpenSsl @('x509','-in','root.pem','-outform','DER','-out','root.der')
-    Invoke-Checked $OpenSsl @('x509','-in','client.pem','-outform','DER','-out','client.der')
-    Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','client.sha256','client.der')
-    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'mtls.port') 'mtls'
-    $nativeServer = $listener.Process
-    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'mtls')
-    Wait-Success $nativeServer
-    "$version passed mutual TLS 1.3 TCP loopback, missing certificate rejection, and client fingerprint verification"
+    foreach ($algorithm in 'RSA','Ed25519') {
+        if ($algorithm -eq 'RSA') {
+            Invoke-Checked $pki @('genrsa','-out','client.key','2048')
+            $serial = '11'
+        } else {
+            Invoke-Checked $OpenSsl @('genpkey','-algorithm','ED25519','-out','client.key')
+            $serial = '12'
+        }
+        Invoke-Checked $OpenSsl @('req','-new','-key','client.key','-subj','/CN=Windows mTLS Client',
+            '-out','client.csr')
+        Invoke-Checked $OpenSsl @('x509','-req','-in','client.csr','-CA','root.pem','-CAkey','root.key',
+            '-CAserial','root.srl','-extfile','client.ext','-sha256','-days','1','-out','client.pem')
+        # Trust only the root on the server. The Bhash client must supply the intermediate.
+        Invoke-Checked $OpenSsl @('x509','-req','-in','client.csr','-CA','cms-sign-issuer.pem',
+            '-CAkey','cms-sign-issuer.key','-set_serial',$serial,'-extfile','client.ext','-sha256','-days','1',
+            '-outform','DER','-out','tls-client.der')
+        Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','tls-client-key.der')
+        Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','tls-client.sha256','tls-client.der')
+        $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem','-Verify','3',
+            '-verify_return_error','-CAfile','cms-sign-ca.pem')
+        $referenceServer = Start-Process @launch
+        Wait-OpenSslListener $referenceServer $port
+        Invoke-Checked $peer @('verify',"$port",'auth')
+        if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+        $referenceServer.WaitForExit()
+        "Windows Bhash TLS 1.3 client authenticated using $algorithm with its intermediate and resumed with the same identity on $version"
+        Invoke-Checked $OpenSsl @('pkcs8','-topk8','-nocrypt','-in','client.key','-outform','DER','-out','client-key.der')
+        Invoke-Checked $OpenSsl @('x509','-in','client.pem','-outform','DER','-out','client.der')
+        Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','client.sha256','client.der')
+        $listener = Start-BhashListener $peer $stage (Join-Path $stage "mtls-$algorithm.port") 'mtls'
+        $nativeServer = $listener.Process
+        Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'mtls')
+        Wait-Success $nativeServer
+        "$version passed $algorithm mutual TLS 1.3 TCP loopback, missing certificate rejection, and client fingerprint verification"
+
+        $listener = Start-BhashListener $peer $stage (Join-Path $stage "peer-mtls-$algorithm.port") 'mtls'
+        $nativeServer = $listener.Process
+        Invoke-Checked $peer @('verify',"$($listener.Port)",'mutual')
+        Wait-Success $nativeServer
+        "Windows Bhash peers passed $algorithm client authentication and fingerprint checks over loopback"
+    }
 
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'reference.port')
     $nativeServer = $listener.Process
