@@ -1,5 +1,6 @@
 #include "bhashopenssl.h"
 #include <stddef.h>
+
 __declspec(dllimport) _Noreturn void __stdcall ExitProcess(unsigned int status);
 __declspec(dllimport) uint64_t __stdcall GetTickCount64(void);
 __declspec(dllimport) void __stdcall Sleep(unsigned long milliseconds);
@@ -15,29 +16,6 @@ __declspec(dllimport) wchar_t **__stdcall CommandLineToArgvW(const wchar_t *comm
 __declspec(dllimport) void *__stdcall LocalFree(void *memory);
 __declspec(dllimport) long __stdcall BCryptGenRandom(void *algorithm,
     unsigned char *buffer, unsigned long size, unsigned long flags);
-
-typedef struct exception_data {
-    unsigned code, flags;
-    void *nested, *address;
-    unsigned count;
-    uintptr_t info[15];
-} exception_data;
-__declspec(dllimport) void * __stdcall GetModuleHandleW(const wchar_t *);
-__declspec(dllimport) void * __stdcall AddVectoredExceptionHandler(unsigned long, long (__stdcall *)(exception_data **));
-static long __stdcall show_fault(exception_data **p) {
-    if ((*p)->code == 0xc0000005u) {
-        uintptr_t v[] = {(uintptr_t)(*p)->address - (uintptr_t)GetModuleHandleW(NULL), (*p)->info[1]};
-        char line[] = "fault RVA 0000000000000000 address 0000000000000000\n";
-        for (int i = 0; i < 16; i++) {
-            line[10+i] = "0123456789abcdef"[(v[0] >> (60-4*i)) & 15];
-            line[35+i] = "0123456789abcdef"[(v[1] >> (60-4*i)) & 15];
-        }
-        unsigned long written;
-        WriteFile(GetStdHandle((unsigned long)-12), line, sizeof(line)-1, &written, NULL);
-    }
-    return 0;
-}
-
 
 struct file_time {
     uint32_t low;
@@ -221,7 +199,6 @@ static void drain_connection(bhash_epoll loop, bhash_tls13 connection, uint64_t 
 
 _Noreturn void bhash_windows_peer_start(void)
 {
-    AddVectoredExceptionHandler(1, show_fault);
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     require(argv && argc >= 2);
@@ -577,6 +554,9 @@ _Noreturn void bhash_windows_peer_start(void)
         }
         bhash_tls13_free(connection);
         bhash_bio_free(bio);
+        // A failed handshake must leave no watch pointing at the freed connection.
+        bhash_epoll_event event;
+        require(bhash_epoll_wait(loop, &event, 1, 0) == 0);
         if (reject_client) {
             require(bhash_tcp_close(listener) == 1);
             bhash_epoll_free(loop);

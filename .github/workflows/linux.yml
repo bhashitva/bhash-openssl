@@ -1,0 +1,38 @@
+name: Linux x86-64 verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Prepare Bhash and OpenSSL 3.5.7
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o bhash.zip https://github.com/bhashitva/bhash/releases/download/vscode-0.33.1/bhash-vscode-0.33.1.vsix
+          echo '081e5bdf8e2e355fe98de835779bb1c496173130a32f7f38e44dd6975887a881  bhash.zip' | sha256sum -c
+          unzip -q bhash.zip extension/server/bhash-compiler.jar
+          curl -fsSL --retry 3 -o openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.5.7/openssl-3.5.7.tar.gz
+          echo 'a8c0d28a529ca480f9f36cf5792e2cd21984552a3c8e4aa11a24aa31aeac98e8  openssl.tar.gz' | sha256sum -c
+          tar -xzf openssl.tar.gz
+          echo "BHASH_COMPILER_JAR=$RUNNER_TEMP/extension/server/bhash-compiler.jar" >> "$GITHUB_ENV"
+          echo "OPENSSL_REFERENCE=$RUNNER_TEMP/openssl-3.5.7" >> "$GITHUB_ENV"
+          echo "OPENSSL_CLI=$RUNNER_TEMP/openssl-3.5.7/apps/openssl" >> "$GITHUB_ENV"
+          cd openssl-3.5.7
+          ./Configure no-shared no-tests
+          make -j"$(nproc)" build_sw
+      - name: Verify library and TLS
+        run: bash tools/verify.sh
+      - name: Verify PKI CLI
+        run: bash tools/verify_pki.sh
