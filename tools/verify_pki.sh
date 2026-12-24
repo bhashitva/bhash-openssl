@@ -655,6 +655,71 @@ trap 'rm -rf -- "$stage"' EXIT
             -extfile <(printf 'subjectAltName=DNS:example.com,IP:127.0.0.1\n')
     done
     "$reference" verify -x509_strict -CAfile root.pem -verify_hostname example.com server-root.pem
+
+    # Compare original DER and the CLI's rendered fields with OpenSSL.
+    for algorithm in RSA EC ED25519; do
+        "$reference" req -new -x509 -key "native-$algorithm.pem" -days 2 -set_serial 0x80AB \
+            -subj '/C=US/O=Example Labs/OU=Test/CN=site.example.test' \
+            -addext 'subjectAltName=DNS:site.example.test,IP:127.0.0.1,IP:2001:db8::1' \
+            -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=serverAuth,clientAuth' \
+            -out "inspect-$algorithm.pem"
+        "$reference" x509 -in "inspect-$algorithm.pem" -outform DER -out "inspect-$algorithm.der"
+        "$pki" x509 -in "inspect-$algorithm.pem" -outform DER -out "native-$algorithm.crt"
+        cmp "inspect-$algorithm.der" "native-$algorithm.crt"
+        "$pki" x509 -inform DER -outform PEM <"inspect-$algorithm.der" >"native-$algorithm-cert.pem"
+        "$reference" x509 -in "native-$algorithm-cert.pem" -outform DER -out "reference-$algorithm.crt"
+        cmp "inspect-$algorithm.der" "reference-$algorithm.crt"
+        for field in -subject -issuer -serial -dates -startdate -enddate -subject_hash -issuer_hash -pubkey -fingerprint -ocspid; do
+            "$pki" x509 -in "inspect-$algorithm.pem" -noout "$field" >inspect-native
+            "$reference" x509 -in "inspect-$algorithm.pem" -noout "$field" >inspect-ref
+            diff -u inspect-ref inspect-native
+        done
+        for digest in sha256 sha384 sha512; do
+            "$pki" x509 -inform DER -in "inspect-$algorithm.der" -noout -fingerprint "-$digest" >inspect-native
+            "$reference" x509 -in "inspect-$algorithm.pem" -noout -fingerprint "-$digest" >inspect-ref
+            diff -u inspect-ref inspect-native
+        done
+        "$pki" x509 -in "inspect-$algorithm.pem" -noout -text >inspect-text
+        grep -q 'Certificate:' inspect-text
+        grep -q 'Public Key Algorithm:' inspect-text
+        grep -q 'DNS:site.example.test, IP Address:127.0.0.1' inspect-text
+        grep -q 'Signature Value:' inspect-text
+        "$pki" x509 -in "inspect-$algorithm.pem" -noout -ext subjectAltName,keyUsage,extendedKeyUsage >inspect-native
+        "$reference" x509 -in "inspect-$algorithm.pem" -noout -ext subjectAltName,keyUsage,extendedKeyUsage >inspect-ref
+        diff -u inspect-ref inspect-native
+        "$pki" x509 -inform DER -in "inspect-$algorithm.der" -noout -ext subjectAltName,keyUsage,extendedKeyUsage >inspect-native
+        diff -u inspect-ref inspect-native
+        echo "Linux x509 $algorithm passed OpenSSL inspection and PEM/DER interoperability"
+    done
+    for field in -subject -issuer; do
+        "$pki" x509 -in inspect-RSA.pem -noout -nameopt RFC2253 "$field" >inspect-native
+        "$reference" x509 -in inspect-RSA.pem -noout -nameopt RFC2253 "$field" >inspect-ref
+        diff -u inspect-ref inspect-native
+    done
+    "$pki" x509 -in inspect-RSA.pem -noout -dateopt iso_8601 -dates -modulus >inspect-native
+    "$reference" x509 -in inspect-RSA.pem -noout -dateopt iso_8601 -dates -modulus >inspect-ref
+    diff -u inspect-ref inspect-native
+    "$pki" x509 -in inspect-RSA.pem -checkend 0 -noout
+    if "$pki" x509 -in inspect-RSA.pem -checkend 31536000 -noout; then exit 1; fi
+    "$reference" x509 -req -in server.csr -CA root.pem -CAkey root.key -set_serial 7 \
+        -not_before 20200101000000Z -not_after 20210101000000Z -out expired-inspect.pem
+    "$pki" x509 -in expired-inspect.pem -noout -dates >inspect-native
+    "$reference" x509 -in expired-inspect.pem -noout -dates >inspect-ref
+    diff -u inspect-ref inspect-native
+    if "$pki" x509 -in expired-inspect.pem -checkend 0 -noout; then exit 1; fi
+    "$pki" x509 -in server-root.pem -outform DER >issued.der
+    "$reference" x509 -in server-root.pem -outform DER >issued-reference.der
+    cmp issued.der issued-reference.der
+    head -c -1 issued.der >truncated.der
+    cat issued.der issued.der >concatenated.der
+    for input in truncated.der concatenated.der; do
+        if "$pki" x509 -inform DER -in "$input" -out rejected.crt; then exit 1; fi
+    done
+    if "$pki" x509 -in server.csr -out rejected.crt; then exit 1; fi
+    if "$pki" x509 -in server-root.pem -inform DER -out rejected.crt; then exit 1; fi
+    if "$pki" x509 -in server-root.pem -outform DER -subject -out rejected.crt; then exit 1; fi
+    test ! -e rejected.crt
+    echo 'Linux x509 rejected malformed certificates and mixed binary and text output'
     path=(-CAfile root.pem -untrusted intermediate.pem)
     "$reference" verify -x509_strict -purpose sslserver "${path[@]}" -verify_hostname example.com \
         -verify_ip 127.0.0.1 server-intermediate.pem

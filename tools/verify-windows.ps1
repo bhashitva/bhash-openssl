@@ -623,6 +623,39 @@ try {
     [IO.File]::WriteAllText((Join-Path $stage 'password.txt'),'windows-test-password')
     $capath = (New-Item -ItemType Directory -Path (Join-Path $stage 'hashed trust')).FullName
     $hashName = (Invoke-Checked $OpenSsl @('x509','-in','root.pem','-noout','-subject_hash')).Trim()
+
+    foreach ($algorithm in 'RSA','EC','ED25519') {
+        $cert = "inspect-$algorithm.pem"
+        $der = "inspect-$algorithm.der"
+        Invoke-Checked $OpenSsl @('req','-new','-x509','-key',"native-$algorithm.pem",'-days','2',
+            '-set_serial','0x80AB','-subj','/C=US/O=Example Labs/CN=site.example.test',
+            '-addext','subjectAltName=DNS:site.example.test,IP:127.0.0.1','-out',$cert)
+        Invoke-Checked $OpenSsl @('x509','-in',$cert,'-outform','DER','-out',$der)
+        Invoke-Checked $pki @('x509','-in',$cert,'-outform','DER','-out',"actual-$algorithm.der")
+        Assert-Condition ((Get-FileHash $der).Hash -eq (Get-FileHash "actual-$algorithm.der").Hash) "Wrong $algorithm DER."
+        Invoke-Checked $pki @('x509','-inform','DER','-in',$der,'-out',"actual-$algorithm.pem")
+        Invoke-Checked $OpenSsl @('x509','-in',"actual-$algorithm.pem",'-outform','DER','-out',"roundtrip-$algorithm.der")
+        Assert-Condition ((Get-FileHash $der).Hash -eq (Get-FileHash "roundtrip-$algorithm.der").Hash) "Wrong $algorithm PEM."
+        foreach ($field in '-subject','-issuer','-serial','-dates','-fingerprint','-pubkey','-subject_hash','-issuer_hash') {
+            $expected = Invoke-Checked $OpenSsl @('x509','-in',$cert,'-noout',$field)
+            $actual = Invoke-Checked $pki @('x509','-inform','DER','-in',$der,'-noout',$field)
+            Assert-Condition (($expected -join "`n") -ceq ($actual -join "`n")) "x509 $field mismatch for $algorithm. Expected $expected. Got $actual."
+        }
+        $argsForCert = @('x509','-in',$cert,'-noout','-sha256','-fingerprint','-ext','subjectAltName,subjectKeyIdentifier')
+        $expected = Invoke-Checked $OpenSsl $argsForCert
+        $actual = Invoke-Checked $pki $argsForCert
+        Assert-Condition (($expected -join "`n") -ceq ($actual -join "`n")) "Wrong $algorithm SHA-256 fingerprint or SAN. Expected $expected. Got $actual."
+        $report = (Invoke-Checked $pki @('x509','-in',$cert,'-text','-noout')) -join "`n"
+        Assert-Condition ($report -match 'DNS:site.example.test' -and $report -match 'Signature Value:') "Incomplete $algorithm inspection."
+        "Windows x509 $algorithm passed OpenSSL inspection and PEM/DER interoperability"
+    }
+    Invoke-Checked $pki @('x509','-in','root.pem','-checkend','0','-noout')
+    & $pki x509 -in inspect-EC.pem -checkend 31536000 -noout
+    Assert-Condition ($LASTEXITCODE -ne 0) 'x509 did not report upcoming expiry.'
+    $broken = [IO.File]::ReadAllBytes((Join-Path $stage 'inspect-EC.der'))
+    [IO.File]::WriteAllBytes((Join-Path $stage 'truncated.der'), $broken[0..($broken.Length-2)])
+    & $pki x509 -inform DER -in truncated.der -out rejected.crt
+    Assert-Condition ($LASTEXITCODE -ne 0 -and !(Test-Path rejected.crt)) 'x509 accepted a truncated certificate.'
     Copy-Item -LiteralPath root.pem -Destination (Join-Path $capath "$hashName.0")
     Invoke-Checked $pki @('pkcs12','-export','-chain','-inkey','leaf.key','-in','third.pem',
         '-CApath',$capath,'-passout','file:password.txt','-out','bhash.p12')

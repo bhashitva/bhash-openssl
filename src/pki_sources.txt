@@ -16,3 +16,6 @@ src/pki_key_cli.bhash
 src/pki_key_format.bhash
 src/pki_dgst.bhash
 src/pki_rand.bhash
+src/pki_x509_cli.bhash
+src/pki_x509_display.bhash
+src/pki_x509_ext.bhash
