@@ -416,6 +416,15 @@ typedef struct {
 bhash_tls13_ocsp_cache bhash_tls13_ocsp_cache_new(const bhash_ocsp_responder *responders,
                                                  int64_t count, int64_t refresh_before_ms,
                                                  int64_t timeout_ms);
+/*
+ * Discover one HTTP OCSP URI per certificate in the configured leaf-first
+ * server chain before the first step. Omit the trust anchor from the chain.
+ * IP literals and localhost work without DNS. For other names, supply a
+ * numeric TCP DNS resolver endpoint. Discovery and DNS share timeout_ms.
+ * The cache is bound to this chain. Attach it with server_set_ocsp_cache.
+ */
+bhash_tls13_ocsp_cache bhash_tls13_server_ocsp_cache_from_aia(bhash_tls13 server,
+    const bhash_tcp_endpoint *dns, int64_t refresh_before_ms, int64_t timeout_ms);
 void bhash_tls13_ocsp_cache_free(bhash_tls13_ocsp_cache cache);
 /*
  * Before the first step, fetch missing or due responses, verify with the

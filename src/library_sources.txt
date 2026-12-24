@@ -34,6 +34,8 @@ src/ed25519.bhash
 src/tls_server_x509.bhash
 src/tls_ocsp_http.bhash
 src/tls_ocsp_cache.bhash
+src/tls_ocsp_aia.bhash
+src/tls_ocsp_dns.bhash
 src/tls_server_session.bhash
 src/tls_server_early.bhash
 src/tls_server_mtls.bhash

@@ -266,7 +266,7 @@ _Noreturn void bhash_windows_peer_start(void)
     unsigned long client_ca_length = 0;
     unsigned char expected_fingerprint[33], fingerprint[32];
     if (x509) {
-        chain.length = read_fixture(L"server.der", certificate, sizeof(certificate));
+        chain.length = read_fixture(fetch_staples ? L"aia-server.der" : L"server.der", certificate, sizeof(certificate));
         require(read_fixture(L"server-key.der", private_key, sizeof(private_key)) == sizeof(private_key) - 1);
         for (size_t i = 0; i < sizeof(ed25519_pkcs8_prefix); i++)
             require(private_key[i] == ed25519_pkcs8_prefix[i]);
@@ -294,22 +294,6 @@ _Noreturn void bhash_windows_peer_start(void)
     bhash_tls13_session ticket = 0;
     bhash_tls13_server_sessions staple_cache = 0;
     bhash_tls13_ocsp_cache response_cache = 0;
-    if (fetch_staples) {
-        unsigned char digits[8];
-        unsigned long count = read_fixture(L"responder.port", digits, sizeof(digits));
-        unsigned number = 0;
-        for (unsigned long i = 0; i < count; i++) {
-            require(digits[i] >= '0' && digits[i] <= '9' && number < 6554);
-            number = 10*number + digits[i] - '0';
-        }
-        require(number > 0 && number <= 65535);
-        const bhash_ocsp_responder responder = {
-            .endpoint = {.address = {127, 0, 0, 1}, .port = (uint16_t)number, .family = BHASH_TCP_IPV4},
-            .host = (uintptr_t)"localhost", .path = (uintptr_t)"/"
-        };
-        response_cache = bhash_tls13_ocsp_cache_new(&responder, 1, 60000, 3000);
-        require(response_cache);
-    }
     int served = 0;
     if (staple_server && !rsa) {
         staple_cache = bhash_tls13_server_sessions_new(2, 300);
@@ -416,6 +400,9 @@ _Noreturn void bhash_windows_peer_start(void)
             static unsigned char anchor[8193];
             unsigned long size = read_fixture(rsa ? L"tls-root.der" : L"root.der", anchor, sizeof(anchor));
             if (fetch_staples) {
+                if (!response_cache)
+                    response_cache = bhash_tls13_server_ocsp_cache_from_aia(connection, NULL, 60000, 3000);
+                require(response_cache);
                 require(bhash_tls13_server_set_ocsp_cache(connection, response_cache, (uintptr_t)anchor, size));
             } else {
                 require(bhash_tls13_server_set_ocsp_files(connection, (uintptr_t)files, rsa ? 2 : 1));

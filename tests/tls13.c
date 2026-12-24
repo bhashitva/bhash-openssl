@@ -1216,6 +1216,7 @@ struct server_status {
     int count;
     int alert;
     int require_staple;
+    bhash_tls13_ocsp_cache cache;
     const uintptr_t *staples;
     int staple_count;
 };
@@ -4559,7 +4560,9 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
             : bhash_tls13_server_new_x509((uintptr_t)chain, 2, (uintptr_t)key,
                 (uintptr_t)entropy, si, so);
         assert(server);
-        if (status && status->staple_count) {
+        if (status && status->cache) {
+            assert(bhash_tls13_server_set_ocsp_cache(server, status->cache, (uintptr_t)anchor_der, anchor_size));
+        } else if (status && status->staple_count) {
             assert(bhash_tls13_server_set_ocsp_files(server, (uintptr_t)status->staples, status->staple_count));
             if (stapled)
                 assert(bhash_tls13_server_verify_ocsp_staples(server, (uintptr_t)anchor_der, anchor_size) == !status->alert);
@@ -4989,7 +4992,13 @@ static pid_t ocsp_responder(int listener, X509 *leaf, X509 *issuer, const char *
         assert(n > 0);
         count += (size_t)n;
     }
-    assert(strstr(request, "POST /status HTTP/1.1\r\nHost: localhost\r\n"));
+    struct sockaddr_in address;
+    socklen_t length_addr = sizeof(address);
+    assert(!getsockname(listener, (struct sockaddr *)&address, &length_addr));
+    char expected_header[128];
+    snprintf(expected_header, sizeof(expected_header), "POST /status HTTP/1.1\r\nHost: localhost:%u\r\n",
+             ntohs(address.sin_port));
+    assert(strstr(request, expected_header));
     assert(strstr(request, "Content-Type: application/ocsp-request\r\n"));
     const char *length = strstr(request, "Content-Length: ");
     assert(length);
@@ -5028,19 +5037,120 @@ static void wait_for_ocsp(pid_t child)
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+static bhash_tls13 discovery_server(X509 *leaf, X509 *issuer, const unsigned char seed[32],
+                                    bhash_bio input, bhash_bio output)
+{
+    unsigned char *der = NULL, *issuer_der = NULL;
+    int size = i2d_X509(leaf, &der), issuer_size = issuer ? i2d_X509(issuer, &issuer_der) : 0;
+    assert(size > 0 && (!issuer || issuer_size > 0));
+    const bhash_tls13_der_certificate chain[] = {{(uintptr_t)der, size}, {(uintptr_t)issuer_der, issuer_size}};
+    unsigned char entropy[64];
+    random_bytes(entropy, sizeof(entropy));
+    bhash_tls13 server = bhash_tls13_server_new_x509((uintptr_t)chain, issuer ? 2 : 1,
+        (uintptr_t)seed, (uintptr_t)entropy, input, output);
+    OPENSSL_free(der);
+    OPENSSL_free(issuer_der);
+    assert(server);
+    return server;
+}
+
+static bhash_tls13_ocsp_cache discover_cache(X509 *leaf, X509 *issuer, const unsigned char seed[32],
+                                             const bhash_tcp_endpoint *dns)
+{
+    bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
+    bhash_tls13 server = discovery_server(leaf, issuer, seed, input, output);
+    bhash_tls13_ocsp_cache cache = bhash_tls13_server_ocsp_cache_from_aia(server, dns, 40000, 1500);
+    assert(!bhash_bio_pending(output));
+    bhash_tls13_free(server);
+    bhash_bio_free(input);
+    bhash_bio_free(output);
+    return cache;
+}
+
+static X509 *aia_certificate(X509 *leaf, X509 *root, EVP_PKEY *key, const char *value)
+{
+    X509 *cert = X509_dup(leaf);
+    assert(cert);
+    add_extension(cert, root, NID_info_access, value);
+    assert(X509_sign(cert, key, EVP_sha256()) > 0);
+    return cert;
+}
+
+static void aia_discovery_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key, const unsigned char seed[32])
+{
+    const char *invalid[] = {
+        "caIssuers;URI:http://127.0.0.1/issuer",
+        "OCSP;URI:https://127.0.0.1/status",
+        "OCSP;URI:http://user@127.0.0.1/status",
+        "OCSP;URI:http://127.0.0.1:65536/status",
+        "OCSP;URI:http://127.0.0.1/status#fragment",
+        "OCSP;URI:http://[::1/status",
+        "OCSP;URI:http://ocsp.example.test/status"
+    };
+    assert(!discover_cache(leaf, NULL, seed, NULL));
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        X509 *cert = aia_certificate(leaf, root, root_key, invalid[i]);
+        assert(!discover_cache(cert, NULL, seed, NULL));
+        X509_free(cert);
+    }
+    const char *valid[] = {"OCSP;URI:http://127.0.0.1", "OCSP;URI:HTTP://[::1]:8080/status?test=1",
+                           "OCSP;URI:http://[2001:db8::1]/status"};
+    for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
+        X509 *cert = aia_certificate(leaf, root, root_key, valid[i]);
+        bhash_tls13_ocsp_cache cache = discover_cache(cert, NULL, seed, NULL);
+        assert(cache);
+        bhash_tls13_ocsp_cache_free(cache);
+        X509_free(cert);
+    }
+    struct sockaddr_in address;
+    int listener = posix_loopback_listener(&address);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        alarm(10);
+        int peer = accept(listener, NULL, NULL);
+        assert(peer >= 0);
+        unsigned char query[512];
+        assert(read(peer, query, 2) == 2);
+        size_t length = (size_t)query[0]*256 + query[1];
+        assert(length >= 16 && length < sizeof(query) - 18);
+        assert(read(peer, query + 2, length) == (ssize_t)length);
+        const unsigned char question[] = "\x04ocsp\x07" "example\x04test\x00\x00\x01\x00\x01";
+        assert(length == 12 + sizeof(question) - 1 && !memcmp(query + 14, question, sizeof(question) - 1));
+        const unsigned char answer[] = {0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1};
+        query[4] = 0x81;
+        query[5] = 0x80;
+        query[9] = 1;
+        memcpy(query + 2 + length, answer, sizeof(answer));
+        length += sizeof(answer);
+        query[0] = (unsigned char)(length >> 8);
+        query[1] = (unsigned char)length;
+        assert(write(peer, query, length + 2) == (ssize_t)(length + 2));
+        assert(!close(peer));
+        _exit(0);
+    }
+    const bhash_tcp_endpoint dns = {.address = {127, 0, 0, 1}, .port = ntohs(address.sin_port), .family = BHASH_TCP_IPV4};
+    X509 *cert = aia_certificate(leaf, root, root_key, "OCSP;URI:http://ocsp.example.test/status");
+    bhash_tls13_ocsp_cache cache = discover_cache(cert, NULL, seed, &dns);
+    wait_for_ocsp(child);
+    assert(cache && !close(listener));
+    bhash_tls13_ocsp_cache_free(cache);
+    X509_free(cert);
+}
+
 static void fetched_staple_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key,
                                   const unsigned char seed[32], const char *path)
 {
     struct sockaddr_in address;
     int listener = posix_loopback_listener(&address);
-    bhash_ocsp_responder responder = {
-        .endpoint = {.address = {127, 0, 0, 1}, .port = ntohs(address.sin_port), .family = BHASH_TCP_IPV4},
-        .host = (uintptr_t)"localhost", .path = (uintptr_t)"/status"
-    };
-    bhash_tls13_ocsp_cache cache = bhash_tls13_ocsp_cache_new(&responder, 1, 40000, 1500);
+    aia_discovery_checks(leaf, root, root_key, seed);
+    char aia[256];
+    snprintf(aia, sizeof(aia), "caIssuers;URI:http://127.0.0.1/issuer,OCSP;URI:https://example.test/,"
+             "OCSP;URI:http://localhost:%u/status", ntohs(address.sin_port));
+    X509 *discovered = aia_certificate(leaf, root, root_key, aia);
+    bhash_tls13_ocsp_cache cache = discover_cache(discovered, NULL, seed, NULL);
     assert(cache);
-    responder.host = (uintptr_t)"bad\r\nheader";
-    assert(!bhash_tls13_ocsp_cache_new(&responder, 1, 40000, 1500));
+    leaf = discovered;
     unsigned char *der = NULL, *root_der = NULL;
     int size = i2d_X509(leaf, &der), root_size = i2d_X509(root, &root_der);
     assert(size > 0 && root_size > 0);
@@ -5097,7 +5207,52 @@ static void fetched_staple_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key,
     SSL_CTX_free(ctx);
     OPENSSL_free(der);
     OPENSSL_free(root_der);
-    puts("Automatic HTTP OCSP stapling, cache reuse, refresh and early-data replay checks passed");
+    X509_free(discovered);
+    puts("AIA OCSP discovery, HTTP fetch, cache refresh and early-data replay checks passed");
+}
+
+static void aia_chain_checks(X509 *leaf, X509 *issuer, X509 *root, EVP_PKEY *root_key,
+                             EVP_PKEY *issuer_key, const unsigned char seed[32],
+                             X509 *client_leaf, EVP_PKEY *client_key, const char *leaf_path, const char *ca_path)
+{
+    struct sockaddr_in addresses[2];
+    int listeners[] = {posix_loopback_listener(&addresses[0]), posix_loopback_listener(&addresses[1])};
+    char uri[128];
+    snprintf(uri, sizeof(uri), "OCSP;URI:http://localhost:%u/status", ntohs(addresses[0].sin_port));
+    X509 *server_leaf = aia_certificate(leaf, issuer, issuer_key, uri);
+    assert(!discover_cache(server_leaf, issuer, seed, NULL));
+    snprintf(uri, sizeof(uri), "OCSP;URI:http://localhost:%u/status", ntohs(addresses[1].sin_port));
+    X509 *server_ca = aia_certificate(issuer, root, root_key, uri);
+    bhash_tls13_ocsp_cache cache = discover_cache(server_leaf, server_ca, seed, NULL);
+    assert(cache);
+    // The discovered cache must not be reused with another chain, even on a cold cache.
+    bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
+    bhash_tls13 wrong = discovery_server(leaf, issuer, seed, input, output);
+    unsigned char *root_der = NULL;
+    int root_size = i2d_X509(root, &root_der);
+    assert(root_size > 0 && !bhash_tls13_server_set_ocsp_cache(wrong, cache, (uintptr_t)root_der, root_size));
+    OPENSSL_free(root_der);
+    bhash_tls13_free(wrong);
+    bhash_bio_free(input);
+    bhash_bio_free(output);
+    time_t now = time(NULL);
+    write_client_ocsp(leaf_path, server_ca, server_leaf, server_ca, issuer_key, V_OCSP_CERTSTATUS_GOOD,
+                      now - 60, now + 300);
+    write_client_ocsp(ca_path, root, server_ca, root, root_key, V_OCSP_CERTSTATUS_GOOD,
+                      now - 60, now + 300);
+    pid_t children[] = {ocsp_responder(listeners[0], server_leaf, server_ca, leaf_path),
+                        ocsp_responder(listeners[1], server_ca, root, ca_path)};
+    const struct server_status status = {.require_staple = 1, .cache = cache};
+    const struct ca_locations policy = {.server_status = &status};
+    certificate_peer_checks(server_leaf, server_ca, root, client_leaf, 1, seed, 0, client_key, time(NULL), &policy);
+    for (int i = 0; i < 2; i++) {
+        wait_for_ocsp(children[i]);
+        assert(!close(listeners[i]));
+    }
+    bhash_tls13_ocsp_cache_free(cache);
+    X509_free(server_leaf);
+    X509_free(server_ca);
+    puts("AIA discovery passed with separate leaf and intermediate responders, mTLS and resumption");
 }
 
 static void stapling_checks(X509 *direct, X509 *leaf, X509 *issuer, X509 *root, EVP_PKEY *root_key,
@@ -5150,6 +5305,7 @@ static void stapling_checks(X509 *direct, X509 *leaf, X509 *issuer, X509 *root, 
         status.alert = test == BOTH || test == NO_REQUEST ? 0 : invalid;
         certificate_peer_checks(leaf, issuer, root, client_leaf, 1, seed, 0, client_key, time(NULL), &policy);
     }
+    aia_chain_checks(leaf, issuer, root, root_key, issuer_key, seed, client_leaf, client_key, leaf_path, ca_path);
     assert(!unlink(direct_path) && !unlink(leaf_path) && !unlink(ca_path) && !rmdir(folder));
     puts("TLS 1.3 OCSP stapling, resumption and 0-RTT passed in both directions with OpenSSL and Bhash peers");
 }

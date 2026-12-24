@@ -182,12 +182,49 @@ a response for each entry.
 [TLS 1.3 certificate status](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.2.1)
 [OpenSSL status callbacks](https://docs.openssl.org/3.5/man3/SSL_CTX_set_tlsext_status_cb/)
 
+### Automatic OCSP responder discovery
+
+For a server certificate chain with Authority Information Access (AIA),
+create the OCSP cache from the configured X.509 server before its first
+handshake step. The server chain should contain the leaf and its
+intermediates in order, with the trust anchor supplied separately when
+attaching the cache.
+
+```c
+bhash_tls13_ocsp_cache cache = bhash_tls13_server_ocsp_cache_from_aia(
+    server, NULL, 60000, 3000);
+if (!cache || !bhash_tls13_server_set_ocsp_cache(server, cache,
+        (uintptr_t)ca_der, ca_length)) {
+    bhash_tls13_ocsp_cache_free(cache);
+    bhash_tls13_free(server);
+    return 0;
+}
+```
+
+Discovery selects the first usable HTTP OCSP URI in each certificate's
+AIA extension. It skips `caIssuers` and unsupported schemes. It retains
+the HTTP authority, port, path and query, defaulting to port 80 and
+path `/`. IPv4, bracketed IPv6 and `localhost` work with a null DNS
+argument. For other names, pass a numeric `bhash_tcp_endpoint` for a
+trusted TCP DNS resolver. Discovery queries A and then AAAA if needed.
+The timeout covers the entire discovery operation.
+
+Discovery fails if any required certificate lacks a usable responder.
+Use this opt-in API for a trusted server chain whose responder locations
+are acceptable to your deployment. The cache is bound to the exact
+certificate chain and retains the discovered endpoints for its lifetime.
+Recreate it after changing certificates or DNS routing. Attach it to
+each new connection as described below. The same response verification,
+refresh, ticket expiry and replay protections apply.
+[X.509 AIA](https://www.rfc-editor.org/rfc/rfc5280.html#section-4.2.2.1)
+[OpenSSL AIA configuration](https://docs.openssl.org/3.5/man5/x509v3_config/)
+
 ### Automatic server staple fetching
 
 Use a shared `bhash_tls13_ocsp_cache` for a server certificate chain. Supply
-one responder per non-root certificate in leaf-first order. The application
-chooses the TCP endpoint and HTTP authority and path. This avoids following
-network locations from untrusted certificates. For a directly issued leaf,
+one responder per non-root certificate in leaf-first order. For explicit
+configuration, the application chooses the TCP endpoint, HTTP authority
+and path. For a directly issued leaf,
 the setup looks like this.
 
 ```c

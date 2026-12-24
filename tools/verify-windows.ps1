@@ -708,7 +708,12 @@ try {
     $reserve.Start()
     $ocspPort = $reserve.LocalEndpoint.Port
     $reserve.Stop()
-    [IO.File]::WriteAllText((Join-Path $stage 'responder.port'), "$ocspPort", [Text.Encoding]::ASCII)
+    $aiaExtensions = @(Get-Content server.ext) + @(
+        "authorityInfoAccess=caIssuers;URI:http://127.0.0.1/issuer,OCSP;URI:http://127.0.0.1:$ocspPort/"
+    )
+    [IO.File]::WriteAllLines((Join-Path $stage 'aia-server.ext'), $aiaExtensions)
+    Invoke-Checked $OpenSsl @('x509','-req','-in','server.csr','-CA','root.pem','-CAkey','root.key',
+        '-set_serial',"0x$directSerial",'-extfile','aia-server.ext','-sha256','-days','1','-outform','DER','-out','aia-server.der')
     $ocspLaunch = @{
         FilePath = $OpenSsl; WorkingDirectory = $stage; WindowStyle = 'Hidden'; PassThru = $true
         ArgumentList = @('ocsp','-port',"$ocspPort",'-index','cms-ocsp-direct-good.txt','-CA','root.pem',
@@ -728,7 +733,7 @@ try {
     Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'ocsp')
     Wait-Success $nativeServer
     Wait-Success $ocspServer
-    "Windows automatic OCSP fetch and cached 0-RTT passed with $version"
+    "Windows AIA OCSP discovery, automatic fetch and cached 0-RTT passed with $version"
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'chain-staple.port') 'r-staple'
     $nativeServer = $listener.Process
     Invoke-Checked $peer @('verify',"$($listener.Port)",'qualified-chain')
