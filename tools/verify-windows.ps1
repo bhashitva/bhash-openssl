@@ -37,7 +37,7 @@ function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath
     if ($Authentication) { $arguments += $Authentication }
     $launch = @{
         FilePath = $Peer; WorkingDirectory = $Stage; WindowStyle = 'Hidden'; PassThru = $true
-        ArgumentList = $arguments; RedirectStandardOutput = $PortPath
+        ArgumentList = $arguments; RedirectStandardOutput = $PortPath; RedirectStandardError = "$PortPath.err"
     }
     $process = Start-Process @launch
     $port = 0
@@ -594,7 +594,13 @@ try {
         '-CAcreateserial','-extfile','server.ext','-sha256','-days','1','-outform','DER','-out','server.der')
     $listener = Start-BhashListener $peer $stage (Join-Path $stage 'x509.port') 'x509'
     $nativeServer = $listener.Process
-    Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'x509')
+    try {
+        Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",'x509')
+    } catch {
+        Get-Content (Join-Path $stage 'x509.port.err')
+        Get-Content (Join-Path $output 'peer.map') | Select-String ' 0001:' | ForEach-Object { $_.Line.Trim().Split(' ',[StringSplitOptions]::RemoveEmptyEntries)[0..2] -join " " }
+        throw
+    }
     Wait-Success $nativeServer
     "$version client rejected the wrong hostname and passed X.509 TLS 1.3 TCP loopback and close_notify"
 
