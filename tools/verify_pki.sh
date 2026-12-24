@@ -18,6 +18,8 @@ flip_byte() {
 }
 bash tools/build_pki.sh
 pki=$PWD/build/bhash-openssl
+compat=$PWD/build/compat
+compat_reference=$PWD/build/compat-reference
 gcm_fixture=$PWD/tests/enc_gcm.b64
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
@@ -217,6 +219,39 @@ trap 'rm -rf -- "$stage"' EXIT
         if "$pki" s_client $invalid; then exit 1; fi
     done
     printf 'GET / HTTP/1.0\r\n\r\n' >cli-request
+    cp cli-server.pem compat-chain.pem
+    cp cli-server.key compat-key.pem
+    cp cli-ca.pem compat-ca.pem
+    "$reference" x509 -in cli-server.pem -outform DER -out compat-leaf.der
+    for digest in sha256 sha384 sha512; do
+        "$reference" dgst "-$digest" -binary -out "compat.$digest" compat-leaf.der
+    done
+    timeout 20 "$compat_reference" >compat-reference.log
+    timeout 20 "$compat"
+    timeout 20 "$compat" 0 >compat-port &
+    listener=$!
+    for ((i=0; i<100; i++)); do
+        if [[ -s compat-port ]]; then break; fi
+        sleep .05
+    done
+    port=$(head -1 compat-port)
+    timeout 20 "$reference" s_client -connect "127.0.0.1:$port" -tls1_3 -quiet -verify_return_error \
+        -verify_hostname server.example.test -CAfile compat-ca.pem -alpn http/1.1 \
+        -ciphersuites TLS_AES_128_GCM_SHA256 <cli-request >compat-response
+    wait "$listener"
+    grep -q 'OpenSSL compatibility' compat-response
+    cat compat-port
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+    timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 1 \
+        -cert cli-server.pem -key cli-server.key -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256 \
+        >compat-server.log 2>&1 &
+    listener=$!
+    for ((i=0; i<100; i++)); do
+        if grep -q ACCEPT compat-server.log; then break; fi
+        sleep .05
+    done
+    timeout 20 "$compat" "$port"
+    wait "$listener"
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     suite=TLS_AES_256_GCM_SHA384
     timeout 40 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 2 \

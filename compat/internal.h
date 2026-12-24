@@ -1,0 +1,61 @@
+#ifndef BHASH_COMPAT_INTERNAL_H
+#define BHASH_COMPAT_INTERNAL_H
+
+#include <openssl/ssl.h>
+#include <openssl/pem.h>
+#include <bhashopenssl.h>
+#include <limits.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+int64_t bhash_compat_file(uintptr_t path, uintptr_t dest, int64_t capacity);
+uintptr_t bhash_compat_bio_data(bhash_bio bio);
+int64_t bhash_compat_trust(uintptr_t file, uintptr_t directory);
+bhash_tls13 bhash_compat_client(uintptr_t file, uintptr_t directory, uintptr_t host,
+    bhash_bio input, bhash_bio output, uintptr_t protocols, int64_t length, uintptr_t presentation);
+bhash_tls13 bhash_compat_server(uintptr_t chain, int64_t count, uintptr_t key, int64_t length,
+    bhash_bio input, bhash_bio output, int64_t cipher);
+int64_t bhash_compat_alpn(bhash_tls13 tls, uintptr_t callback, uintptr_t context);
+int64_t bhash_compat_tls_info(bhash_tls13 tls, uintptr_t dest);
+int64_t bhash_compat_cert(uintptr_t view, uintptr_t der, int64_t length);
+int64_t bhash_compat_key_type(uintptr_t der, int64_t length);
+int64_t bhash_compat_check_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
+int64_t bhash_compat_hash(uintptr_t work, int64_t size, uintptr_t source, int64_t count,
+    int64_t total, uintptr_t out);
+
+enum compat_error {
+    BAD_ARGUMENT = 1, NO_MEMORY, BAD_BIO, BAD_CERT, BAD_KEY, BAD_TRUST,
+    BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD
+};
+
+int compat_error(enum compat_error code);
+void compat_clear(void *ptr, size_t length);
+struct bio_st {
+    bhash_bio native;
+    atomic_uint refs;
+    int fd;
+    int retry;
+};
+
+struct X509_name_st {
+    const unsigned char *der;
+    size_t length;
+};
+struct x509_st {
+    atomic_uint refs;
+    long version;
+    X509_NAME subject, issuer;
+    size_t length;
+    unsigned char der[];
+};
+struct evp_pkey_st {
+    atomic_uint refs;
+    int type;
+    size_t length;
+    unsigned char der[];
+};
+
+EVP_PKEY *compat_key(const unsigned char *der, size_t length);
+int compat_check_identity(X509 *const *certs, size_t count, const EVP_PKEY *key);
+#endif

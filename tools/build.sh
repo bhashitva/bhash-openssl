@@ -29,6 +29,14 @@ nm --defined-only --extern-only --format=posix build/bhashopenssl.o |
     awk '{print $1}' | sort > build/exports.txt
 diff -u build/expected-exports.txt build/exports.txt
 archive_stage=$(mktemp -d build/.archive.XXXXXXXX)
-trap 'rm -f -- "$archive_stage/libbhashopenssl.a"; rmdir -- "$archive_stage"' EXIT
+trap 'rm -f -- "$archive_stage/"*.a; rmdir -- "$archive_stage"' EXIT
+compat_objects=()
+for source in compat/*.c; do
+    object="build/compat-${source##*/}.o"
+    clang-18 -std=c17 -Wall -Wextra -Werror -O2 -fPIC -Icompat/include -Iinclude -c "$source" -o "$object"
+    compat_objects+=("$object")
+done
+ar rcsD "$archive_stage/libbhashopenssl_compat.a" build/bhashopenssl.o "${compat_objects[@]}"
 ar rcsD "$archive_stage/libbhashopenssl.a" build/bhashopenssl.o
+mv -fT "$archive_stage/libbhashopenssl_compat.a" build/libbhashopenssl_compat.a
 mv -fT "$archive_stage/libbhashopenssl.a" build/libbhashopenssl.a

@@ -81,6 +81,15 @@ class EmitStatic {
             """),
         Map.entry("यूनिक्समिलीसमय", clockMillis(0)),
         Map.entry("एकदिशमिलीसमय", clockMillis(1)),
+        Map.entry("एएलपीएननिर्णय", """
+            i64 (i64 %selector, i64 %context, i64 %address, i64 %size, i64 %destination) {
+              %callback = inttoptr i64 %selector to ptr
+              %source = inttoptr i64 %address to ptr
+              %output = inttoptr i64 %destination to ptr
+              %result = call i64 %callback(i64 %context, ptr %source, i64 %size, ptr %output)
+              ret i64 %result
+            }
+            """),
         Map.entry("टिकटभंडारणलिखो", """
             i64 (i64 %writer, i64 %context, i64 %address, i64 %size) {
               %callback = inttoptr i64 %writer to ptr
