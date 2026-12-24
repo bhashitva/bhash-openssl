@@ -717,12 +717,26 @@ try {
         Get-Content cms-sign-ca-openssl.crl,revoked-client.crl | Set-Content -Encoding ascii client-revoked.crl
         Invoke-Checked $OpenSsl @('verify','-purpose','sslclient','-CAfile','cms-sign-ca.pem',
             '-untrusted','cms-sign-issuer.pem','-crl_check_all','-CRLfile','client-valid.crl','tls-client.pem')
-        foreach ($profile in 'mtls','chain','bundle','directory','hybrid','system','valid-crl','leaf-revoked','issuer-revoked','no-root-crl') {
+        # The OpenSSL responder index uses even-length hexadecimal serials.
+        $serialHex = '{0:X2}' -f [int]$serial
+        ("V",$ocspEnd,"",$serialHex,"unknown","/CN=Windows mTLS Client" -join [char]9) |
+            Set-Content -Encoding ascii cms-ocsp-tls-good.txt
+        ("R",$ocspEnd,$ocspNow,$serialHex,"unknown","/CN=Windows mTLS Client" -join [char]9) |
+            Set-Content -Encoding ascii cms-ocsp-tls-revoked.txt
+        Write-OcspResponse tls-good cms-sign-issuer tls-client cms-ocsp cms-ocsp tls-ocsp-good @('-ndays','1','-sha256','-resp_key_id')
+        Write-OcspResponse tls-revoked cms-sign-issuer tls-client cms-sign-issuer cms-sign-issuer tls-ocsp-revoked @('-ndays','1')
+        Write-OcspResponse revoked cms-sign-ca cms-sign-issuer cms-sign-ca cms-unlisted tls-ocsp-issuer @('-ndays','1')
+        Write-OcspResponse unknown cms-sign-issuer tls-client cms-sign-issuer cms-sign-issuer tls-ocsp-unknown @('-ndays','1')
+        Write-OcspResponse tls-good cms-sign-issuer tls-client cms-sign-issuer cms-sign-issuer tls-ocsp-badsig @('-ndays','1','-badsig')
+        Write-OcspResponse tls-good cms-sign-issuer tls-client cms-sign-issuer cms-sign-issuer tls-ocsp-expiry @()
+        $profiles = @('mtls','chain','bundle','directory','hybrid','system','valid-crl','leaf-revoked','issuer-revoked','no-root-crl',
+            'ocsp-good','ocsp-combined','ocsp-revoked','ocsp-issuer','ocsp-unknown','ocsp-missing','ocsp-badsig','ocsp-expiry')
+        foreach ($profile in $profiles) {
             $listener = Start-BhashListener $peer $stage (Join-Path $stage "$profile-$algorithm.port") $profile
             $nativeServer = $listener.Process
             "Testing $algorithm $profile with the OpenSSL client"
-            $revoked = $profile -in 'leaf-revoked','issuer-revoked'
-            $reject = $revoked -or $profile -in 'system','no-root-crl'
+            $revoked = $profile -in 'leaf-revoked','issuer-revoked','ocsp-revoked','ocsp-issuer'
+            $reject = $revoked -or $profile -in 'system','no-root-crl','ocsp-unknown','ocsp-missing','ocsp-badsig','ocsp-expiry'
             $referenceMode = if ($revoked) { 'verify-revoked' } elseif ($reject) { 'system' } elseif ($profile -eq 'mtls') { 'mtls' } else { 'chain' }
             Invoke-Checked $reference @($cryptoDll,$sslDll.FullName,"$($listener.Port)",$referenceMode)
             Wait-Success $nativeServer

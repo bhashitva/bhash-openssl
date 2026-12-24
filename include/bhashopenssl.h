@@ -401,6 +401,16 @@ int64_t bhash_tls13_server_require_client_cert_store(bhash_tls13 server, uintptr
  */
 int64_t bhash_tls13_server_set_client_crl_file(bhash_tls13 server, uintptr_t crl_file);
 /*
+ * Configure offline OCSP for all non-root client certificates, with the same
+ * timing and authentication prerequisites as the CRL setter. Pass an array
+ * of 1 to 32 uintptr_t entries pointing to NUL-terminated UTF-8 paths to DER
+ * OCSP responses. The server copies the responses during this call. Each
+ * certificate must have current, authenticated good status. If CRLs are
+ * configured, both checks must pass. Returns 1 on success, 0 on failure.
+ */
+int64_t bhash_tls13_server_set_client_ocsp_files(bhash_tls13 server, uintptr_t response_files,
+                                                 int64_t count);
+/*
  * Copy 32 bytes of SHA-256 over the authenticated leaf's DER. Returns 1
  * after a full or resumed mTLS handshake or successful post-handshake
  * authentication, or 0 without writing otherwise.

@@ -296,6 +296,40 @@ list fails authentication. This policy uses local lists with no network
 lookup. Reload the file on each new connection to pick up changes.
 [X.509 CRLs](https://www.rfc-editor.org/rfc/rfc5280.html#section-5)
 
+### Offline OCSP for client certificates
+
+Use `bhash_tls13_server_set_client_ocsp_files` after configuring client
+authentication and before the first handshake step. The same call applies
+to post-handshake authentication. Pass an array of UTF-8 file paths to
+saved DER OCSP responses. For example, a client with one intermediate
+needs status for its own certificate and for that intermediate.
+
+```c
+const uintptr_t responses[] = {
+    (uintptr_t)"client-status.der",
+    (uintptr_t)"intermediate-status.der"
+};
+if (!bhash_tls13_server_set_client_ocsp_files(server, (uintptr_t)responses,
+        sizeof(responses) / sizeof(responses[0]))) {
+    bhash_tls13_free(server);
+    return 0;
+}
+```
+
+The server copies up to 32 responses, each smaller than 64 KiB. It matches
+the issuer name and key hashes and certificate serial using SHA-1 or
+SHA-256 CertIDs. The response must be signed by the issuer or a directly
+delegated responder authorized for OCSP signing with `ocsp-nocheck`.
+The server checks the response and responder against the supplied UTC time
+and requires `nextUpdate` and current, authenticated good status for every
+non-root certificate. A revoked status takes precedence over a good response.
+Unknown status or missing usable coverage fails authentication.
+
+Refresh the files before configuring each connection. The server uses local
+responses and makes no network requests. When CRLs are also configured,
+both policies must pass.
+[OCSP response verification](https://www.rfc-editor.org/rfc/rfc6960.html#section-3.2)
+
 For mTLS resumption, attach the same ticket cache or configure the same
 stateless ticket key, then configure the client CA on each connection before
 processing ClientHello. The ticket binds the authenticated leaf fingerprint
@@ -306,10 +340,11 @@ replacement tickets carry that same identity. Reapply application
 authorization to the fingerprint on each connection.
 
 Mutual TLS ticket validity is capped by
-the earliest expiry in the verified client path, applicable CRL
-`nextUpdate` times and the server credential deadlines. Replacement tickets
-inherit that cap. Adding, removing or changing the CRL bundle changes the
-ticket scope and requires fresh authentication. An unusable ticket triggers a full
+the earliest expiry in the verified client path, applicable CRL and OCSP
+`nextUpdate` times, delegated responder expiry and the server credential
+deadlines. Replacement tickets inherit that cap. Adding, removing or
+changing the CRLs or OCSP responses changes the ticket scope and requires
+fresh authentication. An unusable ticket triggers a full
 handshake under the connection's current trust policy. Discard the session
 cache or rotate the stateless ticket key to invalidate outstanding tickets
 in the corresponding mode.
@@ -1061,7 +1096,9 @@ both directions. They check missing certificate rejection and the SHA-256
 fingerprint of the authenticated client certificate. The server tests use
 a direct CA, a PEM bundle, a hashed directory and both paths together.
 The Windows system-store test rejects the uninstalled test CA. Both clients
-exercise clean CRLs, a revoked leaf, a revoked intermediate and a missing list.
+exercise clean CRLs and OCSP responses, a revoked leaf, a revoked
+intermediate and missing coverage. The OCSP tests also cover delegated
+responders, invalid signatures, unknown status and missing `nextUpdate`.
 The Bhash client verifies Ed25519 servers over loopback with both Bhash
 and OpenSSL, including RSA-issued and Ed25519-issued leaf certificates.
 The RSA-2048 server test uses both Bhash and OpenSSL clients over loopback.
@@ -1165,6 +1202,10 @@ The Linux syscall fixture supplies a test CA to the system bundle lookup.
 The TLS revocation tests cover RSA and Ed25519 CRL signatures, revoked
 leaves and intermediates, missing, stale, future-dated and incorrectly
 signed lists, post-handshake checks, and ticket expiry and invalidation.
+The OCSP cases check SHA-256 CertIDs, issuer signatures, unknown status,
+missing and expired responses, unauthorized signers, and combined CRL and
+OCSP policy. They also check post-handshake authentication and ticket
+rejection after a response changes or expires.
 The mTLS resumption tests confirm that OpenSSL can reuse a ticket without
 presenting a fresh client certificate, that Bhash restores the original
 fingerprint on resumed connections and replacements, and that a reused ticket,

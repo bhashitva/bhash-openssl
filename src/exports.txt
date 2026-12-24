@@ -54,6 +54,7 @@ bhash_tls13_server_set_early_data = सर्वरआरंभिकसीम�
 bhash_tls13_server_require_client_cert = सर्वरग्राहकप्रमाणमाँगो(पूर्णांक, पूर्णांक, पूर्णांक, पूर्णांक) -> पूर्णांक
 bhash_tls13_server_require_client_cert_store = सर्वरग्राहकभंडारमाँगो(पूर्णांक, पूर्णांक, पूर्णांक, पूर्णांक) -> पूर्णांक
 bhash_tls13_server_set_client_crl_file = सर्वरग्राहकसूचीलगाओ(पूर्णांक, पूर्णांक) -> पूर्णांक
+bhash_tls13_server_set_client_ocsp_files = सर्वरग्राहकओसीएसपीलगाओ(पूर्णांक, पूर्णांक, पूर्णांक) -> पूर्णांक
 bhash_tls13_server_client_cert_sha256 = सर्वरग्राहकप्रमाणसार(पूर्णांक, पूर्णांक) -> पूर्णांक
 bhash_tls13_server_enable_post_handshake_auth = सर्वरपरवर्तीसक्षमकरो(पूर्णांक) -> पूर्णांक
 bhash_tls13_server_request_client_cert = सर्वरपरवर्तीअनुरोध(पूर्णांक, पूर्णांक, पूर्णांक, पूर्णांक, पूर्णांक) -> पूर्णांक

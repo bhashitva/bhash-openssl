@@ -206,7 +206,9 @@ _Noreturn void bhash_windows_peer_start(void)
     wchar_t profile = server && argc == 3 ? argv[2][0] : 0;
     int store = profile == L'b' || profile == L'd' || profile == L'h' || profile == L's';
     int revocation = profile == L'v' || profile == L'l' || profile == L'i' || profile == L'n';
-    int chain_server = store || revocation || profile == L'c';
+    // OCSP profiles use the first letter after "ocsp-" to select the response.
+    wchar_t ocsp = profile == L'o' ? argv[2][5] : 0;
+    int chain_server = store || revocation || ocsp || profile == L'c';
     int mtls = chain_server || profile == L'm';
     int x509 = mtls || (server && argc == 3 && argv[2][0] == L'x');
     int rsa = server && argc == 3 && argv[2][0] == L'r';
@@ -214,7 +216,8 @@ _Noreturn void bhash_windows_peer_start(void)
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
     int mutual_peer = mode == L'u' || mode == L'c' || mode == L't';
-    int reject_client = profile == L's' || mode == L't' || (revocation && profile != L'v');
+    int reject_client = profile == L's' || mode == L't' || (revocation && profile != L'v') ||
+                        (ocsp && ocsp != L'g' && ocsp != L'c');
     unsigned port = 0;
     if (!server) {
         require(verify ? mode != 0 : argc == 3);
@@ -344,6 +347,20 @@ _Noreturn void bhash_windows_peer_start(void)
             if (profile == L'i') crl = "issuer-revoked.crl";
             if (profile == L'n') crl = "cms-sign-issuer-openssl.crl";
             require(bhash_tls13_server_set_client_crl_file(connection, (uintptr_t)crl) == 1);
+        }
+        if (ocsp) {
+            const char *leaf_status = "tls-ocsp-good.der";
+            const char *issuer_status = "cms-ocsp-root.der";
+            if (ocsp == L'r') leaf_status = "tls-ocsp-revoked.der";
+            if (ocsp == L'i') issuer_status = "tls-ocsp-issuer.der";
+            if (ocsp == L'u') leaf_status = "tls-ocsp-unknown.der";
+            if (ocsp == L'b') leaf_status = "tls-ocsp-badsig.der";
+            if (ocsp == L'e') leaf_status = "tls-ocsp-expiry.der";
+            if (ocsp == L'c')
+                require(bhash_tls13_server_set_client_crl_file(connection, (uintptr_t)"client-valid.crl"));
+            const uintptr_t files[] = {(uintptr_t)leaf_status, (uintptr_t)issuer_status};
+            require(bhash_tls13_server_set_client_ocsp_files(connection, (uintptr_t)files,
+                                                             ocsp == L'm' ? 1 : 2) == 1);
         }
         int result = establish(loop, connection, stop);
         if (mode == L'a') {

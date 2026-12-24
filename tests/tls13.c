@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <openssl/err.h>
+#include <openssl/ocsp.h>
 #include <openssl/rsa.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
@@ -2327,13 +2328,15 @@ struct ca_locations {
     const char *file;
     const char *directory;
     const char *crl;
+    const uintptr_t *ocsp;
+    int ocsp_count;
     int reject;
 };
 
 static void require_client_identity(bhash_tls13 server, uintptr_t ca, int length,
                                     time_t now, const struct ca_locations *store)
 {
-    if (store && (store->file || store->directory || !store->crl)) {
+    if (store && (store->file || store->directory || (!store->crl && !store->ocsp))) {
         assert(!bhash_tls13_server_require_client_cert_store(server, (uintptr_t)"", 0, now));
         assert(!bhash_tls13_server_require_client_cert_store(server, 0, (uintptr_t)"", now));
         assert(!bhash_tls13_server_require_client_cert_store(server, (uintptr_t)store->file,
@@ -2350,6 +2353,15 @@ static void require_client_identity(bhash_tls13 server, uintptr_t ca, int length
         assert(!bhash_tls13_server_set_client_crl_file(server, (uintptr_t)"build/nonexistent.crl"));
         assert(bhash_tls13_server_set_client_crl_file(server, (uintptr_t)store->crl));
         assert(!bhash_tls13_server_set_client_crl_file(server, (uintptr_t)store->crl));
+    }
+    if (store && store->ocsp) {
+        const uintptr_t absent[] = {store->ocsp[0], (uintptr_t)"build/no-such-ocsp.der"};
+        assert(!bhash_tls13_server_set_client_ocsp_files(server, 0, 1));
+        assert(!bhash_tls13_server_set_client_ocsp_files(server, (uintptr_t)store->ocsp, 0));
+        assert(!bhash_tls13_server_set_client_ocsp_files(server, (uintptr_t)store->ocsp, 33));
+        assert(!bhash_tls13_server_set_client_ocsp_files(server, (uintptr_t)absent, 2));
+        assert(bhash_tls13_server_set_client_ocsp_files(server, (uintptr_t)store->ocsp, store->ocsp_count));
+        assert(!bhash_tls13_server_set_client_ocsp_files(server, (uintptr_t)store->ocsp, store->ocsp_count));
     }
 }
 
@@ -2591,7 +2603,8 @@ static void post_auth_handshake(SSL_CTX *ctx, const bhash_tls13_der_certificate 
                                 X509 *client_leaf, X509 *second_leaf, EVP_PKEY *client_key, X509 *issuer,
                                 time_t now, int offer, int alert,
                                 const struct mutual_tls_ticket *tickets, SSL_SESSION *ticket,
-                                SSL_SESSION **issued, const unsigned char *rotated_key, const char *crl)
+                                SSL_SESSION **issued, const unsigned char *rotated_key,
+                                const struct ca_locations *revocation)
 {
     unsigned char entropy[64], request_entropy[24], fingerprint[32] = {0xa5};
     unsigned char *ca_der = NULL;
@@ -2603,8 +2616,10 @@ static void post_auth_handshake(SSL_CTX *ctx, const bhash_tls13_der_certificate 
         (uintptr_t)seed, (uintptr_t)entropy, input, output);
     OPENSSL_cleanse(entropy, sizeof(entropy));
     assert(server && bhash_tls13_server_enable_post_handshake_auth(server) == 1);
-    if (crl)
-        assert(bhash_tls13_server_set_client_crl_file(server, (uintptr_t)crl));
+    if (revocation && revocation->crl)
+        assert(bhash_tls13_server_set_client_crl_file(server, (uintptr_t)revocation->crl));
+    if (revocation && revocation->ocsp)
+        assert(bhash_tls13_server_set_client_ocsp_files(server, (uintptr_t)revocation->ocsp, revocation->ocsp_count));
     if (tickets)
         enable_mutual_tls_tickets(server, tickets);
     if (issued)
@@ -2759,6 +2774,33 @@ static void post_auth_handshake(SSL_CTX *ctx, const bhash_tls13_der_certificate 
 static void write_client_crl(FILE *out, X509 *issuer, EVP_PKEY *key, X509 *revoked,
                              time_t first, time_t next);
 
+static void write_client_ocsp(const char *path, X509 *issuer, X509 *leaf, X509 *signer,
+                              EVP_PKEY *key, int status, time_t start, time_t end)
+{
+    OCSP_BASICRESP *basic = OCSP_BASICRESP_new();
+    OCSP_CERTID *id = OCSP_cert_to_id(EVP_sha256(), leaf, issuer);
+    ASN1_TIME *first = ASN1_TIME_set(NULL, start);
+    ASN1_TIME *next = end ? ASN1_TIME_set(NULL, end) : NULL;
+    assert(basic && id && first && (!end || next));
+    assert(OCSP_basic_add1_status(basic, id, status, OCSP_REVOKED_STATUS_UNSPECIFIED,
+                                  status == V_OCSP_CERTSTATUS_REVOKED ? first : NULL, first, next));
+    const EVP_MD *digest = EVP_PKEY_is_a(key, "ED25519") ? NULL : EVP_sha256();
+    unsigned long flags = signer == issuer ? OCSP_NOCERTS : 0;
+    assert(OCSP_basic_sign(basic, signer, key, digest, NULL, flags | OCSP_RESPID_KEY));
+    OCSP_RESPONSE *response = OCSP_response_create(OCSP_RESPONSE_STATUS_SUCCESSFUL, basic);
+    unsigned char *der = NULL;
+    assert(response);
+    int size = i2d_OCSP_RESPONSE(response, &der);
+    FILE *out = fopen(path, "wb");
+    assert(size > 0 && out && fwrite(der, 1, size, out) == (size_t)size && !fclose(out));
+    OPENSSL_free(der);
+    OCSP_RESPONSE_free(response);
+    OCSP_BASICRESP_free(basic);
+    OCSP_CERTID_free(id);
+    ASN1_TIME_free(first);
+    ASN1_TIME_free(next);
+}
+
 static void post_auth_checks(X509 *server_leaf, X509 *server_ca, const unsigned char seed[32],
                              X509 *client_ca, EVP_PKEY *ca_key, X509 *client_leaf,
                              X509 *foreign_ca, X509 *foreign, EVP_PKEY *client_key, time_t now)
@@ -2815,12 +2857,27 @@ static void post_auth_checks(X509 *server_leaf, X509 *server_ca, const unsigned 
     assert(crl);
     write_client_crl(crl, crl_ca, ca_key, second, now - 60, now + 120);
     assert(!fclose(crl));
+    const struct ca_locations crl_policy = {.crl = crl_path};
     post_auth_handshake(ctx, &chain, seed, crl_ca, client_leaf, NULL, client_key, NULL,
-                        now, 1, 0, NULL, NULL, NULL, NULL, crl_path);
+                        now, 1, 0, NULL, NULL, NULL, NULL, &crl_policy);
     post_auth_handshake(ctx, &chain, seed, crl_ca, second, NULL, client_key, NULL,
-                        now, 1, SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED, NULL, NULL, NULL, NULL, crl_path);
+                        now, 1, SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED, NULL, NULL, NULL, NULL, &crl_policy);
     assert(!unlink(crl_path));
     X509_free(crl_ca);
+    char ocsp_path[] = "build/pha-ocsp.XXXXXX";
+    fd = mkstemp(ocsp_path);
+    assert(fd >= 0 && !close(fd));
+    const uintptr_t responses[] = {(uintptr_t)ocsp_path};
+    const struct ca_locations ocsp_policy = {.ocsp = responses, .ocsp_count = 1};
+    write_client_ocsp(ocsp_path, client_ca, client_leaf, client_ca, ca_key,
+                      V_OCSP_CERTSTATUS_GOOD, now - 60, now + 120);
+    post_auth_handshake(ctx, &chain, seed, client_ca, client_leaf, NULL, client_key, NULL,
+                        time(NULL), 1, 0, NULL, NULL, NULL, NULL, &ocsp_policy);
+    write_client_ocsp(ocsp_path, client_ca, client_leaf, client_ca, ca_key,
+                      V_OCSP_CERTSTATUS_REVOKED, now - 60, now + 120);
+    post_auth_handshake(ctx, &chain, seed, client_ca, client_leaf, NULL, client_key, NULL,
+                        time(NULL), 1, SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED, NULL, NULL, NULL, NULL, &ocsp_policy);
+    assert(!unlink(ocsp_path));
     // Switch to a PEM bundle on the second request, with the same trusted CA.
     post_auth_handshake(ctx, &chain, seed, client_ca, client_leaf, second, client_key, NULL,
                         now, 1, 0, NULL, NULL, NULL, NULL, NULL);
@@ -4296,7 +4353,7 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
     bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(4, 300);
     assert(cache);
     bhash_tls13_session ticket = 0;
-    int resumable = !store || (!store->directory && (store->file || store->crl));
+    int resumable = !store || (!store->directory && (store->file || store->crl || store->ocsp));
     int rejected = store && store->reject;
     for (int round = 0; round < (resumable ? 3 : 2); round++) {
         bhash_bio si = bhash_bio_new(), so = bhash_bio_new(), ci = bhash_bio_new(), co = bhash_bio_new();
@@ -4570,6 +4627,84 @@ static void server_crl_checks(X509 *direct, X509 *server_leaf, const unsigned ch
     puts("Bhash server mTLS CRL checks passed with both clients, including revocation and ticket expiry");
 }
 
+static void server_ocsp_checks(X509 *direct, X509 *server_leaf, const unsigned char seed[32],
+                               X509 *root, EVP_PKEY *root_key, X509 *issuer, EVP_PKEY *issuer_key,
+                               X509 *client_leaf, EVP_PKEY *client_key)
+{
+    char folder[] = "build/client-ocsp.XXXXXX";
+    assert(mkdtemp(folder));
+    char leaf_path[128], issuer_path[128], crl_path[128], bundle[128];
+    snprintf(leaf_path, sizeof(leaf_path), "%s/leaf.der", folder);
+    snprintf(issuer_path, sizeof(issuer_path), "%s/issuer.der", folder);
+    snprintf(crl_path, sizeof(crl_path), "%s/check.crl", folder);
+    snprintf(bundle, sizeof(bundle), "%s/root.pem", folder);
+    const uintptr_t paths[] = {(uintptr_t)leaf_path, (uintptr_t)issuer_path};
+    struct ca_locations policy = {.ocsp = paths, .ocsp_count = 2};
+    FILE *pem = fopen(bundle, "w");
+    assert(pem && PEM_write_X509(pem, root) && !fclose(pem));
+    time_t start = time(NULL);
+    const int revoked = SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED;
+    const int invalid = SSL_R_SSLV3_ALERT_BAD_CERTIFICATE;
+    bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(4, 300);
+    assert(cache);
+    struct mutual_tls_ticket attempt = {.cache = cache};
+    SSL_SESSION *ticket = NULL;
+    enum { GOOD_STATUS, REVOKED_LEAF, REVOKED_CA, MISSING_CA, MISSING_LEAF, UNKNOWN,
+           EXPIRED, NO_NEXT_UPDATE, WRONG_CERT, WRONG_SIGNER };
+    for (int test = GOOD_STATUS; test <= WRONG_SIGNER; test++) {
+        write_client_ocsp(issuer_path, root, issuer, root, root_key,
+                          test == REVOKED_CA ? V_OCSP_CERTSTATUS_REVOKED : V_OCSP_CERTSTATUS_GOOD,
+                          start - 60, start + 120);
+        int status = test == REVOKED_LEAF ? V_OCSP_CERTSTATUS_REVOKED :
+                     test == UNKNOWN ? V_OCSP_CERTSTATUS_UNKNOWN : V_OCSP_CERTSTATUS_GOOD;
+        time_t next = test == EXPIRED ? start - 1 : test == NO_NEXT_UPDATE ? 0 : start + 60;
+        write_client_ocsp(leaf_path, issuer, test == WRONG_CERT ? server_leaf : client_leaf,
+                          test == WRONG_SIGNER ? client_leaf : issuer, test == WRONG_SIGNER ? client_key : issuer_key,
+                          status, start - 60, next);
+        policy.ocsp = test == MISSING_LEAF ? paths + 1 : paths;
+        policy.ocsp_count = test == MISSING_CA || test == MISSING_LEAF ? 1 : 2;
+        int alert = test == GOOD_STATUS ? 0 : test == REVOKED_LEAF || test == REVOKED_CA ? revoked : invalid;
+        policy.reject = alert != 0;
+        time_t now = time(NULL);
+        if (test <= MISSING_CA) {
+            policy.file = bundle;
+            certificate_peer_checks(server_leaf, issuer, root, client_leaf, 1, seed, 0, client_key, now, &policy);
+            policy.file = NULL;
+        }
+        attempt.offered = ticket;
+        SSL_SESSION *fresh = mutual_tls_chain_handshake(direct, root, seed, root, client_leaf,
+            client_key, now, issuer, alert, &attempt, &policy);
+        if (test == GOOD_STATUS) {
+            ticket = fresh;
+            assert(ticket && SSL_SESSION_get_ticket_lifetime_hint(ticket) <= 60);
+            attempt.offered = ticket;
+            attempt.resumed_leaf = client_leaf;
+            SSL_SESSION_free(mutual_tls_chain_handshake(direct, root, seed, root, NULL, NULL,
+                                                        now, NULL, 0, &attempt, &policy));
+            attempt.resumed_leaf = NULL;
+            mutual_tls_chain_handshake(direct, root, seed, root, client_leaf, client_key,
+                                       start + 61, issuer, invalid, &attempt, &policy);
+            // A clean OCSP answer must not override a CRL that revokes the leaf.
+            pem = fopen(crl_path, "w");
+            assert(pem);
+            write_client_crl(pem, root, root_key, NULL, start - 60, start + 120);
+            write_client_crl(pem, issuer, issuer_key, client_leaf, start - 60, start + 120);
+            assert(!fclose(pem));
+            policy.crl = crl_path;
+            mutual_tls_chain_handshake(direct, root, seed, root, client_leaf, client_key,
+                                       now, issuer, revoked, &attempt, &policy);
+            policy.crl = NULL;
+            assert(!unlink(crl_path));
+        } else {
+            assert(!fresh);
+        }
+    }
+    SSL_SESSION_free(ticket);
+    bhash_tls13_server_sessions_free(cache);
+    assert(!unlink(issuer_path) && !unlink(leaf_path) && !unlink(bundle) && !rmdir(folder));
+    puts("Bhash mTLS OCSP passed with both clients, including revocation, CRL policy and ticket expiry");
+}
+
 static void x509_server_checks(int native_only)
 {
     time_t now = time(NULL);
@@ -4660,6 +4795,8 @@ static void x509_server_checks(int native_only)
     certificate_peer_checks(leaf, issuer, anchor, rsa_client, 1, seed, 0, rsa_client_key, now, NULL);
     certificate_peer_checks(mixed, ed_issuer, anchor, mixed_client, 1, seed, 0, ed_client_key, now, NULL);
     if (native_only) {
+        server_ocsp_checks(direct, leaf, seed, anchor, root_key, issuer, issuer_key, rsa_client, rsa_client_key);
+        server_ocsp_checks(direct, mixed, seed, anchor, root_key, ed_issuer, ed_ca_key, mixed_client, ed_client_key);
         server_crl_checks(direct, leaf, seed, anchor, root_key, issuer, issuer_key, rsa_client, rsa_client_key, now);
         server_crl_checks(direct, mixed, seed, anchor, root_key, ed_issuer, ed_ca_key, mixed_client, ed_client_key, now);
         server_trust_checks(direct, leaf, issuer, anchor, untrusted, seed, rsa_client, rsa_client_key, now);
