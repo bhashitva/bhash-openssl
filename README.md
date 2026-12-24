@@ -1252,6 +1252,27 @@ Use `-out` with a new filename. The command writes the result only
 after all inputs have been read successfully. Run `dgst -help` for
 the supported options.
 
+## Random bytes
+
+`bhash-openssl rand` generates a positive number of random bytes using
+the operating system's random source. It writes raw bytes to stdout by
+default. Use `-hex` for one lowercase hexadecimal line or `-base64` for
+Base64 wrapped at 64 characters. The count refers to the bytes before
+encoding. Uppercase suffixes `K`, `M`, `G` and `T` multiply the count by
+the corresponding power of 1024.
+
+```sh
+bhash-openssl rand -hex 32
+bhash-openssl rand -base64 48
+bhash-openssl rand -out secret.bin 1K
+```
+
+The command streams output in 24 KiB chunks. Use `-out` with a new
+filename for a private file with Linux mode 0600 or a protected Windows
+ACL. An existing file causes the command to fail. Use `-out -` for
+stdout. The command rejects zero, invalid counts, and sizes above
+2^61 − 1 bytes.
+
 ## Certificate authority CLI
 
 Build the Linux x86-64 `bhash-openssl` executable with the same toolchain as

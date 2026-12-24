@@ -24,6 +24,49 @@ trap 'rm -rf -- "$stage"' EXIT
 (
     cd "$stage"
     umask 022
+    # OpenSSL can decode the complete stream and reproduce its line wrapping.
+    "$pki" rand -help | grep -q -e '-base64'
+    "$pki" rand -out random-raw 1M
+    test "$(stat -c %s random-raw)" = 1048576
+    test "$(stat -c %a random-raw)" = 600
+    "$pki" rand -out - 32 >random-stdout
+    test "$(wc -c < random-stdout)" = 32
+    for count in 1 2 3 47 48 49 24575 24576 24577 65537; do
+        "$pki" rand -base64 "$count" >random-b64
+        "$reference" base64 -d -in random-b64 -out random-decoded
+        test "$(wc -c < random-decoded)" = "$count"
+        "$reference" base64 -in random-decoded -out random-encoded
+        cmp random-b64 random-encoded
+    done
+    "$pki" rand -hex -out random-hex 25K
+    test "$(wc -c < random-hex)" = 51201
+    test "$(wc -l < random-hex)" = 1
+    grep -Eq '^[0-9a-f]+$' random-hex
+    "$pki" rand -hex 32 >random-key
+    "$pki" rand -hex 32 >random-key-two
+    if cmp -s random-key random-key-two; then exit 1; fi
+    "$reference" rand -hex 32 >reference-key
+    for key in random-key reference-key; do
+        grep -Eq '^[0-9a-f]{64}$' "$key"
+        "$reference" enc -aes-256-ctr -K "$(cat "$key")" -iv 00000000000000000000000000000000 \
+            -in random-stdout -out random-encrypted
+        "$reference" enc -d -aes-256-ctr -K "$(cat "$key")" -iv 00000000000000000000000000000000 \
+            -in random-encrypted -out random-decrypted
+        cmp random-stdout random-decrypted
+    done
+    if cmp -s random-key reference-key; then exit 1; fi
+    cp random-raw preserved-random
+    if "$pki" rand -out random-raw 8; then exit 1; fi
+    cmp random-raw preserved-random
+    for count in '' 0 -1 1k 1KB 1.5M K 1T0 2305843009213693952 2097152T 18446744073709551616; do
+        if "$pki" rand -out invalid-rand "$count"; then exit 1; fi
+    done
+    if "$pki" rand -out invalid-rand -hex -base64 32; then exit 1; fi
+    if "$pki" rand -out invalid-rand 32 64; then exit 1; fi
+    if "$pki" rand -out invalid-rand; then exit 1; fi
+    test ! -e invalid-rand
+    echo 'Linux rand passed OpenSSL Base64 and hex key interoperability, size and output protection checks'
+
     # Verify each private key with OpenSSL and compare the public DER byte for byte.
     for algorithm in RSA EC ED25519; do
         echo "Linux key CLI testing $algorithm"
