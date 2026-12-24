@@ -104,6 +104,36 @@ try {
     }
     'Windows x86-64 smoke and system-only PE imports passed'
 
+    Invoke-Checked $pki @('rand','-out','random-raw','1M')
+    Assert-Condition ((Get-Item random-raw).Length -eq 1048576) 'rand returned the wrong byte count.'
+    Assert-Condition ((Get-Acl random-raw).AreAccessRulesProtected) 'rand inherited its directory ACL.'
+    foreach ($count in 1,2,3,47,48,49,24575,24576,24577,65537) {
+        $encoded = "random-$count.b64"
+        Invoke-Checked $pki @('rand','-base64','-out',$encoded,"$count")
+        Invoke-Checked $OpenSsl @('base64','-d','-in',$encoded,'-out','random-decoded')
+        Assert-Condition ((Get-Item random-decoded).Length -eq $count) "rand Base64 length mismatch for $count."
+        Invoke-Checked $OpenSsl @('base64','-in','random-decoded','-out','random-encoded')
+        Assert-Condition ((Get-FileHash $encoded).Hash -eq (Get-FileHash random-encoded).Hash) "rand Base64 format mismatch for $count."
+    }
+    Invoke-Checked $pki @('rand','-hex','-out','random-hex','25K')
+    $hex = [IO.File]::ReadAllText((Join-Path $stage 'random-hex'))
+    Assert-Condition ($hex -cmatch '^[0-9a-f]{51200}\n\z') 'rand hex output has unexpected length or wrapping.'
+    $key = Invoke-Checked $pki @('rand','-hex','32')
+    Assert-Condition ($key -cmatch '^[0-9a-f]{64}$') 'rand returned an invalid hex key.'
+    $cipher = @('-aes-256-ctr','-K',$key,'-iv',('0' * 32))
+    Invoke-Checked $OpenSsl (@('enc') + $cipher + @('-in','random-raw','-out','random-encrypted'))
+    Invoke-Checked $OpenSsl (@('enc','-d') + $cipher + @('-in','random-encrypted','-out','random-decrypted'))
+    Assert-Condition ((Get-FileHash random-raw).Hash -eq (Get-FileHash random-decrypted).Hash) 'OpenSSL rand key round trip failed.'
+    & $pki rand -out random-raw 8
+    Assert-Condition ($LASTEXITCODE -ne 0 -and (Get-FileHash random-raw).Hash -eq (Get-FileHash random-decrypted).Hash) 'rand overwrote existing output.'
+    foreach ($count in '0','-1','1k','1KB','1.5M','K','2305843009213693952','2097152T','18446744073709551616') {
+        & $pki rand -out invalid-rand $count
+        Assert-Condition ($LASTEXITCODE -ne 0) "rand accepted invalid size $count."
+    }
+    & $pki rand -hex -base64 -out invalid-rand 32
+    Assert-Condition ($LASTEXITCODE -ne 0 -and !(Test-Path invalid-rand)) 'rand published output after an invalid request.'
+    'Windows rand passed OpenSSL Base64 and hex key interoperability, size and output protection checks'
+
     $enc = @('-aes-256-cbc','-salt','-pass','file:enc.pass')
     [IO.File]::WriteAllText((Join-Path $stage 'enc.pass'), ('a' * 90) + "`r`n")
     Invoke-Checked $OpenSsl @('rand','-out','plaintext','16400')
