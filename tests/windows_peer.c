@@ -215,19 +215,27 @@ _Noreturn void bhash_windows_peer_start(void)
     int native_client = argv[1][0] == L'p';
     int verify = argv[1][0] == L'v';
     wchar_t mode = verify && argc == 4 ? argv[3][0] : 0;
-    // The peer- prefix selects the Bhash ping protocol for the same CRL cases.
-    int crl_peer = mode == L'p';
-    wchar_t crl_case = mode;
-    if (crl_peer) {
+    // The peer- prefix selects the Bhash ping protocol for the same revocation cases.
+    int revocation_peer = mode == L'p';
+    wchar_t status_case = mode;
+    if (revocation_peer) {
         for (int i = 0; i < 5; i++)
             require(argv[3][i] == L"peer-"[i]);
-        crl_case = argv[3][5];
+        status_case = argv[3][5];
+    }
+    wchar_t server_ocsp = 0;
+    if (status_case == L'o') {
+        const wchar_t *name = argv[3] + (revocation_peer ? 5 : 0);
+        for (int i = 0; i < 5; i++)
+            require(name[i] == L"ocsp-"[i]);
+        server_ocsp = name[5];
+        require(server_ocsp != 0);
     }
     const char *server_crl = NULL;
-    if (crl_case == L'v') server_crl = "client-valid.crl";
-    if (crl_case == L'l') server_crl = "server-revoked.crl";
-    if (crl_case == L'i') server_crl = "issuer-revoked.crl";
-    if (crl_case == L'z') server_crl = "cms-sign-issuer-openssl.crl";
+    if (status_case == L'v' || server_ocsp == L'c') server_crl = "client-valid.crl";
+    if (status_case == L'l') server_crl = "server-revoked.crl";
+    if (status_case == L'i') server_crl = "issuer-revoked.crl";
+    if (status_case == L'z') server_crl = "cms-sign-issuer-openssl.crl";
     int mutual_peer = mode == L'u' || mode == L'c' || mode == L't';
     int reject_client = profile == L's' || mode == L't' || (revocation && profile != L'v') ||
                         (ocsp && ocsp != L'g' && ocsp != L'c');
@@ -309,6 +317,18 @@ _Noreturn void bhash_windows_peer_start(void)
                 (uintptr_t)dns, dns_length, unix_time(), (uintptr_t)entropy, bio, bio, 0);
             if (server_crl)
                 require(bhash_tls13_client_set_server_crl_file(connection, (uintptr_t)server_crl));
+            if (server_ocsp) {
+                const char *leaf = "server-ocsp-good.der";
+                const char *issuer = "cms-ocsp-root.der";
+                if (server_ocsp == L'r') leaf = "server-ocsp-revoked.der";
+                if (server_ocsp == L'i') issuer = "tls-ocsp-issuer.der";
+                if (server_ocsp == L'u') leaf = "server-ocsp-unknown.der";
+                if (server_ocsp == L'b') leaf = "server-ocsp-badsig.der";
+                if (server_ocsp == L'e') leaf = "server-ocsp-expiry.der";
+                const uintptr_t files[] = {(uintptr_t)leaf, (uintptr_t)issuer};
+                require(bhash_tls13_client_set_server_ocsp_files(connection, (uintptr_t)files,
+                                                                 server_ocsp == L'm' ? 1 : 2));
+            }
             if (mode == L'a' || mutual_peer) {
                 static unsigned char leaf[8193], issuer[8193], client_key[8193];
                 int direct = mode == L'u';
@@ -398,7 +418,8 @@ _Noreturn void bhash_windows_peer_start(void)
             continue;
         }
         if (verify && (mode == L'w' || mode == L'n' || mode == L'm' ||
-                       (server_crl && crl_case != L'v'))) {
+                       (server_crl && !server_ocsp && status_case != L'v') ||
+                       (server_ocsp && server_ocsp != L'g' && server_ocsp != L'c'))) {
             require(result == -1);
             bhash_tls13_free(connection);
             bhash_bio_free(bio);
@@ -464,7 +485,7 @@ _Noreturn void bhash_windows_peer_start(void)
         read_prefix(connection, "ping", 4, stop);
         static const char reply[] = "windows-bhash-server\n";
         send_message(connection, reply, sizeof(reply) - 1, stop);
-    } else if (native_client || mode == L'r' || mode == L'e' || mutual_peer || crl_peer) {
+    } else if (native_client || mode == L'r' || mode == L'e' || mutual_peer || revocation_peer) {
         send_message(connection, "ping", 4, stop);
         read_prefix(connection, "windows-bhash-server", 20, stop);
     } else {

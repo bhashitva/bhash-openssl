@@ -673,24 +673,42 @@ try {
     Invoke-Checked $pki @('crl','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
         '-revoke','tls.pem','-out','revoked-server.crl')
     Get-Content cms-sign-ca-openssl.crl,revoked-server.crl | Set-Content -Encoding ascii server-revoked.crl
-    # Both listeners accept another connection after a fatal alert. Finish with a clean chain.
+    # The server certificate has decimal serial 10 (hex 0A).
+    ("V",$ocspEnd,"","0A","unknown","/CN=server.example.test" -join [char]9) |
+        Set-Content -Encoding ascii cms-ocsp-server-good.txt
+    ("R",$ocspEnd,$ocspNow,"0A","unknown","/CN=server.example.test" -join [char]9) |
+        Set-Content -Encoding ascii cms-ocsp-server-revoked.txt
+    Write-OcspResponse server-good cms-sign-issuer tls cms-sign-issuer cms-sign-issuer server-ocsp-good @('-ndays','1','-sha256')
+    Write-OcspResponse server-revoked cms-sign-issuer tls cms-sign-issuer cms-sign-issuer server-ocsp-revoked @('-ndays','1')
+    Write-OcspResponse revoked cms-sign-ca cms-sign-issuer cms-sign-ca cms-unlisted tls-ocsp-issuer @('-ndays','1')
+    Write-OcspResponse unknown cms-sign-issuer tls cms-sign-issuer cms-sign-issuer server-ocsp-unknown @('-ndays','1')
+    Write-OcspResponse server-good cms-sign-issuer tls cms-sign-issuer cms-sign-issuer server-ocsp-badsig @('-ndays','1','-badsig')
+    Write-OcspResponse server-good cms-sign-issuer tls cms-sign-issuer cms-sign-issuer server-ocsp-expiry @()
     $crlCases = @('leaf-revoked','issuer-revoked','zero-root-crl','valid-crl')
-    $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem')
-    $referenceServer = Start-Process @launch
-    Wait-OpenSslListener $referenceServer $port
-    foreach ($case in $crlCases) {
-        Invoke-Checked $peer @('verify',"$port",$case)
+    $ocspCases = @('ocsp-revoked','ocsp-issuer','ocsp-unknown','ocsp-missing','ocsp-badsig',
+        'ocsp-expiry','ocsp-good','ocsp-combined')
+    # Both listeners accept another connection after a fatal alert. Finish with a clean chain.
+    foreach ($check in 'CRL','OCSP') {
+        $cases = if ($check -eq 'CRL') { $crlCases } else { $ocspCases }
+        $launch.ArgumentList = $serverArguments + @('-cert_chain','tls-chain.pem')
+        $referenceServer = Start-Process @launch
+        Wait-OpenSslListener $referenceServer $port
+        foreach ($case in $cases) {
+            Invoke-Checked $peer @('verify',"$port",$case)
+        }
+        if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+        $referenceServer.WaitForExit()
+        # Each listener exits after its first successful handshake.
+        foreach ($case in $cases) {
+            if (!$nativeServer -or $nativeServer.HasExited) {
+                $listener = Start-BhashListener $peer $stage (Join-Path $stage "server-$case.port") 'rsa'
+                $nativeServer = $listener.Process
+            }
+            Invoke-Checked $peer @('verify',"$($listener.Port)","peer-$case")
+            if ($case -in 'valid-crl','ocsp-good','ocsp-combined') { Wait-Success $nativeServer }
+        }
+        "Windows Bhash TLS 1.3 client $check checks passed with Bhash and $version servers"
     }
-    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-    $referenceServer.WaitForExit()
-    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'server-crl.port') 'rsa'
-    $nativeServer = $listener.Process
-    foreach ($case in $crlCases) {
-        Invoke-Checked $peer @('verify',"$($listener.Port)","peer-$case")
-    }
-    Wait-Success $nativeServer
-    "Windows Bhash TLS 1.3 client CRL checks passed with Bhash and $version servers"
-
     foreach ($algorithm in 'RSA','Ed25519') {
         if ($algorithm -eq 'RSA') {
             Invoke-Checked $pki @('genrsa','-out','client.key','2048')
@@ -746,7 +764,6 @@ try {
             Set-Content -Encoding ascii cms-ocsp-tls-revoked.txt
         Write-OcspResponse tls-good cms-sign-issuer tls-client cms-ocsp cms-ocsp tls-ocsp-good @('-ndays','1','-sha256','-resp_key_id')
         Write-OcspResponse tls-revoked cms-sign-issuer tls-client cms-sign-issuer cms-sign-issuer tls-ocsp-revoked @('-ndays','1')
-        Write-OcspResponse revoked cms-sign-ca cms-sign-issuer cms-sign-ca cms-unlisted tls-ocsp-issuer @('-ndays','1')
         Write-OcspResponse unknown cms-sign-issuer tls-client cms-sign-issuer cms-sign-issuer tls-ocsp-unknown @('-ndays','1')
         Write-OcspResponse tls-good cms-sign-issuer tls-client cms-sign-issuer cms-sign-issuer tls-ocsp-badsig @('-ndays','1','-badsig')
         Write-OcspResponse tls-good cms-sign-issuer tls-client cms-sign-issuer cms-sign-issuer tls-ocsp-expiry @()

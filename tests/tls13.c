@@ -1210,10 +1210,41 @@ static void reject_unrecognized_session(bhash_tls13_session ticket, X509 *leaf, 
     SSL_CTX_free(ctx);
 }
 
+struct server_status {
+    const char *crl;
+    const uintptr_t *ocsp;
+    int count;
+    int alert;
+};
+
+static void set_server_status(bhash_tls13 client, const struct server_status *policy)
+{
+    const char *crl = policy->crl;
+    if (crl) {
+        assert(!bhash_tls13_client_set_server_crl_file(client, 0));
+        assert(!bhash_tls13_client_set_server_crl_file(client, (uintptr_t)""));
+        assert(!bhash_tls13_client_set_server_crl_file(client, (uintptr_t)"build/nonexistent.crl"));
+        assert(bhash_tls13_client_set_server_crl_file(client, (uintptr_t)crl));
+        assert(!bhash_tls13_client_set_server_crl_file(client, (uintptr_t)crl));
+    }
+    if (policy->ocsp) {
+        const uintptr_t missing[] = {(uintptr_t)"build/nonexistent.der"};
+        uintptr_t paths[32];
+        memcpy(paths, policy->ocsp, policy->count * sizeof(*paths));
+        assert(!bhash_tls13_client_set_server_ocsp_files(client, 0, 1));
+        assert(!bhash_tls13_client_set_server_ocsp_files(client, (uintptr_t)paths, 0));
+        assert(!bhash_tls13_client_set_server_ocsp_files(client, (uintptr_t)paths, 33));
+        assert(!bhash_tls13_client_set_server_ocsp_files(client, (uintptr_t)missing, 1));
+        assert(bhash_tls13_client_set_server_ocsp_files(client, (uintptr_t)paths, policy->count));
+        assert(!bhash_tls13_client_set_server_ocsp_files(client, (uintptr_t)paths, policy->count));
+        memset(paths, 0, sizeof(paths));
+    }
+}
+
 static bhash_tls13_session chain_handshake(const char *description, X509 *anchor, X509 *leaf,
                                            EVP_PKEY *leaf_key, const char *dns, time_t now,
                                            X509 *intermediate, int send_anchor, int expected, size_t fragment,
-                                           const char *crl, int alert)
+                                           const struct server_status *policy)
 {
     if (anchor && !intermediate)
         assert(reference_cert_result(anchor, leaf, dns, now) == expected);
@@ -1264,13 +1295,8 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
     OPENSSL_cleanse(entropy, sizeof(entropy));
     OPENSSL_free(der);
     assert(client);
-    if (crl) {
-        assert(!bhash_tls13_client_set_server_crl_file(client, 0));
-        assert(!bhash_tls13_client_set_server_crl_file(client, (uintptr_t)""));
-        assert(!bhash_tls13_client_set_server_crl_file(client, (uintptr_t)"build/nonexistent.crl"));
-        assert(bhash_tls13_client_set_server_crl_file(client, (uintptr_t)crl));
-        assert(!bhash_tls13_client_set_server_crl_file(client, (uintptr_t)crl));
-    }
+    if (policy)
+        set_server_status(client, policy);
     assert(bhash_tls13_step(client) == 0);
     assert(bhash_tls13_take_session(client) == 0);
     drain_client(output, server_in);
@@ -1313,13 +1339,13 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
         exchange_application_data(client, input, output, server, send_anchor);
         session = bhash_tls13_take_session(client);
         assert(session && bhash_tls13_take_session(client) == 0);
-    } else if (crl) {
+    } else if (policy) {
         assert(!bhash_tls13_take_session(client));
         assert(bhash_bio_pending(output) > 0);
         drain_client(output, server_in);
         ERR_clear_error();
         assert(SSL_do_handshake(server) < 0);
-        assert(ERR_GET_REASON(ERR_peek_last_error()) == alert);
+        assert(ERR_GET_REASON(ERR_peek_last_error()) == policy->alert);
         ERR_clear_error();
     } else {
         assert(bhash_bio_pending(output) == 0);
@@ -1329,7 +1355,7 @@ static bhash_tls13_session chain_handshake(const char *description, X509 *anchor
     bhash_bio_free(input);
     bhash_bio_free(output);
     SSL_free(server);
-    if (crl) {
+    if (policy) {
         if (session) {
             bhash_tls13_session second = resume_confirmed(ctx, session);
             bhash_tls13_session third = resume_early_confirmed(ctx, second, 1, 1);
@@ -1367,7 +1393,7 @@ static void cert_chain_handshake(const char *description, X509 *anchor, X509 *le
                                  X509 *intermediate, int send_anchor, int expected, size_t fragment)
 {
     chain_handshake(description, anchor, leaf, leaf_key, dns, now, intermediate,
-                    send_anchor, expected, fragment, NULL, 0);
+                    send_anchor, expected, fragment, NULL);
 }
 
 static void cert_handshake(const char *description, X509 *anchor, X509 *leaf,
@@ -2369,8 +2395,7 @@ struct ca_locations {
     const uintptr_t *ocsp;
     int ocsp_count;
     int reject;
-    const char *server_crl;
-    int reject_server;
+    const struct server_status *server_status;
 };
 
 static void require_client_identity(bhash_tls13 server, uintptr_t ca, int length,
@@ -4393,7 +4418,7 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
     bhash_tls13_server_sessions cache = bhash_tls13_server_sessions_new(4, 300);
     assert(cache);
     bhash_tls13_session ticket = 0;
-    int resumable = !store || (!store->directory && (store->file || store->crl || store->ocsp || store->server_crl));
+    int resumable = !store || (!store->directory && (store->file || store->crl || store->ocsp || store->server_status));
     int rejected = store && store->reject;
     for (int round = 0; round < (resumable ? 3 : 2); round++) {
         bhash_bio si = bhash_bio_new(), so = bhash_bio_new(), ci = bhash_bio_new(), co = bhash_bio_new();
@@ -4412,7 +4437,7 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
                 sizeof(dns) - 1, now, (uintptr_t)entropy, ci, co);
         } else {
             require_client_identity(server, (uintptr_t)anchor_der, anchor_size, now,
-                                    store && store->server_crl ? NULL : store);
+                                    store && store->server_status ? NULL : store);
             assert(bhash_tls13_server_enable_resumption(server, cache));
             if (round == 1) {
                 client = bhash_tls13_new_x509_ex((uintptr_t)anchor_der, anchor_size, (uintptr_t)dns,
@@ -4427,8 +4452,8 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
         if (!client)
             fprintf(stderr, "Certificate peer round %d could not start the client\n", round);
         assert(client);
-        if (store && store->server_crl && round < 2)
-            assert(bhash_tls13_client_set_server_crl_file(client, (uintptr_t)store->server_crl));
+        if (store && store->server_status && round < 2)
+            set_server_status(client, store->server_status);
         for (int step = 0; step < 4; step++) {
             transfer_bhash(co, si);
             int64_t server_status = bhash_tls13_step(server);
@@ -4442,7 +4467,7 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
             assert(server_status >= 0);
             transfer_bhash(so, ci);
             int64_t client_status = bhash_tls13_step(client);
-            if (store && store->reject_server) {
+            if (store && store->server_status && store->server_status->alert) {
                 assert(client_status == BHASH_TLS13_ERROR && !bhash_tls13_take_session(client));
                 assert(bhash_bio_pending(co) > 0);
                 transfer_bhash(co, si);
@@ -4455,7 +4480,7 @@ static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509
             if (server_status == 1 && client_status == 1)
                 break;
         }
-        if ((rejected && round == 1) || (store && store->reject_server)) {
+        if ((rejected && round == 1) || (store && store->server_status && store->server_status->alert)) {
             assert(bhash_tls13_step(server) == BHASH_TLS13_ERROR);
             bhash_tls13_free(client);
             bhash_tls13_free(server);
@@ -4627,7 +4652,7 @@ static void direct_server_crl_checks(X509 *leaf, X509 *root, EVP_PKEY *root_key,
     write_client_crl(out, root, root_key, NULL, now - 60, now + 60);
     assert(!fclose(out));
     bhash_tls13_session ticket = chain_handshake("direct issuer", root, leaf, key, "server.example.test",
-                                                 now, NULL, 1, 1, 17, path, 0);
+                                                 now, NULL, 1, 1, 17, &(struct server_status){.crl = path});
     assert(ticket && !unlink(path));
     bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
     unsigned char entropy[64];
@@ -4686,10 +4711,11 @@ static void client_crl_checks(X509 *leaf, X509 *issuer, X509 *root, EVP_PKEY *ro
             bhash_bio_free(output);
             bhash_tls13_session_free(ticket);
         }
-        const struct ca_locations policy = {.server_crl = path, .reject_server = cases[i].alert != 0};
+        const struct server_status status = {.crl = path, .alert = cases[i].alert};
+        const struct ca_locations policy = {.server_status = &status};
         certificate_peer_checks(leaf, issuer, root, client_leaf, 1, seed, 0, client_key, now, &policy);
         ticket = chain_handshake(cases[i].name, root, leaf, key, "server.example.test", now,
-                                 issuer, 1, !cases[i].alert, 17, path, cases[i].alert);
+                                 issuer, 1, !cases[i].alert, 17, &status);
         assert((ticket != 0) == !cases[i].alert);
     }
     assert(!unlink(path));
@@ -4756,6 +4782,72 @@ static void server_crl_checks(X509 *direct, X509 *server_leaf, const unsigned ch
     bhash_tls13_server_sessions_free(cache);
     assert(!unlink(path) && !unlink(bundle));
     puts("Bhash server mTLS CRL checks passed with both clients, including revocation and ticket expiry");
+}
+
+static void client_ocsp_checks(X509 *leaf, X509 *issuer, X509 *root, EVP_PKEY *root_key,
+                               EVP_PKEY *issuer_key, EVP_PKEY *key, const unsigned char seed[32],
+                               X509 *client_leaf, EVP_PKEY *client_key)
+{
+    char folder[] = "build/server-ocsp.XXXXXX";
+    assert(mkdtemp(folder));
+    char leaf_path[128], issuer_path[128], crl_path[128];
+    snprintf(leaf_path, sizeof(leaf_path), "%s/leaf.der", folder);
+    snprintf(issuer_path, sizeof(issuer_path), "%s/issuer.der", folder);
+    snprintf(crl_path, sizeof(crl_path), "%s/list.pem", folder);
+    const uintptr_t paths[] = {(uintptr_t)issuer_path, (uintptr_t)leaf_path};
+    const int revoked = SSL_R_SSLV3_ALERT_CERTIFICATE_REVOKED;
+    const int invalid = SSL_R_SSLV3_ALERT_BAD_CERTIFICATE;
+    enum { GOOD, LEAF_REVOKED, CA_REVOKED, MISSING_CA, MISSING_LEAF, UNKNOWN, STALE,
+           NO_EXPIRY, WRONG_CERT, WRONG_SIGNER, BOTH_GOOD, CRL_REVOKED, OCSP_REVOKED };
+    bhash_tls13_session ticket = 0;
+    for (int test = GOOD; test <= OCSP_REVOKED; test++) {
+        // OpenSSL signs each response with its current producedAt time.
+        time_t now = time(NULL);
+        write_client_ocsp(issuer_path, root, issuer, root, root_key,
+                          test == CA_REVOKED ? V_OCSP_CERTSTATUS_REVOKED : V_OCSP_CERTSTATUS_GOOD,
+                          now - 60, now + 300);
+        int result = test == LEAF_REVOKED || test == OCSP_REVOKED ? V_OCSP_CERTSTATUS_REVOKED :
+                     test == UNKNOWN ? V_OCSP_CERTSTATUS_UNKNOWN : V_OCSP_CERTSTATUS_GOOD;
+        time_t next = test == STALE ? now - 1 : test == NO_EXPIRY ? 0 : now + 60;
+        write_client_ocsp(leaf_path, issuer, test == WRONG_CERT ? client_leaf : leaf,
+                          test == WRONG_SIGNER ? client_leaf : issuer, test == WRONG_SIGNER ? client_key : issuer_key,
+                          result, now - 60, next);
+        struct server_status status = {
+            .ocsp = test == MISSING_CA ? paths + 1 : paths,
+            .count = test == MISSING_CA || test == MISSING_LEAF ? 1 : 2,
+            .alert = test == GOOD || test == BOTH_GOOD ? 0 :
+                     test == LEAF_REVOKED || test == CA_REVOKED || test >= CRL_REVOKED ? revoked : invalid
+        };
+        if (test >= BOTH_GOOD) {
+            FILE *out = fopen(crl_path, "w");
+            assert(out);
+            write_client_crl(out, root, root_key, NULL, now - 60, now + 300);
+            write_client_crl(out, issuer, issuer_key, test == CRL_REVOKED ? leaf : NULL, now - 60, now + 300);
+            assert(!fclose(out));
+            status.crl = crl_path;
+        }
+        if (ticket) {
+            // A changed response blocks resumption and 0-RTT before any bytes are sent.
+            bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
+            unsigned char entropy[64];
+            random_bytes(entropy, sizeof(entropy));
+            assert(input && output);
+            assert(!bhash_tls13_resume_early(ticket, (uintptr_t)entropy, input, output));
+            assert(!bhash_tls13_resume(ticket, (uintptr_t)entropy, input, output));
+            assert(!bhash_bio_pending(output));
+            bhash_tls13_session_free(ticket);
+            bhash_bio_free(input);
+            bhash_bio_free(output);
+        }
+        const struct ca_locations policy = {.server_status = &status};
+        now = time(NULL);
+        certificate_peer_checks(leaf, issuer, root, client_leaf, 1, seed, 0, client_key, now, &policy);
+        ticket = chain_handshake("server OCSP", root, leaf, key, "server.example.test", now,
+                                 issuer, 1, !status.alert, 17, &status);
+        assert((ticket != 0) == !status.alert);
+    }
+    assert(!unlink(crl_path) && !unlink(leaf_path) && !unlink(issuer_path) && !rmdir(folder));
+    puts("Bhash TLS 1.3 client OCSP passed with both servers, including CRL policy, tickets and 0-RTT");
 }
 
 static void server_ocsp_checks(X509 *direct, X509 *server_leaf, const unsigned char seed[32],
@@ -4925,6 +5017,8 @@ static void x509_server_checks(int native_only)
     X509 *rsa_client = make_cert(rsa_client_key, issuer, issuer_key, 74, now - 3600, now + 900, NULL, "clientAuth");
     certificate_peer_checks(leaf, issuer, anchor, rsa_client, 1, seed, 0, rsa_client_key, now, NULL);
     certificate_peer_checks(mixed, ed_issuer, anchor, mixed_client, 1, seed, 0, ed_client_key, now, NULL);
+    client_ocsp_checks(leaf, issuer, anchor, root_key, issuer_key, key, seed, rsa_client, rsa_client_key);
+    client_ocsp_checks(mixed, ed_issuer, anchor, root_key, ed_ca_key, key, seed, mixed_client, ed_client_key);
     direct_server_crl_checks(direct, anchor, root_key, key, now);
     client_crl_checks(leaf, issuer, anchor, root_key, issuer_key, key, seed, rsa_client, rsa_client_key, now);
     client_crl_checks(mixed, ed_issuer, anchor, root_key, ed_ca_key, key, seed, mixed_client, ed_client_key, now);

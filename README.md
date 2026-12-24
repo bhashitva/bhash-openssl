@@ -113,6 +113,40 @@ sending a ClientHello. Start a new authenticated connection with the
 current bundle. Use an absolute path if the working directory can change.
 [X.509 CRLs](https://www.rfc-editor.org/rfc/rfc5280.html#section-5)
 
+### Offline OCSP for server certificates
+
+Before the first handshake step, configure a fresh X.509 client with
+saved DER OCSP responses. This example covers a server certificate and
+one intermediate CA.
+
+```c
+const uintptr_t responses[] = {
+    (uintptr_t)"server-status.der",
+    (uintptr_t)"intermediate-status.der"
+};
+if (!bhash_tls13_client_set_server_ocsp_files(client, (uintptr_t)responses,
+        sizeof(responses) / sizeof(responses[0]))) {
+    bhash_tls13_free(client);
+    return 0;
+}
+```
+
+The client copies up to 32 UTF-8 paths and reads each response locally.
+Each file must be smaller than 64 KiB. Every non-root certificate needs
+current, authenticated good status with `nextUpdate`. The verifier checks
+the serial number and issuer hashes using SHA-1 or SHA-256 CertIDs. It
+accepts signatures from the issuer or an authorized, directly delegated
+OCSP signer with `ocsp-nocheck`. Revocation takes precedence over good
+status. Unknown status or missing usable coverage fails authentication.
+When CRLs are configured, both policies must pass.
+
+Refresh the local responses before connecting. Tickets expire by the
+earliest applicable certificate, responder, OCSP or CRL deadline. Before
+resuming, including mTLS and 0-RTT, the client rereads the files and
+checks their contents against the original responses. Changed or missing
+files require a fresh authenticated handshake. This API uses saved
+responses only. [OCSP response verification](https://www.rfc-editor.org/rfc/rfc6960.html#section-3.2)
+
 ### Client certificate authentication
 
 For mutual TLS, configure a fresh X.509 client before the first handshake step.

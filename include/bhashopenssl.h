@@ -484,6 +484,15 @@ bhash_tls13 bhash_tls13_new_x509_store(uintptr_t ca_file, uintptr_t ca_path, uin
  */
 int64_t bhash_tls13_client_set_server_crl_file(bhash_tls13 client, uintptr_t crl_file);
 /*
+ * Before the first step of a fresh X.509 client, supply 1 to 32 UTF-8 paths
+ * (an array of uintptr_t) to local DER OCSP responses. Every non-root
+ * certificate needs authenticated, current good status. If CRLs are also
+ * configured, both checks must pass. Paths are copied. Resumption checks
+ * the files again before sending any data. Returns 1 on success, 0 on failure.
+ */
+int64_t bhash_tls13_client_set_server_ocsp_files(bhash_tls13 client, uintptr_t response_files,
+                                                  int64_t response_count);
+/*
  * Configure a fresh X.509 client before its first step. Pass a leaf-first
  * array of bhash_tls13_der_certificate entries, followed by the issuing
  * intermediates. Omit the trust anchor. Each certificate is limited to 8192
