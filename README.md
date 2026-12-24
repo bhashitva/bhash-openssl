@@ -790,11 +790,14 @@ bhash-openssl cms -verify -binary -CAfile ca.pem -inform PEM -in signature.pem -
 ```
 
 Repeat `-signer` and `-inkey` to include multiple signatures in one message.
-The CLI pairs certificates and keys by their order. Use a CA bundle that
-trusts all the signers when verifying.
+The CLI pairs certificates and keys by their order. Use `-certfile` when
+signing to embed the PEM intermediate certificates needed by the signers.
+Use `-CAfile` to supply trusted roots when verifying. Embedded certificates
+and certificates supplied with `-certfile` during verification help build
+chains, and trust comes from the configured trust store.
 
 ```sh
-bhash-openssl cms -sign -binary -signer alice.pem -inkey alice.key -signer bob.pem -inkey bob.key -in message.bin -outform SMIME -out signed.eml
+bhash-openssl cms -sign -binary -signer alice.pem -inkey alice.key -signer bob.pem -inkey bob.key -certfile intermediates.pem -in message.bin -outform SMIME -out signed.eml
 bhash-openssl cms -verify -binary -CAfile signer-roots.pem -inform SMIME -in signed.eml -out verified.bin
 ```
 

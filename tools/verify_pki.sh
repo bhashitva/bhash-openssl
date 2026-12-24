@@ -225,15 +225,25 @@ trap 'rm -rf -- "$stage"' EXIT
     "$reference" req -new -key cms-recipient.key -subj '/CN=CMS Signer' -out cms-sign.csr
     printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \
         'extendedKeyUsage=emailProtection' > cms-sign.ext
-    "$reference" x509 -req -in cms-sign.csr -CA cms-sign-ca.pem -CAkey cms-unlisted.key \
-        -set_serial 1 -extfile cms-sign.ext -out cms-signer.pem
     "$reference" req -new -x509 -newkey rsa:2048 -noenc -keyout cms-sign-ca2.key \
         -subj '/CN=Second CMS Signing Root' -addext 'basicConstraints=critical,CA:TRUE' \
         -addext 'keyUsage=critical,keyCertSign,cRLSign' -out cms-sign-ca2.pem
     "$reference" req -new -key cms-wrong-rsa.key -subj '/CN=Second CMS Signer' -out cms-sign2.csr
-    "$reference" x509 -req -in cms-sign2.csr -CA cms-sign-ca2.pem -CAkey cms-sign-ca2.key \
+    printf '%s\n' 'basicConstraints=critical,CA:TRUE,pathlen:0' 'keyUsage=critical,keyCertSign,cRLSign' > cms-sign-issuer.ext
+    for issuer in cms-sign-issuer cms-sign-issuer2; do
+        "$reference" genrsa -out "$issuer.key" 2048
+        "$reference" req -new -key "$issuer.key" -subj "/CN=$issuer" -out "$issuer.csr"
+    done
+    "$reference" x509 -req -in cms-sign-issuer.csr -CA cms-sign-ca.pem -CAkey cms-unlisted.key \
+        -set_serial 1 -extfile cms-sign-issuer.ext -out cms-sign-issuer.pem
+    "$reference" x509 -req -in cms-sign-issuer2.csr -CA cms-sign-ca2.pem -CAkey cms-sign-ca2.key \
+        -set_serial 1 -extfile cms-sign-issuer.ext -out cms-sign-issuer2.pem
+    "$reference" x509 -req -in cms-sign.csr -CA cms-sign-issuer.pem -CAkey cms-sign-issuer.key \
+        -set_serial 1 -extfile cms-sign.ext -out cms-signer.pem
+    "$reference" x509 -req -in cms-sign2.csr -CA cms-sign-issuer2.pem -CAkey cms-sign-issuer2.key \
         -set_serial 1 -extfile cms-sign.ext -out cms-signer2.pem
     cat cms-sign-ca.pem cms-sign-ca2.pem > cms-sign-roots.pem
+    cat cms-sign-issuer2.pem cms-sign-issuer.pem > cms-sign-intermediates.pem
     signers=(-signer cms-signer2.pem -inkey cms-wrong-rsa.key -signer cms-signer.pem -inkey cms-recipient.key)
     cp cms.plain cms-sign.plain
     printf '\000\r\n' >> cms-sign.plain
@@ -245,13 +255,13 @@ trap 'rm -rf -- "$stage"' EXIT
             elif [[ $form != SMIME ]]; then content=(-content cms-sign.plain)
             fi
             base="cms-sign-$form-$mode"
-            "$pki" cms -sign -binary -md sha256 "${signers[@]}" \
+            "$pki" cms -sign -binary -md sha256 "${signers[@]}" -certfile cms-sign-intermediates.pem \
                 -in cms-sign.plain -outform "$form" -out "$base-bhash" "${signopt[@]}"
             "$reference" cms -verify -binary -CAfile cms-sign-roots.pem -inform "$form" \
                 -in "$base-bhash" -out "$base-openssl.dec" -signer "$base-verified.pem" "${content[@]}"
             cmp cms-sign.plain "$base-openssl.dec"
             [[ $(grep -c '^-----BEGIN CERTIFICATE-----' "$base-verified.pem") == 2 ]]
-            "$reference" cms -sign -binary -md sha256 "${signers[@]}" \
+            "$reference" cms -sign -binary -md sha256 "${signers[@]}" -certfile cms-sign-intermediates.pem \
                 -in cms-sign.plain -outform "$form" -out "$base-openssl" "${signopt[@]}"
             "$pki" cms -verify -binary -CAfile cms-sign-roots.pem -inform "$form" \
                 -in "$base-openssl" -out "$base-bhash.dec" "${content[@]}"
@@ -260,7 +270,8 @@ trap 'rm -rf -- "$stage"' EXIT
     done
     "$reference" cms -sign -binary -noattr -md sha256 -signer cms-signer.pem -inkey cms-recipient.key \
         -in cms-sign.plain -outform DER -out cms-sign-noattr.der
-    "$pki" cms -verify -CAfile cms-sign-ca.pem -in cms-sign-noattr.der -content cms-sign.plain -out cms-sign-noattr.dec
+    "$pki" cms -verify -CAfile cms-sign-ca.pem -certfile cms-sign-issuer.pem \
+        -in cms-sign-noattr.der -content cms-sign.plain -out cms-sign-noattr.dec
     cmp cms-sign.plain cms-sign-noattr.dec
     cp cms-sign.plain cms-sign-changed
     flip_byte cms-sign-changed 0
@@ -282,6 +293,21 @@ trap 'rm -rf -- "$stage"' EXIT
             exit 1
         fi
     done
+    cat cms-sign-issuer.pem cms-sign-ca2.pem > cms-sign-incomplete.pem
+    "$pki" cms -sign -binary "${signers[@]}" -certfile cms-sign-incomplete.pem \
+        -in cms-sign.plain -out cms-sign-incomplete.der
+    cat cms-sign-intermediates.pem cms-sign-ca2.pem > cms-sign-with-root.pem
+    "$pki" cms -sign -binary "${signers[@]}" -certfile cms-sign-with-root.pem \
+        -in cms-sign.plain -out cms-sign-with-root.der
+    if "$pki" cms -verify -CAfile cms-sign-roots.pem -in cms-sign-incomplete.der \
+           -content cms-sign.plain -out cms-sign-noattr.dec ||
+       "$pki" cms -verify -CAfile cms-sign-ca.pem -in cms-sign-with-root.der \
+           -content cms-sign.plain -out cms-sign-noattr.dec ||
+       "$pki" cms -sign "${signers[@]}" -certfile cms-sign.ext \
+           -in cms-sign.plain -out cms-sign-noattr.dec; then
+        echo 'Accepted a missing intermediate, an untrusted embedded root, or a malformed certfile' >&2
+        exit 1
+    fi
     if "$pki" cms -sign -in cms-sign.plain -out cms-sign-noattr.dec \
            -signer cms-signer.pem -inkey cms-recipient.key -signer cms-signer2.pem ||
        "$pki" cms -sign -in cms-sign.plain -out cms-sign-noattr.dec \
@@ -290,7 +316,7 @@ trap 'rm -rf -- "$stage"' EXIT
         exit 1
     fi
     cmp cms-sign.plain cms-sign-noattr.dec
-    echo 'Multiple RSA/SHA-256 CMS signers interoperated with OpenSSL in DER, PEM and S/MIME'
+    echo 'CMS signers with certfile intermediates interoperated with OpenSSL in DER, PEM and S/MIME'
 
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048

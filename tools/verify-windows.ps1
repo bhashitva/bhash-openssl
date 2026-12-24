@@ -302,16 +302,27 @@ try {
         '-out','cms-sign.csr')
     [IO.File]::WriteAllLines((Join-Path $stage 'cms-sign.ext'), @(
         'basicConstraints=critical,CA:FALSE','keyUsage=critical,digitalSignature','extendedKeyUsage=emailProtection'))
-    Invoke-Checked $OpenSsl @('x509','-req','-in','cms-sign.csr','-CA','cms-sign-ca.pem','-CAkey','cms-unlisted.key',
-        '-set_serial','1','-extfile','cms-sign.ext','-out','cms-signer.pem')
     Invoke-Checked $OpenSsl @('req','-new','-x509','-newkey','rsa:2048','-noenc','-keyout','cms-sign-ca2.key',
         '-subj','/CN=Second CMS Signing Root','-addext','basicConstraints=critical,CA:TRUE',
         '-addext','keyUsage=critical,keyCertSign,cRLSign','-out','cms-sign-ca2.pem')
     Invoke-Checked $OpenSsl @('req','-new','-key','cms-wrong-rsa.key','-subj','/CN=Second CMS Signer',
         '-out','cms-sign2.csr')
-    Invoke-Checked $OpenSsl @('x509','-req','-in','cms-sign2.csr','-CA','cms-sign-ca2.pem','-CAkey','cms-sign-ca2.key',
+    [IO.File]::WriteAllLines((Join-Path $stage 'cms-sign-issuer.ext'), @(
+        'basicConstraints=critical,CA:TRUE,pathlen:0','keyUsage=critical,keyCertSign,cRLSign'))
+    foreach ($issuer in 'cms-sign-issuer','cms-sign-issuer2') {
+        Invoke-Checked $OpenSsl @('genrsa','-out',"$issuer.key",'2048')
+        Invoke-Checked $OpenSsl @('req','-new','-key',"$issuer.key",'-subj',"/CN=$issuer",'-out',"$issuer.csr")
+    }
+    Invoke-Checked $OpenSsl @('x509','-req','-in','cms-sign-issuer.csr','-CA','cms-sign-ca.pem','-CAkey','cms-unlisted.key',
+        '-set_serial','1','-extfile','cms-sign-issuer.ext','-out','cms-sign-issuer.pem')
+    Invoke-Checked $OpenSsl @('x509','-req','-in','cms-sign-issuer2.csr','-CA','cms-sign-ca2.pem','-CAkey','cms-sign-ca2.key',
+        '-set_serial','1','-extfile','cms-sign-issuer.ext','-out','cms-sign-issuer2.pem')
+    Invoke-Checked $OpenSsl @('x509','-req','-in','cms-sign.csr','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
+        '-set_serial','1','-extfile','cms-sign.ext','-out','cms-signer.pem')
+    Invoke-Checked $OpenSsl @('x509','-req','-in','cms-sign2.csr','-CA','cms-sign-issuer2.pem','-CAkey','cms-sign-issuer2.key',
         '-set_serial','1','-extfile','cms-sign.ext','-out','cms-signer2.pem')
     Get-Content cms-sign-ca.pem,cms-sign-ca2.pem | Set-Content -Encoding ascii cms-sign-roots.pem
+    Get-Content cms-sign-issuer2.pem,cms-sign-issuer.pem | Set-Content -Encoding ascii cms-sign-intermediates.pem
     $signers = @('-signer','cms-signer2.pem','-inkey','cms-wrong-rsa.key','-signer','cms-signer.pem','-inkey','cms-recipient.key')
     $signedContent = [IO.File]::ReadAllBytes((Join-Path $stage 'cms.plain'))
     [IO.File]::WriteAllBytes((Join-Path $stage 'cms-sign.plain'), [byte[]]($signedContent + @(0,13,10)))
@@ -323,7 +334,8 @@ try {
             if ($mode -eq 'attached') { $signOptions = @('-nodetach') }
             elseif ($format -ne 'SMIME') { $contentOptions = @('-content','cms-sign.plain') }
             $base = "cms-sign-$format-$mode"
-            $sign = @('cms','-sign','-binary','-md','sha256','-in','cms-sign.plain','-outform',$format) + $signers + $signOptions
+            $sign = @('cms','-sign','-binary','-md','sha256','-in','cms-sign.plain','-outform',$format,
+                '-certfile','cms-sign-intermediates.pem') + $signers + $signOptions
             $verify = @('cms','-verify','-binary','-CAfile','cms-sign-roots.pem','-inform',$format) + $contentOptions
             Invoke-Checked $pki ($sign + @('-out',"$base-bhash"))
             Invoke-Checked $OpenSsl ($verify + @('-in',"$base-bhash",'-out',"$base-openssl.dec",'-signer',"$base-verified.pem"))
@@ -336,7 +348,7 @@ try {
     }
     Invoke-Checked $OpenSsl @('cms','-sign','-binary','-noattr','-md','sha256','-signer','cms-signer.pem',
         '-inkey','cms-recipient.key','-in','cms-sign.plain','-outform','DER','-out','cms-sign-noattr.der')
-    Invoke-Checked $pki @('cms','-verify','-CAfile','cms-sign-ca.pem','-in','cms-sign-noattr.der',
+    Invoke-Checked $pki @('cms','-verify','-CAfile','cms-sign-ca.pem','-certfile','cms-sign-issuer.pem','-in','cms-sign-noattr.der',
         '-content','cms-sign.plain','-out','cms-sign-noattr.dec')
     Assert-Condition ((Get-FileHash cms-sign-noattr.dec).Hash -eq $signedHash) 'CMS without signed attributes differed.'
     $changed = [IO.File]::ReadAllBytes((Join-Path $stage 'cms-sign.plain'))
@@ -355,12 +367,24 @@ try {
         & $pki cms -verify -CAfile $root -in cms-sign-DER-detached-openssl -content cms-sign.plain -out cms-sign-noattr.dec
         Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a CMS message with only one signer trusted.'
     }
+    Get-Content cms-sign-issuer.pem,cms-sign-ca2.pem | Set-Content -Encoding ascii cms-sign-incomplete.pem
+    Invoke-Checked $pki (@('cms','-sign','-binary','-certfile','cms-sign-incomplete.pem',
+        '-in','cms-sign.plain','-out','cms-sign-incomplete.der') + $signers)
+    Get-Content cms-sign-intermediates.pem,cms-sign-ca2.pem | Set-Content -Encoding ascii cms-sign-with-root.pem
+    Invoke-Checked $pki (@('cms','-sign','-binary','-certfile','cms-sign-with-root.pem',
+        '-in','cms-sign.plain','-out','cms-sign-with-root.der') + $signers)
+    & $pki cms -verify -CAfile cms-sign-roots.pem -in cms-sign-incomplete.der -content cms-sign.plain -out cms-sign-noattr.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a CMS chain with a missing intermediate.'
+    & $pki cms -verify -CAfile cms-sign-ca.pem -in cms-sign-with-root.der -content cms-sign.plain -out cms-sign-noattr.dec
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Trusted a root supplied by a CMS message.'
+    & $pki cms -sign -certfile cms-sign.ext -in cms-sign.plain -out cms-sign-noattr.dec @signers
+    Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a malformed CMS certfile.'
     & $pki cms -sign -in cms-sign.plain -out cms-sign-noattr.dec -signer cms-signer.pem -inkey cms-recipient.key -signer cms-signer2.pem
     Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a missing CMS signer key.'
     & $pki cms -sign -in cms-sign.plain -out cms-sign-noattr.dec -signer cms-signer.pem -inkey cms-recipient.key -signer cms-signer2.pem -inkey cms-recipient.key
     Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted a mismatched CMS signer key.'
     Assert-Condition ((Get-FileHash cms-sign-noattr.dec).Hash -eq $signedHash) 'CMS verification failure changed the output.'
-    'Windows multiple RSA/SHA-256 CMS signers interoperated with OpenSSL in DER, PEM and S/MIME'
+    'Windows CMS signers with certfile intermediates interoperated with OpenSSL in DER, PEM and S/MIME'
 
     Invoke-Checked $pki @('genrsa','-out','root.key','2048')
     Invoke-Checked $pki @('req','-new','-x509','-key','root.key','-subj','/CN=Windows Root','-out','root.pem')
