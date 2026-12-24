@@ -43,10 +43,15 @@ certificate signatures, dates, issuer and subject linkage, CA constraints,
 path length, key usage and extended key usage
 when applicable, and an exact case-insensitive DNS SAN. The CA must declare
 critical CA basic constraints and the certificate-signing key usage. The
-client rejects unsupported critical extensions and requires TLS
-`CertificateVerify` with `rsa_pss_rsae_sha256`. The profile uses 2048-, 3072-,
-or 4096-bit RSA keys with exponent 65537 and SHA-256 with RSA PKCS #1 v1.5
-certificate signatures. [X.509](https://www.rfc-editor.org/rfc/rfc5280.html) ·
+client rejects unsupported critical extensions. It checks TLS
+`CertificateVerify` with `ed25519` for Ed25519 leaves and
+`rsa_pss_rsae_sha256` for RSA leaves. RSA keys use exponent 65537 and
+2048, 3072 or 4096 bits. The client accepts Ed25519 leaves issued by RSA
+or Ed25519 CAs and verifies Ed25519 signatures across the chain. RSA
+certificate signatures use SHA-256 with PKCS #1 v1.5.
+[Ed25519 signatures](https://www.rfc-editor.org/rfc/rfc8032.html) ·
+[Ed25519 in X.509](https://www.rfc-editor.org/rfc/rfc8410.html) ·
+[X.509](https://www.rfc-editor.org/rfc/rfc5280.html) ·
 [DNS service identity](https://www.rfc-editor.org/rfc/rfc9525.html) ·
 [PKCS #1](https://www.rfc-editor.org/rfc/rfc8017.html)
 
@@ -74,7 +79,7 @@ and `/etc/ssl/certs`. Windows reads the current user and local machine
 `ROOT` stores and checks `Disallowed`. The library uses explicit paths
 instead of reading process environment overrides. The TLS certificate list
 is limited to 32 entries of at most 8 KiB each within the handshake limit.
-The existing RSA/SHA-256 TLS leaf profile still applies.
+The same RSA and Ed25519 server profiles apply to explicit and system trust.
 [OpenSSL trust locations](https://docs.openssl.org/3.5/man3/SSL_CTX_load_verify_locations/)
 
 ### Client certificate authentication
@@ -984,6 +989,8 @@ TLS shutdown. The X.509 test verifies the server against a generated CA and
 checks that OpenSSL rejects a mismatched hostname. The mutual TLS test checks
 that Bhash rejects a missing client certificate and reports the SHA-256
 fingerprint of the authenticated client certificate.
+The Bhash client verifies Ed25519 servers over loopback with both Bhash
+and OpenSSL, including RSA-issued and Ed25519-issued leaf certificates.
 The RSA-2048 server test uses both Bhash and OpenSSL clients over loopback.
 Each trusts only the root and receives the issuing intermediate from the server.
 The reverse test requires the Bhash client to authenticate to an OpenSSL
@@ -1040,7 +1047,9 @@ ServerHello split across TLS records, an altered authenticated record,
 and a wrong PSK. It also tests certificate handshakes with OpenSSL, including
 wrong names, wrong CA keys, invalid dates, missing DNS SAN, incompatible key
 purpose, and unsupported critical extensions. The fixtures are checked with
-OpenSSL's X.509 validator as well. The client authentication tests check
+OpenSSL's X.509 validator as well. Ed25519 client verification covers
+RSA-issued leaves, Ed25519 roots and mixed intermediate chains, as well as
+wrong hostnames, untrusted issuers and invalid signatures. The client authentication tests check
 the exact peer chain, a HelloRetryRequest, optional authentication, and
 rejection of missing credentials or an incomplete chain. The mTLS client
 tests check the OpenSSL server's peer certificate after ticket reuse and

@@ -597,6 +597,33 @@ try {
     Wait-Success $nativeServer
     "$version client rejected the wrong hostname and passed X.509 TLS 1.3 TCP loopback and close_notify"
 
+    $listener = Start-BhashListener $peer $stage (Join-Path $stage 'ed-bhash.port') 'x509'
+    $nativeServer = $listener.Process
+    Invoke-Checked $peer @('verify',"$($listener.Port)",'ed')
+    Wait-Success $nativeServer
+    'Windows Bhash client verified the Ed25519 Bhash server over TLS 1.3 loopback'
+
+    Invoke-Checked $OpenSsl @('req','-new','-x509','-newkey','ED25519','-noenc','-keyout','ed-root.key',
+        '-subj','/CN=Ed25519 Root','-addext','basicConstraints=critical,CA:TRUE',
+        '-addext','keyUsage=critical,keyCertSign','-days','1','-out','ed-root.pem')
+    Invoke-Checked $OpenSsl @('x509','-req','-in','server.csr','-CA','ed-root.pem','-CAkey','ed-root.key',
+        '-set_serial','12','-extfile','server.ext','-days','1','-outform','DER','-out','ed-server.der')
+    $launch.FilePath = $OpenSsl
+    $launch.RedirectStandardOutput = Join-Path $stage 'server.log'
+    $launch.RedirectStandardError = Join-Path $stage 'server.err'
+    foreach ($mode in 'fixture','signed') {
+        $certificate = if ($mode -eq 'fixture') { 'server.der' } else { 'ed-server.der' }
+        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
+            '-ciphersuites','TLS_CHACHA20_POLY1305_SHA256','-cert',$certificate,'-certform','DER',
+            '-key','server-key.der','-keyform','DER')
+        $referenceServer = Start-Process @launch
+        Wait-OpenSslListener $referenceServer $port
+        Invoke-Checked $peer @('verify',"$port",$mode)
+        if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+        $referenceServer.WaitForExit()
+    }
+    "Windows Bhash client verified RSA-issued and Ed25519-issued Ed25519 leaves on OpenSSL $version"
+
     Invoke-Checked $OpenSsl @('req','-new','-key','cms-recipient.key','-subj','/CN=server.example.test','-out','tls.csr')
     Invoke-Checked $OpenSsl @('x509','-req','-in','tls.csr','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
         '-set_serial','10','-extfile','server.ext','-sha256','-days','1','-out','tls.pem')
@@ -606,9 +633,6 @@ try {
     Get-Content cms-sign-issuer.pem,cms-sign-ca.pem | Set-Content -Encoding ascii tls-chain.pem
     $serverArguments = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
         '-ciphersuites','TLS_CHACHA20_POLY1305_SHA256','-cert','tls.pem','-key','cms-recipient.key')
-    $launch.FilePath = $OpenSsl
-    $launch.RedirectStandardOutput = Join-Path $stage 'server.log'
-    $launch.RedirectStandardError = Join-Path $stage 'server.err'
     foreach ($mode in 'bundle','directory','wrong','native','missing') {
         $launch.ArgumentList = $serverArguments
         if ($mode -ne 'missing') { $launch.ArgumentList += @('-cert_chain','tls-chain.pem') }

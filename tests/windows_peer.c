@@ -280,6 +280,10 @@ _Noreturn void bhash_windows_peer_start(void)
             const char *dns = mode == L'w' ? "wrong.example.test" : "server.example.test";
             size_t dns_length = mode == L'w' ? sizeof("wrong.example.test") - 1 : sizeof("server.example.test") - 1;
             const char *file = mode == L'n' || mode == L'd' ? NULL : "cms-sign-ca.pem";
+            if (mode == L'e' || mode == L'f')
+                file = "root.pem";
+            if (mode == L's')
+                file = "ed-root.pem";
             const char *directory = mode == L'd' ? "tls-roots" : NULL;
             connection = bhash_tls13_new_x509_store((uintptr_t)file, (uintptr_t)directory,
                 (uintptr_t)dns, dns_length, unix_time(), (uintptr_t)entropy, bio, bio, 0);
@@ -365,7 +369,7 @@ _Noreturn void bhash_windows_peer_start(void)
         read_prefix(connection, "ping", 4, stop);
         static const char reply[] = "windows-bhash-server\n";
         send_message(connection, reply, sizeof(reply) - 1, stop);
-    } else if (native_client || mode == L'r') {
+    } else if (native_client || mode == L'r' || mode == L'e') {
         send_message(connection, "ping", 4, stop);
         read_prefix(connection, "windows-bhash-server", 20, stop);
     } else {

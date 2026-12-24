@@ -4143,7 +4143,7 @@ static void transfer_bhash(bhash_bio output, bhash_bio input)
     }
 }
 
-static void rsa_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509 *client_leaf,
+static void certificate_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509 *client_leaf,
                             const unsigned char *key, int key_length, EVP_PKEY *client_key, time_t now)
 {
     unsigned char *leaf_der = NULL, *issuer_der = NULL, *anchor_der = NULL, *client_der = NULL;
@@ -4167,8 +4167,11 @@ static void rsa_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509 *client
         bhash_bio si = bhash_bio_new(), so = bhash_bio_new(), ci = bhash_bio_new(), co = bhash_bio_new();
         assert(si && so && ci && co);
         random_bytes(entropy, sizeof(entropy));
-        bhash_tls13 server = bhash_tls13_server_new_x509_rsa((uintptr_t)chain, 2, (uintptr_t)key,
-            key_length, (uintptr_t)entropy, si, so);
+        bhash_tls13 server = key_length
+            ? bhash_tls13_server_new_x509_rsa((uintptr_t)chain, 2, (uintptr_t)key,
+                key_length, (uintptr_t)entropy, si, so)
+            : bhash_tls13_server_new_x509((uintptr_t)chain, 2, (uintptr_t)key,
+                (uintptr_t)entropy, si, so);
         assert(server);
         random_bytes(entropy, sizeof(entropy));
         bhash_tls13 client;
@@ -4196,7 +4199,7 @@ static void rsa_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509 *client
             transfer_bhash(so, ci);
             int64_t client_status = bhash_tls13_step(client);
             if (client_status < 0)
-                fprintf(stderr, "RSA peer round %d step %d failed on the client\n", round, step);
+                fprintf(stderr, "Certificate peer round %d step %d failed on the client\n", round, step);
             assert(client_status >= 0);
             if (server_status == 1 && client_status == 1)
                 break;
@@ -4208,7 +4211,7 @@ static void rsa_peer_checks(X509 *leaf, X509 *issuer, X509 *anchor, X509 *client
             assert(bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
             assert(memcmp(observed, fingerprint, sizeof(fingerprint)) == 0);
         }
-        const unsigned char message[] = "RSA-PSS handshake";
+        const unsigned char message[] = "Certificate handshake";
         unsigned char received[sizeof(message)];
         assert(bhash_tls13_write(client, (uintptr_t)message, sizeof(message)) == sizeof(message));
         transfer_bhash(co, si);
@@ -4266,7 +4269,7 @@ static void rsa_server_checks(X509 *issuer, X509 *anchor, EVP_PKEY *issuer_key, 
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_RETRY, 0);
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_SIGNATURE, 0);
     x509_server_handshake(leaf, issuer, anchor, pkcs1, size, X509_SERVER_NO_CERT_SIGNATURE, 0);
-    rsa_peer_checks(leaf, issuer, anchor, client_leaf, pkcs8, wrapped_size, client_key, now);
+    certificate_peer_checks(leaf, issuer, anchor, client_leaf, pkcs8, wrapped_size, client_key, now);
     OPENSSL_clear_free(pkcs1, size);
     OPENSSL_clear_free(pkcs8, wrapped_size);
     OPENSSL_clear_free(wrong_key, wrong_size);
@@ -4320,6 +4323,31 @@ static void x509_server_checks(int native_only)
     x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_OK, 0);
     x509_server_handshake(direct, NULL, anchor, seed, 0, X509_SERVER_RETRY, 0);
     rsa_server_checks(issuer, anchor, issuer_key, root_key, now);
+    X509 *client_leaf = make_cert(issuer_key, anchor, root_key, 65, now - 3600, now + 3600,
+                                  NULL, "clientAuth");
+    certificate_peer_checks(leaf, issuer, anchor, client_leaf, seed, 0, issuer_key, now);
+    X509_free(client_leaf);
+    const char *dns = "server.example.test";
+    cert_chain_handshake("Ed25519 leaf with RSA issuer", anchor, leaf, key, dns, now, issuer, 0, 1, 17);
+    cert_chain_handshake("Ed25519 root and leaf", ed_anchor, ed_leaf, key, dns, now, NULL, 0, 1, 17);
+    X509 *ed_issuer = make_cert(ed_ca_key, anchor, root_key, 66, now - 7200, now + 7200, NULL, NULL);
+    assert(X509_set_subject_name(ed_issuer, X509_get_subject_name(issuer)) == 1);
+    replace_extension(ed_issuer, anchor, NID_basic_constraints, "critical,CA:TRUE,pathlen:0");
+    replace_extension(ed_issuer, anchor, NID_key_usage, "critical,keyCertSign");
+    assert(X509_sign(ed_issuer, root_key, EVP_sha256()) > 0);
+    X509 *mixed = make_cert(key, ed_issuer, ed_ca_key, 67, now - 3600, now + 3600, san, "serverAuth");
+    cert_chain_handshake("Ed25519 intermediate under RSA root", anchor, mixed, key, dns,
+                         now, ed_issuer, 0, 1, 17);
+    X509_free(mixed);
+    X509_free(ed_issuer);
+    cert_chain_handshake("Ed25519 hostname mismatch", anchor, direct, key, "wrong.example.test",
+                         now, NULL, 0, 0, 17);
+    cert_chain_handshake("Ed25519 untrusted chain", untrusted, leaf, key, dns, now, issuer, 0, 0, 17);
+    X509 *invalid = X509_dup(ed_leaf);
+    assert(invalid && X509_sign(invalid, key, NULL) > 0);
+    cert_chain_handshake("Ed25519 invalid issuer signature", ed_anchor, invalid, key, dns, now, NULL, 0, 0, 17);
+    X509_free(invalid);
+    puts("Bhash TLS 1.3 Ed25519 verification passed with Bhash and OpenSSL servers");
     if (native_only) {
         tcp_bio_checks();
         tcp_nonblocking_bio_checks();
