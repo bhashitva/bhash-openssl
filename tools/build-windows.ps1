@@ -59,7 +59,7 @@ try {
         }
         Invoke-Native $linker ($link + @('/entry:bhash_windows_smoke_start',"/out:$directory/smoke.exe",
             "$directory/smoke.obj","$directory/windows_smoke_start.obj","$directory/bhashopenssl.lib") + $libraries)
-        Invoke-Native $linker ($link + @('/entry:bhash_windows_peer_start',"/out:$directory/peer.exe",
+        Invoke-Native $linker ($link + @('/entry:bhash_windows_peer_start',"/out:$directory/peer.exe","/map:$directory/peer.map",
             "$directory/windows_peer.obj","$directory/bhashopenssl.lib") + $libraries)
         Invoke-Native $linker ($link + @('/entry:bhash_windows_reference_start',"/out:$directory/reference.exe",
             "$directory/windows_reference.obj","$directory/bhashopenssl.lib") + $libraries)

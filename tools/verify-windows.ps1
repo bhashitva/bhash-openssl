@@ -634,7 +634,12 @@ try {
         Wait-OpenSslListener $referenceServer $port
         $clientMode = if ($mode -eq 'good-staple') { 'keep-staple' } elseif ($mode -like '*-staple') { 'judge-staple' } else { $mode }
         "Windows TLS 1.3 client fixture $mode"
-        Invoke-Checked $peer @('verify',"$port",$clientMode)
+        try {
+            Invoke-Checked $peer @('verify',"$port",$clientMode)
+        } catch {
+            Get-Content (Join-Path $output 'peer.map') | Select-String ' 0001:' | ForEach-Object { $_.Line.Trim().Split(' ',[StringSplitOptions]::RemoveEmptyEntries)[0..2] -join " " }
+            throw
+        }
         if (!$referenceServer.HasExited) { $referenceServer.Kill() }
         $referenceServer.WaitForExit()
     }
