@@ -227,6 +227,14 @@ trap 'rm -rf -- "$stage"' EXIT
         'extendedKeyUsage=emailProtection' > cms-sign.ext
     "$reference" x509 -req -in cms-sign.csr -CA cms-sign-ca.pem -CAkey cms-unlisted.key \
         -set_serial 1 -extfile cms-sign.ext -out cms-signer.pem
+    "$reference" req -new -x509 -newkey rsa:2048 -noenc -keyout cms-sign-ca2.key \
+        -subj '/CN=Second CMS Signing Root' -addext 'basicConstraints=critical,CA:TRUE' \
+        -addext 'keyUsage=critical,keyCertSign,cRLSign' -out cms-sign-ca2.pem
+    "$reference" req -new -key cms-wrong-rsa.key -subj '/CN=Second CMS Signer' -out cms-sign2.csr
+    "$reference" x509 -req -in cms-sign2.csr -CA cms-sign-ca2.pem -CAkey cms-sign-ca2.key \
+        -set_serial 1 -extfile cms-sign.ext -out cms-signer2.pem
+    cat cms-sign-ca.pem cms-sign-ca2.pem > cms-sign-roots.pem
+    signers=(-signer cms-signer2.pem -inkey cms-wrong-rsa.key -signer cms-signer.pem -inkey cms-recipient.key)
     cp cms.plain cms-sign.plain
     printf '\000\r\n' >> cms-sign.plain
     for form in DER PEM SMIME; do
@@ -237,14 +245,15 @@ trap 'rm -rf -- "$stage"' EXIT
             elif [[ $form != SMIME ]]; then content=(-content cms-sign.plain)
             fi
             base="cms-sign-$form-$mode"
-            "$pki" cms -sign -binary -md sha256 -signer cms-signer.pem -inkey cms-recipient.key \
+            "$pki" cms -sign -binary -md sha256 "${signers[@]}" \
                 -in cms-sign.plain -outform "$form" -out "$base-bhash" "${signopt[@]}"
-            "$reference" cms -verify -binary -CAfile cms-sign-ca.pem -inform "$form" \
-                -in "$base-bhash" -out "$base-openssl.dec" "${content[@]}"
+            "$reference" cms -verify -binary -CAfile cms-sign-roots.pem -inform "$form" \
+                -in "$base-bhash" -out "$base-openssl.dec" -signer "$base-verified.pem" "${content[@]}"
             cmp cms-sign.plain "$base-openssl.dec"
-            "$reference" cms -sign -binary -md sha256 -signer cms-signer.pem -inkey cms-recipient.key \
+            [[ $(grep -c '^-----BEGIN CERTIFICATE-----' "$base-verified.pem") == 2 ]]
+            "$reference" cms -sign -binary -md sha256 "${signers[@]}" \
                 -in cms-sign.plain -outform "$form" -out "$base-openssl" "${signopt[@]}"
-            "$pki" cms -verify -binary -CAfile cms-sign-ca.pem -inform "$form" \
+            "$pki" cms -verify -binary -CAfile cms-sign-roots.pem -inform "$form" \
                 -in "$base-openssl" -out "$base-bhash.dec" "${content[@]}"
             cmp cms-sign.plain "$base-bhash.dec"
         done
@@ -257,17 +266,31 @@ trap 'rm -rf -- "$stage"' EXIT
     flip_byte cms-sign-changed 0
     cp cms-sign-DER-detached-openssl cms-sign-bad.der
     flip_byte cms-sign-bad.der "$(($(stat -c %s cms-sign-bad.der) - 1))"
-    if "$pki" cms -verify -CAfile cms-sign-ca.pem -in cms-sign-bad.der \
+    if "$pki" cms -verify -CAfile cms-sign-roots.pem -in cms-sign-bad.der \
            -content cms-sign.plain -out cms-sign-noattr.dec ||
-       "$pki" cms -verify -CAfile cms-sign-ca.pem -in cms-sign-DER-detached-openssl \
-           -content cms-sign-changed -out cms-sign-noattr.dec ||
-       "$pki" cms -verify -CAfile cms-recipient.pem -in cms-sign-DER-detached-openssl \
-           -content cms-sign.plain -out cms-sign-noattr.dec; then
+       "$pki" cms -verify -noverify -in cms-sign-bad.der \
+           -content cms-sign.plain -out cms-sign-noattr.dec ||
+       "$pki" cms -verify -CAfile cms-sign-roots.pem -in cms-sign-DER-detached-openssl \
+           -content cms-sign-changed -out cms-sign-noattr.dec; then
         echo 'Accepted a bad CMS signature, changed content, or untrusted signer' >&2
         exit 1
     fi
+    for root in cms-sign-ca.pem cms-sign-ca2.pem; do
+        if "$pki" cms -verify -CAfile "$root" -in cms-sign-DER-detached-openssl \
+            -content cms-sign.plain -out cms-sign-noattr.dec; then
+            echo 'Accepted a CMS message with only one signer trusted' >&2
+            exit 1
+        fi
+    done
+    if "$pki" cms -sign -in cms-sign.plain -out cms-sign-noattr.dec \
+           -signer cms-signer.pem -inkey cms-recipient.key -signer cms-signer2.pem ||
+       "$pki" cms -sign -in cms-sign.plain -out cms-sign-noattr.dec \
+           -signer cms-signer.pem -inkey cms-recipient.key -signer cms-signer2.pem -inkey cms-recipient.key; then
+        echo 'Accepted a missing or mismatched CMS signer key' >&2
+        exit 1
+    fi
     cmp cms-sign.plain cms-sign-noattr.dec
-    echo 'RSA/SHA-256 CMS signatures interoperated with OpenSSL in DER, PEM and S/MIME'
+    echo 'Multiple RSA/SHA-256 CMS signers interoperated with OpenSSL in DER, PEM and S/MIME'
 
     for name in root intermediate server; do
         "$pki" genrsa -out "$name.key" 2048

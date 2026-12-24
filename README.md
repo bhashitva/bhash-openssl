@@ -789,16 +789,25 @@ bhash-openssl cms -sign -binary -signer signer.pem -inkey signer.key -in message
 bhash-openssl cms -verify -binary -CAfile ca.pem -inform PEM -in signature.pem -content message.bin -out verified.bin
 ```
 
+Repeat `-signer` and `-inkey` to include multiple signatures in one message.
+The CLI pairs certificates and keys by their order. Use a CA bundle that
+trusts all the signers when verifying.
+
+```sh
+bhash-openssl cms -sign -binary -signer alice.pem -inkey alice.key -signer bob.pem -inkey bob.key -in message.bin -outform SMIME -out signed.eml
+bhash-openssl cms -verify -binary -CAfile signer-roots.pem -inform SMIME -in signed.eml -out verified.bin
+```
+
 Signatures are detached by default. Supply `-content` when verifying detached
 DER or PEM. Detached S/MIME uses a `multipart/signed` message with the original
 content in its first part. Use `-nodetach` to embed the content in SignedData.
 For byte-for-byte exchange, use `-binary` with OpenSSL as well.
 [OpenSSL CMS documentation](https://docs.openssl.org/3.5/man1/openssl-cms/)
 
-The profile supports one signer and up to 8 MiB of signed content. It accepts
+The profile supports up to 16 signers and 8 MiB of signed content. It accepts
 OpenSSL's SHA-256 signed attributes and signatures made with `-noattr`.
-Verification checks the certificate chain unless you explicitly use
-`-noverify` for a signature-only check.
+Verification checks every signature and every signer's certificate chain.
+Use `-noverify` to check all signatures without checking certificate trust.
 
 ## Windows x86-64
 
