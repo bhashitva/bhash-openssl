@@ -50,8 +50,8 @@ TLS 1.3 suites or the default suite list. The client ALPN list is limited to
 ### TLS 1.3 hybrid key exchange
 
 For a certificate-authenticated connection, call
-`SSL_CTX_set1_groups_list(ctx, "SecP256r1MLKEM768")` or select
-`"X25519MLKEM768"` on both endpoints before creating their `SSL` objects.
+`SSL_CTX_set1_groups_list(ctx, "SecP384r1MLKEM1024")` or select one of
+the other groups below on both endpoints before creating their `SSL` objects.
 The default is X25519. The selected hybrid group must appear in the first
 ClientHello with a complete key share.
 
@@ -59,8 +59,11 @@ ClientHello with a complete key share.
 | --- | ---: | ---: | --- |
 | SecP256r1MLKEM768 (4587) | 1249 bytes | 1153 bytes | P-256 ECDH, ML-KEM-768 |
 | X25519MLKEM768 (4588) | 1216 bytes | 1120 bytes | ML-KEM-768, X25519 |
+| SecP384r1MLKEM1024 (4589) | 1665 bytes | 1665 bytes | P-384 ECDH, ML-KEM-1024 |
 
-For P-256, native clients use `bhash_tls13_new_x509_secp256r1mlkem768` and
+For P-384, native clients use `bhash_tls13_new_x509_secp384r1mlkem1024` and
+servers call `bhash_tls13_server_use_secp384r1mlkem1024` before their first
+handshake step. For P-256, native clients use `bhash_tls13_new_x509_secp256r1mlkem768` and
 servers call `bhash_tls13_server_use_secp256r1mlkem768` before their first
 handshake step. For X25519, use `bhash_tls13_new_x509_hybrid` and
 `bhash_tls13_server_use_x25519mlkem768`. Both client constructors take a CA
@@ -70,9 +73,11 @@ after completion for the IANA group number.
 The hybrid profiles cover full TLS 1.3 handshakes with the initial
 key share. They exclude PSK, session resumption, HelloRetryRequest and QUIC.
 
-The ML-KEM and Keccak routines are adapted from
+The ML-KEM-768 and Keccak routines are adapted from
 [bhash-pqc at 9a276cf](https://github.com/bhashitva/bhash-pqc/tree/9a276cf609468c8be716cc066e3ae97de26683e7/src).
-The port uses explicit workspace buffers, OS randomness and secret cleanup.
+ML-KEM-1024 shares those routines with the FIPS 203 parameters for four
+polynomials and 11-bit and 5-bit ciphertext compression. The port uses
+explicit workspace buffers, OS randomness and secret cleanup.
 The upstream code is a reference implementation. The port has interoperability
 tests and still needs independent timing and secret-handling review before
 deployment. [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) ·

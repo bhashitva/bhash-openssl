@@ -14,6 +14,7 @@ typedef uintptr_t bhash_tls13;
 #define BHASH_TLS13_X25519 29
 #define BHASH_TLS13_X25519MLKEM768 4588
 #define BHASH_TLS13_SECP256R1MLKEM768 4587
+#define BHASH_TLS13_SECP384R1MLKEM1024 4589
 typedef uintptr_t bhash_tls12;
 typedef uintptr_t bhash_dtls12;
 typedef uintptr_t bhash_quic;
@@ -873,6 +874,9 @@ int64_t bhash_tls13_server_use_x25519mlkem768(bhash_tls13 server);
 bhash_tls13 bhash_tls13_new_x509_secp256r1mlkem768(uintptr_t file, uintptr_t directory,
     uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output);
 int64_t bhash_tls13_server_use_secp256r1mlkem768(bhash_tls13 server);
+bhash_tls13 bhash_tls13_new_x509_secp384r1mlkem1024(uintptr_t file, uintptr_t directory,
+    uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output);
+int64_t bhash_tls13_server_use_secp384r1mlkem1024(bhash_tls13 server);
 int64_t bhash_tls13_get_group(bhash_tls13 connection);
 
 #ifdef __cplusplus

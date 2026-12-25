@@ -105,6 +105,7 @@ static void transfer(bhash_bio source, bhash_bio dest, int corrupt) {
 static unsigned char *hybrid_share(unsigned char *wire, int64_t size, int server, int group) {
     int length = server ? 1120 : 1216;
     if (group == BHASH_TLS13_SECP256R1MLKEM768) length += 33;
+    if (group == BHASH_TLS13_SECP384R1MLKEM1024) length = 1665;
     for (int i = 5; i + 4 + length <= size; i++) {
         if (wire[i] == group / 256 && wire[i+1] == group % 256 && wire[i+2] == length / 256 &&
             wire[i+3] == length % 256) return wire + i + 4;
@@ -113,8 +114,21 @@ static unsigned char *hybrid_share(unsigned char *wire, int64_t size, int server
 }
 
 static void check_hybrid(int group) {
-    int p256 = group == BHASH_TLS13_SECP256R1MLKEM768;
-    int kem_offset = p256 ? 65 : 0;
+    int kem_offset = 0;
+    const char *name_group = "X25519MLKEM768";
+    bhash_tls13 (*create)(uintptr_t, uintptr_t, uintptr_t, int64_t, bhash_bio, bhash_bio) = bhash_tls13_new_x509_hybrid;
+    int64_t (*select_group)(bhash_tls13) = bhash_tls13_server_use_x25519mlkem768;
+    if (group == BHASH_TLS13_SECP256R1MLKEM768) {
+        kem_offset = 65;
+        name_group = "SecP256r1MLKEM768";
+        create = bhash_tls13_new_x509_secp256r1mlkem768;
+        select_group = bhash_tls13_server_use_secp256r1mlkem768;
+    } else if (group == BHASH_TLS13_SECP384R1MLKEM1024) {
+        kem_offset = 97;
+        name_group = "SecP384r1MLKEM1024";
+        create = bhash_tls13_new_x509_secp384r1mlkem1024;
+        select_group = bhash_tls13_server_use_secp384r1mlkem1024;
+    }
     unsigned char leaf[8192], issuer[8192], key[8192], wire[8192];
     bhash_tls13_der_certificate chain[] = {
         {(uintptr_t)leaf, fixture("compat-leaf.der", leaf, sizeof(leaf))},
@@ -124,47 +138,49 @@ static void check_hybrid(int group) {
     bhash_pem pem = bhash_pem_read(view);
     assert(pem);
     const char name[] = "server.example.test";
-    for (int mode = 0; mode < (p256 ? 9 : 5); ++mode) {
+    for (int mode = 0; mode < (kem_offset ? 11 : 5); ++mode) {
         bhash_bio ci = bhash_bio_new(), co = bhash_bio_new();
         bhash_bio si = bhash_bio_new(), so = bhash_bio_new();
         // Fixed test-only server entropy. The client and encapsulation use OS randomness.
         unsigned char entropy[64] = {1};
         entropy[32] = 3;
-        bhash_tls13 client = (p256 ? bhash_tls13_new_x509_secp256r1mlkem768 : bhash_tls13_new_x509_hybrid)(
+        bhash_tls13 client = create(
             (uintptr_t)"compat-ca.pem", 0,
             (uintptr_t)name, sizeof(name)-1, ci, co);
         bhash_tls13 server = bhash_tls13_server_new_x509_p256((uintptr_t)chain, 2, bhash_pem_data(pem),
             bhash_pem_length(pem), (uintptr_t)entropy, si, so);
         assert(client && server && !bhash_tls13_get_group(client));
         if (mode != 4) {
-            assert((p256 ? bhash_tls13_server_use_secp256r1mlkem768 : bhash_tls13_server_use_x25519mlkem768)(server));
+            assert(select_group(server));
         }
         int64_t size = bhash_bio_read(co, (uintptr_t)wire, sizeof(wire));
         unsigned char *share = hybrid_share(wire, size, 0, group);
         assert(share);
-        if (p256) assert(share[0] == 4);
+        if (kem_offset) assert(share[0] == 4);
         if (mode == 1) { // Noncanonical ML-KEM coefficient
             share[kem_offset] = 255;
             share[kem_offset + 1] |= 15;
         }
         if (mode == 2) {
-            if (p256) memset(share + 1, 0, 64); // Off-curve coordinates
+            if (kem_offset) memset(share + 1, 0, kem_offset - 1); // Off-curve coordinates
             else memset(share + 1184, 0, 32);
         }
         if (mode == 5) share[0] = 2; // Compressed point
         if (mode == 6) share[-1]--; // Incorrect share length
+        if (mode == 9) memset(share + 1, 255, (kem_offset - 1)/2); // x >= p
+        if (mode == 10) share[0] = 0; // Infinity
         assert(bhash_bio_write(si, (uintptr_t)wire, size) == size);
         int64_t result = bhash_tls13_step(server);
-        if (mode == 1 || mode == 2 || mode == 4 || mode == 5 || mode == 6) {
+        if (mode == 1 || mode == 2 || mode == 4 || mode == 5 || mode == 6 || mode == 9 || mode == 10) {
             assert(result == -1 && !bhash_tls13_get_group(server));
         } else {
             assert(result == 0);
             size = bhash_bio_read(so, (uintptr_t)wire, sizeof(wire));
             share = hybrid_share(wire, size, 1, group);
             assert(share);
-            if (p256) assert(share[0] == 4);
+            if (kem_offset) assert(share[0] == 4);
             if (mode == 3) share[kem_offset] ^= 1;
-            if (mode == 7) memset(share + 1, 0, 64);
+            if (mode == 7) memset(share + 1, 0, kem_offset - 1);
             if (mode == 8) share[-1]--;
             assert(bhash_bio_write(ci, (uintptr_t)wire, size) == size);
             result = bhash_tls13_step(client);
@@ -192,12 +208,13 @@ static void check_hybrid(int group) {
     bhash_pem_free(pem);
     bhash_bio_free(view);
     printf("%s native handshake, key validation and rejection tests passed\n",
-           p256 ? "SecP256r1MLKEM768" : "X25519MLKEM768");
+           name_group);
 }
 
 void hybrid_native_test(void) {
     check_hybrid(BHASH_TLS13_X25519MLKEM768);
     check_hybrid(BHASH_TLS13_SECP256R1MLKEM768);
+    check_hybrid(BHASH_TLS13_SECP384R1MLKEM1024);
 }
 
 void tls12_native_test(void) {
