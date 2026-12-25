@@ -1,5 +1,6 @@
 #include <openssl/ssl.h>
 #include <openssl/pem.h>
+#include <openssl/err.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -63,7 +63,7 @@ try {
         Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',
             '-fuse-ld=lld','-Icompat/include','-Iinclude','tests/openssl_compat.c','tests/openssl_compat_tcp.c',
             "$directory/bhashopenssl-compat.lib",'-o',"$directory/compat.exe",
-            'kernel32.lib','bcrypt.lib','ws2_32.lib','advapi32.lib','crypt32.lib','shell32.lib')
+            '-Xlinker',"/libpath:$SdkLib",'-lkernel32','-lbcrypt','-lws2_32','-ladvapi32','-lcrypt32','-lshell32')
         foreach ($test in @('smoke','windows_smoke_start','windows_peer','windows_reference')) {
             Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
                 '-ffreestanding','-fno-builtin','-fno-stack-protector','-Iinclude',
