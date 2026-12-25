@@ -14,6 +14,8 @@ extern "C" {
 #define SSL_FILETYPE_ASN1 X509_FILETYPE_ASN1
 #define SSL_VERIFY_NONE 0
 #define SSL_VERIFY_PEER 1
+#define SSL_VERIFY_FAIL_IF_NO_PEER_CERT 2
+#define SSL_VERIFY_CLIENT_ONCE 4
 #define SSL_ERROR_NONE 0
 #define SSL_ERROR_SSL 1
 #define SSL_ERROR_WANT_READ 2
@@ -44,6 +46,8 @@ int SSL_CTX_set_max_proto_version(SSL_CTX *ctx, int version);
 int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *suites);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
 int SSL_CTX_get_verify_mode(const SSL_CTX *ctx);
+void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth);
+int SSL_CTX_get_verify_depth(const SSL_CTX *ctx);
 int SSL_CTX_load_verify_locations(SSL_CTX *ctx, const char *file, const char *directory);
 int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
 int SSL_CTX_use_certificate(SSL_CTX *ctx, X509 *cert);
@@ -59,6 +63,10 @@ int SSL_select_next_proto(unsigned char **out, unsigned char *outlen,
 
 SSL *SSL_new(SSL_CTX *ctx);
 void SSL_free(SSL *ssl);
+void SSL_set_verify(SSL *ssl, int mode, SSL_verify_cb callback);
+int SSL_get_verify_mode(const SSL *ssl);
+void SSL_set_verify_depth(SSL *ssl, int depth);
+int SSL_get_verify_depth(const SSL *ssl);
 void SSL_set_bio(SSL *ssl, BIO *read_bio, BIO *write_bio);
 BIO *SSL_get_rbio(const SSL *ssl);
 BIO *SSL_get_wbio(const SSL *ssl);

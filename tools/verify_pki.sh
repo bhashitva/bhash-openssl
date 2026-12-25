@@ -222,6 +222,20 @@ trap 'rm -rf -- "$stage"' EXIT
     cp cli-server.pem compat-chain.pem
     cp cli-server.key compat-key.pem
     cp cli-ca.pem compat-ca.pem
+    cp cli-client.key compat-client.key
+    "$reference" req -new -x509 -newkey rsa:2048 -noenc -subj /CN=Untrusted-CA -days 1 \
+        -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' \
+        -keyout compat-other.key -out compat-other.pem
+    "$reference" req -new -newkey rsa:2048 -noenc -subj /CN=Client-Issuer \
+        -keyout compat-issuer.key -out compat-issuer.csr
+    printf 'basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign\n' >compat-issuer.ext
+    "$reference" x509 -req -in compat-issuer.csr -CA cli-ca.pem -CAkey cli-ca.key -days 1 -sha256 \
+        -extfile compat-issuer.ext -out compat-issuer.pem
+    "$reference" x509 -req -in cli-client.csr -CA compat-issuer.pem -CAkey compat-issuer.key -days 1 -sha256 \
+        -extfile cli.ext -out compat-client-leaf.pem
+    cat compat-client-leaf.pem compat-issuer.pem >compat-client.pem
+    "$reference" x509 -in compat-client-leaf.pem -outform DER -out compat-client.der
+    "$reference" dgst -sha256 -binary -out compat-client.sha256 compat-client.der
     "$reference" x509 -in cli-server.pem -outform DER -out compat-leaf.der
     for digest in sha256 sha384 sha512; do
         "$reference" dgst "-$digest" -binary -out "compat.$digest" compat-leaf.der
@@ -237,12 +251,14 @@ trap 'rm -rf -- "$stage"' EXIT
     port=$(head -1 compat-port)
     timeout 20 "$reference" s_client -connect "127.0.0.1:$port" -tls1_3 -quiet -verify_return_error \
         -verify_hostname server.example.test -CAfile compat-ca.pem -alpn http/1.1 \
+        -cert compat-client-leaf.pem -key compat-client.key -cert_chain compat-issuer.pem \
         -ciphersuites TLS_AES_128_GCM_SHA256 <cli-request >compat-response
     wait "$listener"
     grep -q 'OpenSSL compatibility' compat-response
     cat compat-port
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 1 \
+        -Verify 2 -verify_return_error -CAfile compat-ca.pem \
         -cert cli-server.pem -key cli-server.key -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256 \
         >compat-server.log 2>&1 &
     listener=$!

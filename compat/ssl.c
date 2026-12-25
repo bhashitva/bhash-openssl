@@ -1,6 +1,5 @@
 #include "internal.h"
 
-enum role { UNSET, CLIENT, SERVER };
 struct ssl_method_st { enum role role; };
 static const SSL_METHOD any = {UNSET}, client = {CLIENT}, server = {SERVER};
 const SSL_METHOD *TLS_method(void) { return &any; }
@@ -19,11 +18,16 @@ struct protocols {
     unsigned int length;
 };
 
+struct verification {
+    int mode, depth;
+    SSL_verify_cb callback;
+};
+
 struct ssl_ctx_st {
     atomic_uint refs;
     const SSL_METHOD *method;
-    int cipher, verify;
-    SSL_verify_cb verify_callback;
+    int cipher;
+    struct verification verify;
     char *file, *directory;
     X509 *certs[32];
     size_t count;
@@ -36,6 +40,7 @@ struct ssl_ctx_st {
 struct ssl_st {
     SSL_CTX *ctx;
     enum role role;
+    struct verification verify;
     BIO *input, *output;
     char *host, *sni;
     struct protocols alpn;
@@ -65,6 +70,7 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) {
     }
     atomic_init(&ctx->refs, 1);
     ctx->method = method;
+    ctx->verify.depth = -1;
     return ctx;
 }
 
@@ -112,12 +118,33 @@ int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *names) {
 
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback) {
     if (ctx) {
-        ctx->verify = mode;
-        ctx->verify_callback = callback;
+        ctx->verify.mode = mode;
+        ctx->verify.callback = callback;
     }
 }
 
-int SSL_CTX_get_verify_mode(const SSL_CTX *ctx) { return ctx ? ctx->verify : SSL_VERIFY_NONE; }
+int SSL_CTX_get_verify_mode(const SSL_CTX *ctx) { return ctx ? ctx->verify.mode : SSL_VERIFY_NONE; }
+
+void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth) {
+    if (ctx) ctx->verify.depth = depth;
+}
+
+int SSL_CTX_get_verify_depth(const SSL_CTX *ctx) { return ctx ? ctx->verify.depth : -1; }
+
+void SSL_set_verify(SSL *ssl, int mode, SSL_verify_cb callback) {
+    if (ssl && !ssl->tls) {
+        ssl->verify.mode = mode;
+        if (callback) ssl->verify.callback = callback;
+    }
+}
+
+int SSL_get_verify_mode(const SSL *ssl) { return ssl ? ssl->verify.mode : SSL_VERIFY_NONE; }
+
+void SSL_set_verify_depth(SSL *ssl, int depth) {
+    if (ssl && !ssl->tls) ssl->verify.depth = depth;
+}
+
+int SSL_get_verify_depth(const SSL *ssl) { return ssl ? ssl->verify.depth : -1; }
 
 static char *copy_string(const char *text) {
     if (!text) return NULL;
@@ -164,7 +191,7 @@ int SSL_CTX_use_PrivateKey(SSL_CTX *ctx, EVP_PKEY *key) {
 }
 
 int SSL_CTX_check_private_key(const SSL_CTX *ctx) {
-    return ctx && compat_check_identity(ctx->certs, ctx->count, ctx->key);
+    return ctx && compat_check_identity(ctx->certs, ctx->count, ctx->key, ctx->method->role);
 }
 
 static unsigned char *read_file(const char *path, int *length) {
@@ -340,6 +367,7 @@ SSL *SSL_new(SSL_CTX *ctx) {
     SSL_CTX_up_ref(ctx);
     ssl->ctx = ctx;
     ssl->role = ctx->method->role;
+    ssl->verify = ctx->verify;
     ssl->alpn = ctx->alpn;
     return ssl;
 }
@@ -427,30 +455,41 @@ static int retry(SSL *ssl, int64_t result, enum compat_error reason) {
 
 static int start(SSL *ssl) {
     SSL_CTX *ctx = ssl->ctx;
-    if (!ssl->input || !ssl->output || ctx->verify_callback || ssl->role == UNSET ||
+    int mode = ssl->verify.mode;
+    int flags = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT | SSL_VERIFY_CLIENT_ONCE;
+    if (!ssl->input || !ssl->output || ssl->verify.callback || ssl->role == UNSET ||
+        (mode & ~flags) || (mode && !(mode & SSL_VERIFY_PEER)) || ssl->verify.depth < -1 ||
         (ctx->method->role != UNSET && ctx->method->role != ssl->role)) return 0;
-    if (ssl->role == CLIENT) {
-        if (!ssl->host || ctx->key || ctx->count || (ctx->verify & ~SSL_VERIFY_PEER)) return 0;
+    if ((ctx->key != NULL) != (ctx->count != 0)) return 0;
+    bhash_tls13_der_certificate chain[32];
+    for (size_t i = 0; i < ctx->count; i++)
+        chain[i] = (bhash_tls13_der_certificate){(uintptr_t)ctx->certs[i]->der, ctx->certs[i]->length};
+    if (ssl->role == CLIENT || (mode & SSL_VERIFY_PEER)) {
         ssl->capture = calloc(1, sizeof(*ssl->capture));
         if (!ssl->capture) return 0;
+    }
+    if (ssl->role == CLIENT) {
+        if (!ssl->host) return 0;
         uintptr_t presentation[] = {
             ssl->sni ? (uintptr_t)ssl->sni : UINTPTR_MAX,
-            (uintptr_t)ctx->cipher, (uintptr_t)ssl->capture
+            (uintptr_t)ctx->cipher, 0
         };
         ssl->tls = bhash_compat_client((uintptr_t)ctx->file, (uintptr_t)ctx->directory,
             (uintptr_t)ssl->host, ssl->input->native, ssl->output->native,
             (uintptr_t)ssl->alpn.list, ssl->alpn.length, (uintptr_t)presentation);
+        if (ssl->tls && ctx->key && !bhash_tls13_client_set_certificate(ssl->tls,
+            (uintptr_t)chain, ctx->count, (uintptr_t)ctx->key->der, ctx->key->length)) return 0;
     } else {
-        if (!ctx->key || !ctx->count || ctx->verify != SSL_VERIFY_NONE) return 0;
-        bhash_tls13_der_certificate chain[32];
-        for (size_t i = 0; i < ctx->count; i++)
-            chain[i] = (bhash_tls13_der_certificate){(uintptr_t)ctx->certs[i]->der, ctx->certs[i]->length};
+        if (!ctx->key) return 0;
         ssl->tls = bhash_compat_server((uintptr_t)chain, ctx->count, (uintptr_t)ctx->key->der,
             ctx->key->length, ssl->input->native, ssl->output->native, ctx->cipher);
         if (ssl->tls && ctx->select && !bhash_compat_alpn(ssl->tls, (uintptr_t)select_alpn, (uintptr_t)ssl))
             return 0;
     }
-    return ssl->tls != 0;
+    if (!ssl->tls) return 0;
+    if (!ssl->capture) return 1;
+    return (int)bhash_compat_verify_peer(ssl->tls, (uintptr_t)ctx->file, (uintptr_t)ctx->directory,
+        mode & SSL_VERIFY_FAIL_IF_NO_PEER_CERT, (uintptr_t)ssl->capture, ssl->verify.depth);
 }
 
 static int finish(SSL *ssl) {
@@ -459,16 +498,18 @@ static int finish(SSL *ssl) {
     int64_t length = bhash_tls13_get_alpn(ssl->tls, (uintptr_t)ssl->selected, sizeof(ssl->selected));
     if (length < 0) return 0;
     ssl->selected_size = (unsigned int)length;
-    if (ssl->capture) {
+    if (ssl->capture && ssl->capture->length) {
         const unsigned char *p = ssl->capture->data;
         size_t n = (size_t)p[0] << 16 | (size_t)p[1] << 8 | p[2];
-        if (n + 3 > ssl->capture->length) return 0;
+        if (ssl->capture->length > sizeof(ssl->capture->data) || n + 3 > ssl->capture->length) return 0;
         p += 3;
         ssl->peer = d2i_X509(NULL, &p, (long)n);
         if (!ssl->peer || ssl->peer->length != n) return 0;
-        free(ssl->capture);
-        ssl->capture = NULL;
+    } else if (ssl->role == CLIENT || (ssl->verify.mode & SSL_VERIFY_FAIL_IF_NO_PEER_CERT)) {
+        return 0;
     }
+    free(ssl->capture);
+    ssl->capture = NULL;
     for (size_t i = 0; i < 3; i++) {
         if (info[0] == (uint64_t)suites[i].id) {
             ssl->cipher = &suites[i];
@@ -592,7 +633,7 @@ const SSL_CIPHER *SSL_get_current_cipher(const SSL *ssl) { return ssl ? ssl->cip
 const char *SSL_CIPHER_get_name(const SSL_CIPHER *cipher) { return cipher ? cipher->name : "(NONE)"; }
 
 long SSL_get_verify_result(const SSL *ssl) {
-    return ssl && ssl->peer ? X509_V_OK : X509_V_ERR_UNSPECIFIED;
+    return SSL_is_init_finished(ssl) ? X509_V_OK : X509_V_ERR_UNSPECIFIED;
 }
 
 X509 *SSL_get0_peer_certificate(const SSL *ssl) { return ssl ? ssl->peer : NULL; }

@@ -33,7 +33,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 
 | Headers | Supported operations |
 | --- | --- |
-| `ssl.h` | TLS 1.3 client and server, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
+| `ssl.h` | TLS 1.3 client and server, mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
 | `evp.h` | SHA-256, SHA-384 and SHA-512 digests and RSA, P-256 and Ed25519 private key handles |
@@ -42,11 +42,36 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 Configure each context before creating connections. Set the expected DNS name
 with `SSL_set1_host` and the SNI name separately with `SSL_set_tlsext_host_name`.
 Clients always verify the chain and hostname, including with `SSL_VERIFY_NONE`.
-Use `SSL_VERIFY_PEER` for explicit client verification. This version supports
-server authentication only. Verification callbacks and client certificate
-authentication cause the handshake to fail. Use one of the three supported
+Use `SSL_VERIFY_PEER` for explicit server certificate verification on a client.
+Verification callbacks cause the handshake to fail. Use one of the three supported
 TLS 1.3 suites or the default suite list. The client ALPN list is limited to
 1024 bytes. The server selects a protocol through `SSL_CTX_set_alpn_select_cb`.
+
+### Mutual TLS with the English API
+
+Configure the client identity with `SSL_CTX_use_certificate_chain_file` and
+`SSL_CTX_use_PrivateKey_file`, then check it with `SSL_CTX_check_private_key`.
+Use the client leaf first, followed by its intermediates, and omit the root.
+The leaf must support client authentication. The client sends its identity
+only when the server requests a suitable certificate and the server has
+passed verification. RSA-2048, P-256 and Ed25519 keys are supported.
+
+On the server, load the client CA with `SSL_CTX_load_verify_locations` or
+select system roots with `SSL_CTX_set_default_verify_paths`. Choose the policy
+before starting the handshake. Each connection inherits the context settings
+and can override them with `SSL_set_verify` and `SSL_set_verify_depth`.
+
+| Server verification mode | Client certificate policy |
+| --- | --- |
+| `SSL_VERIFY_NONE` | Skip the certificate request. |
+| `SSL_VERIFY_PEER` | Request a certificate. Accept an empty response and reject an invalid chain or signature. |
+| `SSL_VERIFY_PEER \| SSL_VERIFY_FAIL_IF_NO_PEER_CERT` | Require a verified client certificate. |
+
+Use `SSL_CTX_set_verify_depth` to limit the number of intermediates. After
+successful `SSL_accept`, check `SSL_get0_peer_certificate` for a borrowed
+certificate or use `SSL_get1_peer_certificate` and release the reference
+with `X509_free`. An optional handshake without a client certificate returns
+`X509_V_OK` from `SSL_get_verify_result` and a null peer certificate.
 
 Use `SSL_set_fd` for a connected TCP socket. The caller owns the descriptor.
 For memory transport, give `SSL_set_bio` distinct input and output BIOs and
