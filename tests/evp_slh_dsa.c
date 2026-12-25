@@ -7,7 +7,7 @@ struct variant {
     size_t seed_size, public_size, private_size, signature_size;
 };
 
-enum { MAX_SEED_SIZE = 72, MAX_PUBLIC_SIZE = 48, MAX_PRIVATE_SIZE = 96, MAX_SIGNATURE_SIZE = 35664 };
+enum { MAX_SEED_SIZE = 96, MAX_PUBLIC_SIZE = 64, MAX_PRIVATE_SIZE = 128, MAX_SIGNATURE_SIZE = 35664 };
 static unsigned char message[16387], context[255];
 
 static EVP_PKEY *seeded_key(const struct variant *v) {
@@ -162,7 +162,8 @@ int main(int argc, char **argv) {
         {"SLH-DSA-SHA2-128s", "slh-dsa-sha2-128S", EVP_PKEY_SLH_DSA_SHA2_128S, 48, 32, 64, 7856},
         {"SLH-DSA-SHA2-128f", "slh-dsa-sha2-128F", EVP_PKEY_SLH_DSA_SHA2_128F, 48, 32, 64, 17088},
         {"SLH-DSA-SHA2-192s", "slh-dsa-sha2-192S", EVP_PKEY_SLH_DSA_SHA2_192S, 72, 48, 96, 16224},
-        {"SLH-DSA-SHA2-192f", "slh-dsa-sha2-192F", EVP_PKEY_SLH_DSA_SHA2_192F, 72, 48, 96, 35664}
+        {"SLH-DSA-SHA2-192f", "slh-dsa-sha2-192F", EVP_PKEY_SLH_DSA_SHA2_192F, 72, 48, 96, 35664},
+        {"SLH-DSA-SHA2-256s", "slh-dsa-sha2-256S", EVP_PKEY_SLH_DSA_SHA2_256S, 96, 64, 128, 29792}
     };
     for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
         if (argc == 3 && !strcmp(argv[1], "generate")) generate(&variants[i], argv[2]);

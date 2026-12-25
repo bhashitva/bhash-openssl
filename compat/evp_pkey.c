@@ -22,7 +22,8 @@ static const struct variant variants[] = {
     {"SLH-DSA-SHA2-128s", EVP_PKEY_SLH_DSA_SHA2_128S, 0, 32, 64, 7856, 48, 32, SLH_DSA, 0},
     {"SLH-DSA-SHA2-128f", EVP_PKEY_SLH_DSA_SHA2_128F, 1, 32, 64, 17088, 48, 32, SLH_DSA, 0},
     {"SLH-DSA-SHA2-192s", EVP_PKEY_SLH_DSA_SHA2_192S, 2, 48, 96, 16224, 72, 48, SLH_DSA, 0},
-    {"SLH-DSA-SHA2-192f", EVP_PKEY_SLH_DSA_SHA2_192F, 3, 48, 96, 35664, 72, 48, SLH_DSA, 0}
+    {"SLH-DSA-SHA2-192f", EVP_PKEY_SLH_DSA_SHA2_192F, 3, 48, 96, 35664, 72, 48, SLH_DSA, 0},
+    {"SLH-DSA-SHA2-256s", EVP_PKEY_SLH_DSA_SHA2_256S, 4, 64, 128, 29792, 96, 64, SLH_DSA, 0}
 };
 
 enum operation { NONE, KEYGEN, IMPORT, ENCAPSULATE, DECAPSULATE, SIGN, VERIFY };
@@ -30,7 +31,7 @@ struct evp_pkey_ctx_st {
     const struct variant *variant;
     EVP_PKEY *key;
     enum operation operation;
-    unsigned char seed[72];
+    unsigned char seed[96];
     int seeded;
     // Length, up to 255 context bytes, signing flag and deterministic flag.
     unsigned char context[258];
