@@ -1270,9 +1270,9 @@ try {
                 if (!$native.Process.HasExited) { $native.Process.Kill() }
             }
             if ($mode -like 'retry-*') {
-                foreach ($peer in 'server','client') {
-                    Assert-Condition (Select-String -Quiet -Path "$mode-$peer.msg" -Pattern 'cf 21 ad 74 e5 9a 61 11') `
-                        "Missing HelloRetryRequest for $group on the OpenSSL $peer."
+                foreach ($traceRole in 'server','client') {
+                    Assert-Condition (Select-String -Quiet -Path "$mode-$traceRole.msg" -Pattern 'cf 21 ad 74 e5 9a 61 11') `
+                        "Missing HelloRetryRequest for $group on the OpenSSL $traceRole."
                 }
             }
         }

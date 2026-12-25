@@ -244,7 +244,7 @@ static int wants_io(SSL *ssl, int result) {
     return error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE;
 }
 
-enum outcome { SUCCESS, WRONG_HOST, MISSING_CLIENT, UNTRUSTED_CLIENT, DEPTH_EXCEEDED };
+enum outcome { SUCCESS, WRONG_HOST, MISSING_CLIENT, UNTRUSTED_CLIENT, DEPTH_EXCEEDED, X25519_FIRST };
 
 static void mismatched_key(void) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
@@ -260,6 +260,9 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
     SSL *client = endpoint(0, expected == WRONG_HOST ? "wrong.example.test" : host,
                            identity ? REQUIRED : SERVER_ONLY, "compat-ca.pem");
     SSL *server = endpoint(1, NULL, auth, expected == UNTRUSTED_CLIENT ? "compat-other.pem" : "compat-ca.pem");
+    if (expected == X25519_FIRST) {
+        CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(client), "X25519:MLKEM768"));
+    }
     if (expected == DEPTH_EXCEEDED) {
         SSL_set_verify_depth(server, 0);
         CHECK(SSL_get_verify_depth(server) == 0);
@@ -293,7 +296,7 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
         accepted = result == 1;
         copy_wire(server, client);
     }
-    CHECK(connected && accepted && expected == SUCCESS);
+    CHECK(connected && accepted && (expected == SUCCESS || expected == X25519_FIRST));
     negotiated(client, "compat.sha256", "http/1.1");
     negotiated(server, auth != SERVER_ONLY && identity ? "compat-client.sha256" : NULL, "http/1.1");
     unsigned char message[20000], reply[20000];
@@ -831,6 +834,7 @@ int main(int argc, char **argv) {
 #endif
         mismatched_key();
         memory_test(SERVER_ONLY, 0, SUCCESS);
+        memory_test(SERVER_ONLY, 0, X25519_FIRST);
         memory_test(SERVER_ONLY, 1, SUCCESS);
         memory_test(SERVER_ONLY, 0, WRONG_HOST);
         memory_test(REQUIRED, 1, SUCCESS);
