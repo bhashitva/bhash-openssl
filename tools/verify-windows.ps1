@@ -1236,62 +1236,64 @@ try {
             'p384hybrid' { 'SecP384r1MLKEM1024' }
             default { $profile }
         }
-        $sessionOptions = @('-tls1_3','-groups',$group,'-ciphersuites','TLS_CHACHA20_POLY1305_SHA256')
-        # Wait-OpenSslListener uses a TCP probe before the three TLS connections.
-        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert','tls-server.pem',
-            '-key','server.key','-cert_chain','tls-chain.pem') + $sessionOptions
-        $referenceServer = Start-Process @launch
-        try {
-            Wait-OpenSslListener $referenceServer $port
-            Invoke-Checked $compat @("$port","session-$group")
-        } finally {
-            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-            $referenceServer.WaitForExit()
-        }
-        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-cert','tls-server.pem',
-            '-key','server.key','-cert_chain','tls-chain.pem','-early_data','-max_early_data','1024',
-            '-num_tickets','1','-quiet','-ign_eof') + $sessionOptions
-        $referenceServer = Start-Process @launch
-        try {
-            Wait-OpenSslListener $referenceServer $port
-            Invoke-Checked $compat @("$port","early-$group")
-        } finally {
-            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-            $referenceServer.WaitForExit()
-        }
-        Assert-Condition (Select-String -Quiet -Path $launch.RedirectStandardOutput -Pattern 'bhash-early') `
-            "OpenSSL did not receive the $group early payload."
-        [IO.File]::WriteAllText((Join-Path $stage "$group-early.bin"), 'openssl-early')
-        $portPath = Join-Path $stage "$group-session-port"
-        $native = Start-BhashListener $compat $stage $portPath "session-$group"
-        try {
-            foreach ($round in 0,1,2,3) {
-                $sessionInput = @()
-                $expected = 'New'
-                if ($round -gt 0) {
-                    $sessionInput = @('-sess_in',"$group-$($round-1).session")
-                    $expected = 'Reused'
-                }
-                if ($round -in 1,2) { $sessionInput += @('-early_data',"$group-early.bin") }
-                if ($round -eq 3) {
-                    $sessionOptions = @('-tls1_3','-groups','X25519','-ciphersuites','TLS_CHACHA20_POLY1305_SHA256')
-                    $expected = 'New'
-                }
-                $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @sessionOptions `
-                    -verify_return_error -CAfile compat-ca.pem -servername server.example.test -verify_hostname server.example.test `
-                    -ign_eof @sessionInput -sess_out "$group-$round.session" 2>"$group-session.err"
-                Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match "$expected, TLSv1.3" -and
-                    ($reply -join "`n") -match 'Bhash ML-KEM session' -and (Test-Path "$group-$round.session")) `
-                    "$group session $round failed. $(Get-Content "$group-session.err")"
-                if ($round -in 1,2) {
-                    $decision = if ($round -eq 1) { 'accepted' } else { 'rejected' }
-                    Assert-Condition (($reply -join "`n") -match "Early data was $decision") "Unexpected $group early data status."
-                }
+        foreach ($prefix in @("", "ssl-")) {
+            $sessionOptions = @('-tls1_3','-groups',$group,'-ciphersuites','TLS_CHACHA20_POLY1305_SHA256')
+            # Wait-OpenSslListener uses a TCP probe before the three TLS connections.
+            $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert','tls-server.pem',
+                '-key','server.key','-cert_chain','tls-chain.pem') + $sessionOptions
+            $referenceServer = Start-Process @launch
+            try {
+                Wait-OpenSslListener $referenceServer $port
+                Invoke-Checked $compat @("$port","${prefix}session-$group")
+            } finally {
+                if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+                $referenceServer.WaitForExit()
             }
-            Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) "$group session server failed."
-            Get-Content $portPath
-        } finally {
-            if (!$native.Process.HasExited) { $native.Process.Kill() }
+            $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-cert','tls-server.pem',
+                '-key','server.key','-cert_chain','tls-chain.pem','-early_data','-max_early_data','1024',
+                '-num_tickets','1','-quiet','-ign_eof') + $sessionOptions
+            $referenceServer = Start-Process @launch
+            try {
+                Wait-OpenSslListener $referenceServer $port
+                Invoke-Checked $compat @("$port","${prefix}early-$group")
+            } finally {
+                if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+                $referenceServer.WaitForExit()
+            }
+            Assert-Condition (Select-String -Quiet -Path $launch.RedirectStandardOutput -Pattern 'bhash-early') `
+                "OpenSSL did not receive the $group early payload."
+            [IO.File]::WriteAllText((Join-Path $stage "$group-early.bin"), 'openssl-early')
+            $portPath = Join-Path $stage "${prefix}$group-session-port"
+            $native = Start-BhashListener $compat $stage $portPath "${prefix}session-$group"
+            try {
+                foreach ($round in 0,1,2,3) {
+                    $sessionInput = @()
+                    $expected = 'New'
+                    if ($round -gt 0) {
+                        $sessionInput = @('-sess_in',"${prefix}$group-$($round-1).session")
+                        $expected = 'Reused'
+                    }
+                    if ($round -in 1,2) { $sessionInput += @('-early_data',"$group-early.bin") }
+                    if ($round -eq 3) {
+                        $sessionOptions = @('-tls1_3','-groups','X25519','-ciphersuites','TLS_CHACHA20_POLY1305_SHA256')
+                        $expected = 'New'
+                    }
+                    $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @sessionOptions `
+                        -verify_return_error -CAfile compat-ca.pem -servername server.example.test -verify_hostname server.example.test `
+                        -ign_eof @sessionInput -sess_out "${prefix}$group-$round.session" 2>"${prefix}$group-session.err"
+                    Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match "$expected, TLSv1.3" -and
+                        ($reply -join "`n") -match 'Bhash ML-KEM session' -and (Test-Path "${prefix}$group-$round.session")) `
+                        "$group session $round failed. $(Get-Content "${prefix}$group-session.err")"
+                    if ($round -in 1,2) {
+                        $decision = if ($round -eq 1) { 'accepted' } else { 'rejected' }
+                        Assert-Condition (($reply -join "`n") -match "Early data was $decision") "Unexpected $group early data status."
+                    }
+                }
+                Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) "$group session server failed."
+                Get-Content $portPath
+            } finally {
+                if (!$native.Process.HasExited) { $native.Process.Kill() }
+            }
         }
         $modes = @($profile,"retry-$group","prefs-$group","multi-$group")
         if ($profile -eq 'MLKEM512') { $modes += @('prefs-X25519','multi-X25519') }

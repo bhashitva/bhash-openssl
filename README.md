@@ -202,7 +202,7 @@ to `bhash_tls13_new_x509_mlkem_ex` to advertise that group with an empty
 first key share list. With zero options the client sends its share immediately.
 Both endpoints support one HelloRetryRequest, including stateless cookies.
 All six ML-KEM groups support session resumption and opt-in 0-RTT with
-`TLS_CHACHA20_POLY1305_SHA256` through the native ticket APIs. The client
+`TLS_CHACHA20_POLY1305_SHA256` through the native and English APIs. The client
 retains the negotiated group and generates a fresh share on each resumption.
 The server binds both cached and stateless tickets to the selected group.
 The same byte limits, age checks and replay protections apply to all six
@@ -220,6 +220,36 @@ tests and still needs independent timing and secret-handling review before
 deployment. [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) ·
 [Pure ML-KEM groups](https://datatracker.ietf.org/doc/html/draft-ietf-tls-mlkem) ·
 [Hybrid TLS groups](https://datatracker.ietf.org/doc/html/draft-ietf-tls-ecdhe-mlkem)
+
+### English TLS 1.3 sessions and early data
+
+Configure the group list on both endpoints and reuse the server's `SSL_CTX`.
+The listener keeps up to 64 single-use tickets for 300 seconds, subject to
+the certificate lifetime. Set `SSL_CTX_set_max_early_data(ctx, limit)` before
+`SSL_new` to advertise up to 65536 bytes. The default is zero. Use
+`SSL_set_max_early_data` to override the limit before a connection starts.
+
+On the client, process post-handshake tickets with `SSL_read` or `SSL_read_ex`.
+After a read, including one returning `SSL_ERROR_WANT_READ`, use
+`SSL_get1_session` to retain the latest usable ticket. `SSL_get_session`
+borrows the handle. Attach it to a fresh connection with `SSL_set_session`
+and release the caller's reference with `SSL_SESSION_free`. Use the same
+context, hostname, SNI and verification settings. The configured group list
+must still include the ticket's group. A successful ClientHello consumes
+the ticket. A peer that declines the PSK requires a new full handshake.
+
+For 0-RTT, check `SSL_SESSION_get_max_early_data` and call
+`SSL_write_early_data` before `SSL_connect`. On the server, call
+`SSL_read_early_data` before `SSL_accept` until it returns
+`SSL_READ_EARLY_DATA_FINISH`. Retry I/O as directed by `SSL_get_error`.
+After the handshake, check `SSL_session_reused` and
+`SSL_get_early_data_status` separately. Rejected bytes require an explicit
+application decision about resending. Use only replay-safe operations.
+
+The English ticket profile uses DNS server authentication and ChaCha20-Poly1305.
+ALPN, mutual authentication and explicit revocation policies use full handshakes.
+[OpenSSL sessions](https://docs.openssl.org/3.5/man3/SSL_get_session/) ·
+[OpenSSL early data](https://docs.openssl.org/3.5/man3/SSL_read_early_data/)
 
 ### TLS 1.3 ML-DSA authentication
 
