@@ -4,6 +4,7 @@ export LC_ALL=C
 cd "$(dirname "$0")/.."
 : "${OPENSSL_REFERENCE:?Set OPENSSL_REFERENCE to a configured OpenSSL 3.5 tree with libcrypto.a}"
 bash tools/build.sh
+cc -std=c17 -Wall -Wextra -Werror -Iinclude tests/dtls12.c build/libbhashopenssl.a -o build/dtls12
 cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/openssl_compat.c tests/openssl_compat_tcp.c \
     build/libbhashopenssl_compat.a -o build/compat
 cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" -Iinclude \

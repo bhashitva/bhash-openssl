@@ -61,3 +61,7 @@ src/tls12_keys.bhash
 src/tls12_hello.bhash
 src/tls12_handshake.bhash
 src/tls12.bhash
+src/dtls12_record.bhash
+src/dtls12_handshake.bhash
+src/dtls12_receive.bhash
+src/dtls12.bhash
