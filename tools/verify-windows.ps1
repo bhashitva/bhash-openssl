@@ -1083,6 +1083,9 @@ try {
     Copy-Item cms-sign-ca2.pem compat-other.pem
     Copy-Item client-chain.pem compat-client.pem
     Copy-Item client.key compat-client.key
+    Get-Content sni-server.pem,cms-sign-issuer.pem | Set-Content -Encoding ascii compat-site.pem
+    Copy-Item cms-recipient.key compat-site.key
+    Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-site.sha256','sni-server.der')
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-client.sha256','tls-client.der')
     Copy-Item tls-server.der compat-leaf.der
     foreach ($digest in 'sha256','sha384','sha512') {
@@ -1109,12 +1112,19 @@ try {
         Start-Sleep -Milliseconds 50
     }
     Assert-Condition ($compatPort -gt 0) "OpenSSL compatibility server did not start. $(Get-Content compat.err)"
-    $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$compatPort" -tls1_3 `
-        -verify_hostname server.example.test -verify_return_error -CAfile compat-ca.pem -alpn http/1.1 `
-        -cert tls-client.pem -key client.key -cert_chain tls-chain.pem `
-        -ciphersuites TLS_AES_128_GCM_SHA256 -quiet 2>compat-client.err
-    Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
-        "OpenSSL compatibility server failed. $(Get-Content compat.err,compat-client.err)"
+    $compatClient = @('s_client','-connect',"127.0.0.1:$compatPort",'-tls1_3','-verify_return_error',
+        '-CAfile','compat-ca.pem','-alpn','h2,http/1.1','-cert','tls-client.pem','-key','client.key',
+        '-cert_chain','tls-chain.pem','-ciphersuites','TLS_AES_128_GCM_SHA256','-quiet')
+    foreach ($site in 'server.example.test','other.example.test','none') {
+        $name = @('-servername',$site,'-verify_hostname',$site)
+        if ($site -eq 'none') { $name = @('-noservername','-verify_hostname','server.example.test') }
+        $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl @compatClient @name 2>compat-client.err
+        Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
+            "OpenSSL compatibility server failed for $site. $(Get-Content compat.err,compat-client.err)"
+    }
+    $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl @compatClient -servername unknown.example.test 2>compat-alert
+    Assert-Condition ($LASTEXITCODE -ne 0 -and !$reply -and (Get-Content compat-alert -Raw) -match 'unrecognized name') `
+        "OpenSSL did not receive the expected unrecognized_name alert. $(Get-Content compat.err,compat-alert)"
     Wait-Success $nativeServer
     Get-Content $compatPortPath
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','tls-client.sha256','tls-client.der')

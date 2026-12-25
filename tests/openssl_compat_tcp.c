@@ -20,10 +20,20 @@ int open_loopback(int port) {
         if (listener < 0) return -1;
         printf("%d\n", (int)bhash_tcp_local_port(listener));
         fflush(stdout);
-        do { fd = bhash_tcp_accept(listener); }
-        while (fd == BHASH_TCP_WANT_READ && clock() - start < 10 * CLOCKS_PER_SEC);
-        bhash_tcp_close(listener);
+        fd = listener;
     }
+    if (fd > INT_MAX) {
+        bhash_tcp_close(fd);
+        return -1;
+    }
+    return (int)fd;
+}
+
+int accept_loopback(int listener) {
+    clock_t start = clock();
+    int64_t fd;
+    do { fd = bhash_tcp_accept(listener); }
+    while (fd == BHASH_TCP_WANT_READ && clock() - start < 10 * CLOCKS_PER_SEC);
     if (fd > INT_MAX) {
         bhash_tcp_close(fd);
         return -1;

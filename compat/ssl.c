@@ -33,16 +33,20 @@ struct ssl_ctx_st {
     size_t count;
     EVP_PKEY *key;
     struct protocols alpn;
+    int (*servername)(SSL *, int *, void *);
+    void *servername_arg;
     SSL_CTX_alpn_select_cb_func select;
     void *arg;
 };
 
 struct ssl_st {
-    SSL_CTX *ctx;
+    SSL_CTX *ctx, *initial_ctx;
     enum role role;
     struct verification verify;
     BIO *input, *output;
     char *host, *sni;
+    char server_name[254];
+    int selecting;
     struct protocols alpn;
     unsigned char selected[255];
     unsigned int selected_size;
@@ -315,6 +319,18 @@ int SSL_set_alpn_protos(SSL *ssl, const unsigned char *list, unsigned int length
     return !ssl || ssl->tls || set_alpn(&ssl->alpn, list, length);
 }
 
+long SSL_CTX_set_tlsext_servername_callback(SSL_CTX *ctx, int (*callback)(SSL *, int *, void *)) {
+    if (!ctx) return 0;
+    ctx->servername = callback;
+    return 1;
+}
+
+long SSL_CTX_set_tlsext_servername_arg(SSL_CTX *ctx, void *arg) {
+    if (!ctx) return 0;
+    ctx->servername_arg = arg;
+    return 1;
+}
+
 void SSL_CTX_set_alpn_select_cb(SSL_CTX *ctx, SSL_CTX_alpn_select_cb_func callback, void *arg) {
     ctx->select = callback;
     ctx->arg = arg;
@@ -342,9 +358,45 @@ int SSL_select_next_proto(unsigned char **out, unsigned char *outlen,
     return OPENSSL_NPN_NO_OVERLAP;
 }
 
+static void certificate_chain(const SSL_CTX *ctx, bhash_tls13_der_certificate *chain) {
+    for (size_t i = 0; i < ctx->count; i++)
+        chain[i] = (bhash_tls13_der_certificate){(uintptr_t)ctx->certs[i]->der, ctx->certs[i]->length};
+}
+
+static int64_t select_site(uintptr_t context, const unsigned char *name, int64_t length,
+                           unsigned char *unused) {
+    (void)unused;
+    SSL *ssl = (SSL *)context;
+    SSL_CTX *ctx = ssl->ctx;
+    if (length < 0 || length >= (int64_t)sizeof(ssl->server_name)) return -SSL_AD_INTERNAL_ERROR;
+    if (length) memcpy(ssl->server_name, name, (size_t)length);
+    ssl->server_name[length] = 0;
+    int result = SSL_TLSEXT_ERR_NOACK;
+    if (ctx->servername) {
+        int alert = SSL_AD_UNRECOGNIZED_NAME;
+        ssl->selecting = 1;
+        result = ctx->servername(ssl, &alert, ctx->servername_arg);
+        ssl->selecting = 0;
+        if (result == SSL_TLSEXT_ERR_ALERT_FATAL)
+            return alert > 0 && alert <= 255 ? -alert : -SSL_AD_INTERNAL_ERROR;
+        if (result == SSL_TLSEXT_ERR_ALERT_WARNING) result = SSL_TLSEXT_ERR_NOACK;
+        if (result != SSL_TLSEXT_ERR_OK && result != SSL_TLSEXT_ERR_NOACK)
+            return -SSL_AD_INTERNAL_ERROR;
+    }
+    ctx = ssl->ctx;
+    if (!ctx->key || !ctx->count) return -SSL_AD_HANDSHAKE_FAILURE;
+    bhash_tls13_der_certificate chain[32];
+    certificate_chain(ctx, chain);
+    if (!bhash_compat_server_identity(ssl->tls, (uintptr_t)chain, ctx->count,
+                                      (uintptr_t)ctx->key->der, ctx->key->length))
+        return -SSL_AD_INTERNAL_ERROR;
+    return result == SSL_TLSEXT_ERR_OK;
+}
+
 static int64_t select_alpn(uintptr_t context, const unsigned char *input, int64_t length,
                            unsigned char *output) {
     SSL *ssl = (SSL *)context;
+    if (!ssl->ctx->select) return 0;
     const unsigned char *chosen = NULL;
     unsigned char size = 0;
     int result = ssl->ctx->select(ssl, &chosen, &size, input, (unsigned int)length, ssl->ctx->arg);
@@ -366,10 +418,31 @@ SSL *SSL_new(SSL_CTX *ctx) {
     }
     SSL_CTX_up_ref(ctx);
     ssl->ctx = ctx;
+    ssl->initial_ctx = ctx;
     ssl->role = ctx->method->role;
     ssl->verify = ctx->verify;
     ssl->alpn = ctx->alpn;
     return ssl;
+}
+
+SSL_CTX *SSL_get_SSL_CTX(const SSL *ssl) { return ssl ? ssl->ctx : NULL; }
+
+SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx) {
+    if (!ssl || (ssl->tls && !ssl->selecting)) {
+        compat_error(BAD_CONFIGURATION);
+        return NULL;
+    }
+    if (!ctx) ctx = ssl->initial_ctx;
+    if (ctx->method->role != UNSET && ssl->role != UNSET && ctx->method->role != ssl->role) {
+        compat_error(BAD_CONFIGURATION);
+        return NULL;
+    }
+    if (ctx == ssl->ctx) return ctx;
+    // Keep the original context alive for SSL_set_SSL_CTX(ssl, NULL).
+    if (ctx != ssl->initial_ctx) SSL_CTX_up_ref(ctx);
+    if (ssl->ctx != ssl->initial_ctx) SSL_CTX_free(ssl->ctx);
+    ssl->ctx = ctx;
+    return ctx;
 }
 
 static void release_bios(SSL *ssl) {
@@ -381,7 +454,8 @@ void SSL_free(SSL *ssl) {
     if (!ssl) return;
     if (ssl->tls) bhash_tls13_free(ssl->tls);
     release_bios(ssl);
-    SSL_CTX_free(ssl->ctx);
+    if (ssl->ctx != ssl->initial_ctx) SSL_CTX_free(ssl->ctx);
+    SSL_CTX_free(ssl->initial_ctx);
     X509_free(ssl->peer);
     free(ssl->capture);
     free(ssl->host);
@@ -431,6 +505,16 @@ int SSL_set_tlsext_host_name(SSL *ssl, const char *name) {
     return ssl && !ssl->tls && set_name(&ssl->sni, name);
 }
 
+const char *SSL_get_servername(const SSL *ssl, int type) {
+    if (!ssl || type != TLSEXT_NAMETYPE_host_name) return NULL;
+    if (ssl->role == SERVER) return ssl->server_name[0] ? ssl->server_name : NULL;
+    return ssl->sni;
+}
+
+int SSL_get_servername_type(const SSL *ssl) {
+    return SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name) ? TLSEXT_NAMETYPE_host_name : -1;
+}
+
 void SSL_get0_alpn_selected(const SSL *ssl, const unsigned char **data, unsigned int *length) {
     *length = ssl ? ssl->selected_size : 0;
     *data = *length ? ssl->selected : NULL;
@@ -460,16 +544,12 @@ static int start(SSL *ssl) {
     if (!ssl->input || !ssl->output || ssl->verify.callback || ssl->role == UNSET ||
         (mode & ~flags) || (mode && !(mode & SSL_VERIFY_PEER)) || ssl->verify.depth < -1 ||
         (ctx->method->role != UNSET && ctx->method->role != ssl->role)) return 0;
-    if ((ctx->key != NULL) != (ctx->count != 0)) return 0;
-    bhash_tls13_der_certificate chain[32];
-    for (size_t i = 0; i < ctx->count; i++)
-        chain[i] = (bhash_tls13_der_certificate){(uintptr_t)ctx->certs[i]->der, ctx->certs[i]->length};
     if (ssl->role == CLIENT || (mode & SSL_VERIFY_PEER)) {
         ssl->capture = calloc(1, sizeof(*ssl->capture));
         if (!ssl->capture) return 0;
     }
     if (ssl->role == CLIENT) {
-        if (!ssl->host) return 0;
+        if (!ssl->host || (ctx->key != NULL) != (ctx->count != 0)) return 0;
         uintptr_t presentation[] = {
             ssl->sni ? (uintptr_t)ssl->sni : UINTPTR_MAX,
             (uintptr_t)ctx->cipher, 0
@@ -477,14 +557,16 @@ static int start(SSL *ssl) {
         ssl->tls = bhash_compat_client((uintptr_t)ctx->file, (uintptr_t)ctx->directory,
             (uintptr_t)ssl->host, ssl->input->native, ssl->output->native,
             (uintptr_t)ssl->alpn.list, ssl->alpn.length, (uintptr_t)presentation);
-        if (ssl->tls && ctx->key && !bhash_tls13_client_set_certificate(ssl->tls,
-            (uintptr_t)chain, ctx->count, (uintptr_t)ctx->key->der, ctx->key->length)) return 0;
+        if (ssl->tls && ctx->key) {
+            bhash_tls13_der_certificate chain[32];
+            certificate_chain(ctx, chain);
+            if (!bhash_tls13_client_set_certificate(ssl->tls, (uintptr_t)chain, ctx->count,
+                                                    (uintptr_t)ctx->key->der, ctx->key->length)) return 0;
+        }
     } else {
-        if (!ctx->key) return 0;
-        ssl->tls = bhash_compat_server((uintptr_t)chain, ctx->count, (uintptr_t)ctx->key->der,
-            ctx->key->length, ssl->input->native, ssl->output->native, ctx->cipher);
-        if (ssl->tls && ctx->select && !bhash_compat_alpn(ssl->tls, (uintptr_t)select_alpn, (uintptr_t)ssl))
-            return 0;
+        if (!ctx->servername && (!ctx->key || !ctx->count)) return 0;
+        ssl->tls = bhash_compat_server(ssl->input->native, ssl->output->native, ctx->cipher,
+            (uintptr_t)select_site, (uintptr_t)select_alpn, (uintptr_t)ssl);
     }
     if (!ssl->tls) return 0;
     if (!ssl->capture) return 1;
