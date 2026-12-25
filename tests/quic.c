@@ -75,10 +75,7 @@ static int next(bhash_quic peer, struct packet *packet) {
 }
 
 static int64_t feed(bhash_quic peer, const struct packet *packet) {
-    int64_t result = bhash_quic_receive(peer, (uintptr_t)packet->bytes, packet->size);
-    if (result != 1) fprintf(stderr, "QUIC packet 0x%02x length %lld result %lld\n",
-                             packet->bytes[0], (long long)packet->size, (long long)result);
-    return result;
+    return bhash_quic_receive(peer, (uintptr_t)packet->bytes, packet->size);
 }
 
 static void transfer(bhash_quic from, bhash_quic to) {
@@ -131,6 +128,19 @@ static void memory_test(void) {
     puts("QUIC v1 Initial padding, recovery, reordered CRYPTO and STREAM, replay, FIN and close passed");
 }
 
+static void reject_wrong_host(void) {
+    bhash_quic client = client_new("wrong.example.test"), server = server_new(0);
+    struct packet packet;
+    transfer(client, server);
+    int64_t result = 0;
+    while (next(server, &packet) && result >= 0) result = feed(client, &packet);
+    assert(result == -1 && bhash_quic_status(client) == -1);
+    assert(bhash_quic_write(client, (uintptr_t)"data", 4) == -1);
+    bhash_quic_free(client);
+    bhash_quic_free(server);
+    puts("QUIC v1 rejected a mismatched server hostname before stream access");
+}
+
 static int64_t now_ms(void) {
 #ifdef _WIN32
     return (int64_t)GetTickCount64();
@@ -166,7 +176,6 @@ static void network_test(int port, int rsa) {
     int64_t start = now_ms(), last = start;
     int sent = 0, received = 0;
     int64_t response_time = 0;
-    unsigned int tx = 0, rx = 0;
     while (now_ms() - start < 15000) {
         int64_t now = now_ms();
         assert(bhash_quic_timeout(peer, now - last) >= 0);
@@ -187,9 +196,6 @@ static void network_test(int port, int rsa) {
         }
         struct packet packet;
         while (next(peer, &packet)) {
-            ++tx;
-            if (tx < 8) fprintf(stderr, "QUIC tx %u type %02x size %lld\n", tx, packet.bytes[0],
-                                (long long)packet.size);
             assert(connected && send(fd, (const char *)packet.bytes, (int)packet.size, 0) == packet.size);
         }
         if (sent && received && (port || status == 2)) break;
@@ -209,16 +215,9 @@ static void network_test(int port, int rsa) {
             connected = 1;
         }
         int64_t result = bhash_quic_receive(peer, (uintptr_t)wire, n);
-        ++rx;
-        if (rx < 8) fprintf(stderr, "QUIC rx %u type %02x size %d result %lld\n",
-                            rx, wire[0], n, (long long)result);
         if (result < 0) {
-            // The native test driver can report the last parsed frame type
-            // from the internal alert slot without dumping packet contents.
-            int64_t frame;
-            memcpy(&frame, (const void *)(peer + 84856), sizeof(frame));
-            fprintf(stderr, "QUIC %s rejected packet 0x%02x length %d, status %lld, last frame %lld\n",
-                    port ? "client" : "server", wire[0], n, (long long)status, (long long)frame);
+            fprintf(stderr, "QUIC %s rejected packet 0x%02x length %d, status %lld\n",
+                    port ? "client" : "server", wire[0], n, (long long)status);
             exit(1);
         }
         if (bhash_quic_status(peer) == 1) {
@@ -244,8 +243,10 @@ static void network_test(int port, int rsa) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 1) memory_test();
-    else {
+    if (argc == 1) {
+        memory_test();
+        reject_wrong_host();
+    } else {
         assert(argc == 3 && (!strcmp(argv[2], "rsa") || !strcmp(argv[2], "ec")));
         network_test(atoi(argv[1]), !strcmp(argv[2], "rsa"));
     }

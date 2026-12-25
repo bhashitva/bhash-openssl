@@ -9,6 +9,16 @@
     लौटाओ दशा + 4096 + स्तर * 69632;
 }
 
+// Once the next encryption level is confirmed, retire the old keys,
+// retransmission timer and pending acknowledgements together.
+फलन क्यूहटाओ(दशा: पूर्णांक, स्तर: पूर्णांक) -> शून्य {
+    स्थिर क्षेत्र = क्यूक्षेत्र(दशा, स्तर);
+    यदि (शब्दपढ़ो(क्षेत्र + 64) != 0) {
+        साफकरो(क्षेत्र, 256);
+        साफकरो(क्यूभंडार(दशा, स्तर), 69632);
+    }
+}
+
 // RFC 9001 HKDF-Expand-Label with empty context and one SHA-256 block.
 // The little-endian words encode the ASCII label including "tls13 ".
 फलन क्यूनाम(ग्राहक: पूर्णांक, कुंजी: पूर्णांक, निर्गत: पूर्णांक, आकार: पूर्णांक,
