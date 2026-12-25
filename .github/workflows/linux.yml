@@ -28,15 +28,6 @@ jobs:
           tar -xzf openssl.tar.gz
           echo "BHASH_COMPILER_JAR=$RUNNER_TEMP/bhash-compiler.jar" >> "$GITHUB_ENV"
           echo "OPENSSL_REFERENCE=$RUNNER_TEMP/openssl-3.5.7" >> "$GITHUB_ENV"
-      - name: Diagnose SLH-DSA signing
-        run: |
-          bash tools/build.sh
-          cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/evp_slh_dsa.c build/libbhashopenssl_compat.a -o build/evp-slh_dsa
-          cd build
-          timeout 15 ./evp-slh_dsa generate bhash
-      - name: Build OpenSSL reference
-        working-directory: ${{ runner.temp }}
-        run: |
           echo "OPENSSL_CLI=$RUNNER_TEMP/openssl-3.5.7/apps/openssl" >> "$GITHUB_ENV"
           cd openssl-3.5.7
           ./Configure no-shared no-tests
