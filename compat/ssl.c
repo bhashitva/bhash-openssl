@@ -970,7 +970,7 @@ static int collect_ticket(SSL *ssl) {
     session->param = ssl->param;
     session->verify = ssl->verify;
     session->group = (uint16_t)bhash_tls13_get_group(ssl->tls);
-    if (ssl->sni) strcpy(session->sni, ssl->sni);
+    if (ssl->sni) memcpy(session->sni, ssl->sni, strlen(ssl->sni) + 1);
     SSL_SESSION_free(ssl->session);
     ssl->session = session;
     return 1;
@@ -979,7 +979,8 @@ static int collect_ticket(SSL *ssl) {
 static int resume_client(SSL *ssl) {
     SSL_SESSION *session = ssl->session;
     SSL_CTX *ctx = ssl->ctx;
-    if (!ticket_policy(ssl) || session->trust_generation != ctx->trust_generation ||
+    if (!ticket_policy(ssl) || !ssl->param.host[0] || session->ctx != ctx ||
+        session->trust_generation != ctx->trust_generation ||
         strcmp(session->param.host, ssl->param.host) || session->param.flags != ssl->param.flags ||
         strcmp(session->sni, ssl->sni ? ssl->sni : "") ||
         session->verify.mode != ssl->verify.mode || session->verify.depth != ssl->verify.depth) return 0;
@@ -1005,9 +1006,10 @@ static int enable_tickets(SSL *ssl) {
     lock_cache(ctx);
     if (!ctx->cache) ctx->cache = bhash_tls13_server_sessions_new(64, 300);
     atomic_store(&ctx->cache_lock, 0);
-    if (!ctx->cache || !bhash_tls13_server_enable_resumption(ssl->tls, ctx->cache)) return 0;
+    if (!ctx->cache || !bhash_compat_enable_tickets(ssl->tls, ctx->cache, ssl->early_limit, ssl->early_read))
+        return 0;
     ssl->tickets = 1;
-    return bhash_tls13_server_set_early_data(ssl->tls, ssl->early_limit);
+    return 1;
 }
 
 static int64_t step(SSL *ssl) {
@@ -1204,7 +1206,8 @@ int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
         fail(ssl, BAD_CONFIGURATION);
         return SSL_READ_EARLY_DATA_ERROR;
     }
-    int64_t n = bhash_tls13_read_early(ssl->tls, (uintptr_t)buf, length > INT_MAX ? INT_MAX : (int)length);
+    int count = length > INT_MAX ? INT_MAX : (int)length;
+    int64_t n = bhash_tls13_read_early(ssl->tls, (uintptr_t)buf, count);
     if (!n && bhash_compat_early_pending(ssl->tls)) {
         int64_t result = step(ssl);
         if (result == 1 && !finish(ssl)) {
@@ -1215,7 +1218,7 @@ int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
             retry(ssl, result, BAD_HANDSHAKE);
             return SSL_READ_EARLY_DATA_ERROR;
         }
-        n = bhash_tls13_read_early(ssl->tls, (uintptr_t)buf, length > INT_MAX ? INT_MAX : (int)length);
+        n = bhash_tls13_read_early(ssl->tls, (uintptr_t)buf, count);
         if (!n && bhash_compat_early_pending(ssl->tls)) {
             retry(ssl, result, BAD_HANDSHAKE);
             return SSL_READ_EARLY_DATA_ERROR;

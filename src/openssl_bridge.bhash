@@ -246,6 +246,14 @@
     लौटाओ ग्राहक;
 }
 
+// A listener can advertise an allowance for the next connection even
+// when this connection started with SSL_accept instead of an early read.
+फलन संगतसत्रसक्षमकरो(ग्राहक: पूर्णांक, भंडार: पूर्णांक, सीमा: पूर्णांक, पठन: पूर्णांक) -> पूर्णांक {
+    यदि (सर्वरसत्रसक्षमकरो(ग्राहक, भंडार) == 0) { लौटाओ 0; }
+    यदि (पठन == 0) { शब्दलिखो(ग्राहक + संगतआरंभिकनिषेधस्थान, 1); }
+    लौटाओ सर्वरआरंभिकसीमारखो(ग्राहक, सीमा);
+}
+
 // The server may still be waiting for ClientHello or EndOfEarlyData.
 फलन संगतआरंभिकप्रतीक्षा(ग्राहक: पूर्णांक) -> पूर्णांक {
     स्थिर चरण = शब्दपढ़ो(ग्राहक + 0x10);

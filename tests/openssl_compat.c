@@ -919,6 +919,73 @@ static void send_early(SSL *ssl, const char *data, size_t length) {
     CHECK(!SSL_SESSION_is_resumable(SSL_get_session(ssl)));
 }
 
+static void session_memory_test(void) {
+    SSL_CTX *clients = ticket_context(0, "MLKEM768");
+    SSL_CTX *servers = ticket_context(1, "MLKEM768");
+    SSL *client = ticket_client(clients, NULL);
+    SSL *server = SSL_new(servers);
+    CHECK(server);
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    CHECK(SSL_connect(client) < 0 && wants_io(client, -1));
+    copy_wire(client, server);
+    CHECK(SSL_accept(server) < 0 && wants_io(server, -1));
+    copy_wire(server, client);
+    CHECK(SSL_connect(client) == 1);
+    copy_wire(client, server);
+    CHECK(SSL_accept(server) == 1);
+    copy_wire(server, client);
+    char buffer[1024];
+    CHECK(SSL_read(client, buffer, sizeof(buffer)) < 0 && wants_io(client, -1));
+    SSL_SESSION *ticket = take_ticket(client, 1024);
+    SSL_free(client);
+    SSL_free(server);
+
+    // A changed identity must fail before any ClientHello or early data is sent.
+    client = SSL_new(clients);
+    CHECK(client && SSL_set_session(client, ticket) && SSL_set1_host(client, alternate));
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    size_t n;
+    CHECK(!SSL_write_early_data(client, "bad", 3, &n) && n == 0);
+    CHECK(!BIO_ctrl_pending(SSL_get_wbio(client)) && SSL_SESSION_is_resumable(ticket));
+    ERR_clear_error();
+    SSL_free(client);
+
+    CHECK(SSL_SESSION_up_ref(ticket));
+    client = ticket_client(clients, ticket);
+    server = SSL_new(servers);
+    CHECK(server);
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    CHECK(SSL_read_early_data(server, buffer, sizeof(buffer), &n) == SSL_READ_EARLY_DATA_ERROR);
+    CHECK(wants_io(server, 0) && n == 0);
+    memset(buffer, 42, sizeof(buffer));
+    send_early(client, buffer, sizeof(buffer));
+    CHECK(!SSL_SESSION_is_resumable(ticket));
+    SSL *duplicate = SSL_new(clients);
+    CHECK(duplicate && !SSL_set_session(duplicate, ticket));
+    ERR_clear_error();
+    SSL_free(duplicate);
+    SSL_SESSION_free(ticket);
+    copy_wire(client, server);
+    memset(buffer, 0, sizeof(buffer));
+    CHECK(SSL_read_early_data(server, buffer, sizeof(buffer), &n) == SSL_READ_EARLY_DATA_SUCCESS);
+    CHECK(n == sizeof(buffer) && !SSL_is_init_finished(server));
+    for (size_t i = 0; i < n; i++) CHECK(buffer[i] == 42);
+    copy_wire(server, client);
+    CHECK(SSL_connect(client) == 1 && SSL_session_reused(client));
+    copy_wire(client, server);
+    CHECK(SSL_read_early_data(server, buffer, sizeof(buffer), &n) == SSL_READ_EARLY_DATA_FINISH);
+    CHECK(SSL_accept(server) == 1 && SSL_session_reused(server));
+    CHECK(SSL_get_early_data_status(client) == SSL_EARLY_DATA_ACCEPTED);
+    CHECK(SSL_get_early_data_status(server) == SSL_EARLY_DATA_ACCEPTED);
+    SSL_free(client);
+    SSL_free(server);
+    SSL_CTX_free(clients);
+    SSL_CTX_free(servers);
+    puts("English SSL memory BIO ticket ownership, identity binding and 0-RTT passed");
+}
+
 static void receive_early(SSL *ssl, const char *expected) {
     char buffer[1024];
     size_t used = 0, n;
@@ -995,7 +1062,7 @@ static void ssl_session_network(int port, const char *group, int early) {
         CHECK(!strcmp(SSL_get0_group_name(ssl), server && round == 3 ? "X25519" : group));
         if (!server) {
             CHECK(SSL_get_verify_result(ssl) == X509_V_OK && SSL_get0_peer_certificate(ssl));
-            CHECK(!strcmp(SSL_get0_peername(ssl), host));
+            CHECK(SSL_get0_peername(ssl) && !strcmp(SSL_get0_peername(ssl), host));
         }
         if (!early) ticket_http(ssl, server, reused);
         if (!server) {
@@ -1034,6 +1101,7 @@ int main(int argc, char **argv) {
         void mldsa_native_test(void);
         tls12_native_test();
         kem_native_test();
+        session_memory_test();
         mldsa_native_test();
 #endif
         puts("TLS 1.2 memory BIO, hostname verification and shutdown tests passed");
