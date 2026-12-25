@@ -201,7 +201,11 @@ Native clients can pass the group ID and `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE`
 to `bhash_tls13_new_x509_mlkem_ex` to advertise that group with an empty
 first key share list. With zero options the client sends its share immediately.
 Both endpoints support one HelloRetryRequest, including stateless cookies.
-The ML-KEM profiles exclude PSK, session resumption and QUIC.
+All six ML-KEM groups support 1-RTT session resumption with
+`TLS_CHACHA20_POLY1305_SHA256` through the native ticket APIs. The client
+retains the negotiated group and generates a fresh share on each resumption.
+The server binds both cached and stateless tickets to the selected group.
+ML-KEM tickets carry no early-data allowance.
 
 The ML-KEM-768 and Keccak routines are adapted from
 [bhash-pqc at 9a276cf](https://github.com/bhashitva/bhash-pqc/tree/9a276cf609468c8be716cc066e3ae97de26683e7/src).
@@ -1233,7 +1237,7 @@ ticket-age and replay checks described below also apply.
 
 The cache is caller-owned, process-local, and bounded. Free it after the
 attached connections are freed. A valid binder consumes its ticket, and the
-resumed handshake uses fresh X25519 keys. Tickets are scoped to the configured
+resumed handshake uses fresh keys for the ticket’s group. Tickets are scoped to the configured
 certificate chain and the ClientHello server name. Unknown, consumed, expired,
 evicted, or out-of-scope tickets fall back to a certificate handshake. A failed
 binder for a selected ticket aborts the handshake. The ticket lifetime is capped
@@ -1400,7 +1404,7 @@ authenticated session tickets.
 2. For the same authenticated service and trust policy, call
    `bhash_tls13_resume` with that handle, fresh entropy, and new BIOs. The
    client reuses the original DNS name when present and offers the ticket
-   with a fresh X25519 share. Free the ticket handle with
+   with a fresh share for the original group. Free the ticket handle with
    `bhash_tls13_session_free`.
 3. Drive `bhash_tls13_step` and application reads and writes as usual. If the
    peer declines the ticket, the resumption handshake fails. Use the full

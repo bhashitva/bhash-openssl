@@ -4,6 +4,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+__declspec(dllimport) long __stdcall BCryptGenRandom(void *, unsigned char *, unsigned long, unsigned long);
+#else
+#include <sys/random.h>
+#endif
 
 int open_loopback(int port) {
     bhash_tcp_endpoint endpoint = {.address = {127, 0, 0, 1}, .family = BHASH_TCP_IPV4, .port = port};
@@ -240,6 +245,62 @@ static void check_kem_retry(const struct kem_profile *v, const bhash_tls13_der_c
     bhash_bio_free(so);
 }
 
+static void session_entropy(unsigned char entropy[64]);
+
+static void check_kem_session(const struct kem_profile *v, const bhash_tls13_der_certificate *chain,
+                              bhash_pem pem, int stateless) {
+    const char host[] = "server.example.test";
+    unsigned char entropy[64], ticket_key[64], hello[8192], original[1665];
+    session_entropy(ticket_key);
+    bhash_tls13_server_sessions cache = stateless ? 0 : bhash_tls13_server_sessions_new(2, 300);
+    assert(stateless || cache);
+    bhash_tls13_session ticket = 0;
+    for (int round = 0; round < 2; ++round) {
+        bhash_bio ci = bhash_bio_new(), co = bhash_bio_new();
+        bhash_bio si = bhash_bio_new(), so = bhash_bio_new();
+        session_entropy(entropy);
+        bhash_tls13 server = bhash_tls13_server_new_x509_p256((uintptr_t)chain, 2, bhash_pem_data(pem),
+            bhash_pem_length(pem), (uintptr_t)entropy, si, so);
+        assert(server && v->select_group(server));
+        if (stateless) {
+            assert(bhash_tls13_server_enable_stateless_tickets(server, (uintptr_t)ticket_key, 300, 0));
+        } else {
+            assert(bhash_tls13_server_enable_resumption(server, cache));
+            assert(bhash_tls13_server_set_early_data(server, 1024));
+        }
+        session_entropy(entropy);
+        bhash_tls13 client = ticket ? bhash_tls13_resume(ticket, (uintptr_t)entropy, ci, co)
+            : v->create((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, sizeof(host)-1, ci, co);
+        assert(client);
+        int64_t length = bhash_bio_read(co, (uintptr_t)hello, sizeof(hello));
+        unsigned char *share = kem_share(hello, length, 0, v);
+        assert(share && v->client_size <= (int)sizeof(original));
+        if (round) assert(memcmp(original, share, v->client_size));
+        else memcpy(original, share, v->client_size);
+        assert(bhash_bio_write(si, (uintptr_t)hello, length) == length);
+        assert(bhash_tls13_step(server) == 0);
+        transfer(so, ci, 0);
+        assert(bhash_tls13_step(client) == 1);
+        transfer(co, si, 0);
+        assert(bhash_tls13_step(server) == 1);
+        assert(bhash_tls13_get_group(client) == v->group && bhash_tls13_get_group(server) == v->group);
+        assert(bhash_tls13_write(server, (uintptr_t)"ok", 2) == 2);
+        transfer(so, ci, 0);
+        assert(bhash_tls13_read(client, (uintptr_t)hello, sizeof(hello)) == 2 && !memcmp(hello, "ok", 2));
+        bhash_tls13_session_free(ticket);
+        ticket = bhash_tls13_take_session(client);
+        assert(ticket && !bhash_tls13_session_max_early_data(ticket));
+        bhash_tls13_free(client);
+        bhash_tls13_free(server);
+        bhash_bio_free(ci);
+        bhash_bio_free(co);
+        bhash_bio_free(si);
+        bhash_bio_free(so);
+    }
+    bhash_tls13_session_free(ticket);
+    bhash_tls13_server_sessions_free(cache);
+}
+
 static void check_kem(const struct kem_profile *v) {
     int kem_offset = v->kem_offset;
     int pure = v->group == BHASH_TLS13_MLKEM512 || v->group == BHASH_TLS13_MLKEM768 ||
@@ -253,6 +314,9 @@ static void check_kem(const struct kem_profile *v) {
     bhash_pem pem = bhash_pem_read(view);
     assert(pem);
     const char name[] = "server.example.test";
+    check_kem_session(v, chain, pem, 0);
+    check_kem_session(v, chain, pem, 1);
+    printf("%s native cached and stateless session resumption passed\n", v->name);
     for (enum retry_case test = GROUP_RETRY; test <= MULTI_COOKIE; ++test)
         check_kem_retry(v, chain, pem, test);
     printf("%s native multiple shares, HelloRetryRequest and cookie tests passed\n", v->name);
@@ -334,21 +398,140 @@ static void check_kem(const struct kem_profile *v) {
            v->name);
 }
 
+static const struct kem_profile profiles[] = {
+    {BHASH_TLS13_MLKEM512, "MLKEM512", 800, 768, 0,
+     bhash_tls13_new_x509_mlkem512, bhash_tls13_server_use_mlkem512},
+    {BHASH_TLS13_MLKEM768, "MLKEM768", 1184, 1088, 0,
+     bhash_tls13_new_x509_mlkem768, bhash_tls13_server_use_mlkem768},
+    {BHASH_TLS13_MLKEM1024, "MLKEM1024", 1568, 1568, 0,
+     bhash_tls13_new_x509_mlkem1024, bhash_tls13_server_use_mlkem1024},
+    {BHASH_TLS13_X25519MLKEM768, "X25519MLKEM768", 1216, 1120, 0,
+     bhash_tls13_new_x509_hybrid, bhash_tls13_server_use_x25519mlkem768},
+    {BHASH_TLS13_SECP256R1MLKEM768, "SecP256r1MLKEM768", 1249, 1153, 65,
+     bhash_tls13_new_x509_secp256r1mlkem768, bhash_tls13_server_use_secp256r1mlkem768},
+    {BHASH_TLS13_SECP384R1MLKEM1024, "SecP384r1MLKEM1024", 1665, 1665, 97,
+     bhash_tls13_new_x509_secp384r1mlkem1024, bhash_tls13_server_use_secp384r1mlkem1024}
+};
+
+static void session_entropy(unsigned char entropy[64]) {
+#ifdef _WIN32
+    assert(BCryptGenRandom(NULL, entropy, 64, 2) == 0);
+#else
+    assert(getrandom(entropy, 64, 0) == 64);
+#endif
+}
+
+static void session_exchange(bhash_tls13 tls, int server, int resumed) {
+    const char request[] = "GET / HTTP/1.0\r\n\r\n";
+    const char reply[] = "HTTP/1.0 200 OK\r\n\r\nBhash ML-KEM session\n";
+    const char *message = server ? reply : request;
+    char buffer[32768];
+    size_t used = 0;
+    int64_t result;
+    clock_t start = clock();
+    do {
+        assert(clock() - start < 15 * CLOCKS_PER_SEC);
+        result = bhash_tls13_step(tls);
+    } while (result == BHASH_TLS13_WANT_READ || result == BHASH_TLS13_WANT_WRITE || result == 0);
+    assert(result == 1);
+    if (!server) {
+        do {
+            assert(clock() - start < 15 * CLOCKS_PER_SEC);
+            result = bhash_tls13_write(tls, (uintptr_t)message, strlen(message));
+        } while (result == BHASH_TLS13_WANT_WRITE);
+        assert(result == (int64_t)strlen(message));
+    }
+    for (;;) {
+        assert(used < sizeof(buffer) - 1 && clock() - start < 15 * CLOCKS_PER_SEC);
+        result = bhash_tls13_read(tls, (uintptr_t)(buffer + used), sizeof(buffer) - 1 - used);
+        if (result == 0 || result == BHASH_TLS13_WANT_READ || result == BHASH_TLS13_WANT_WRITE) continue;
+        assert(result > 0);
+        used += (size_t)result;
+        buffer[used] = 0;
+        if (server ? strstr(buffer, "\r\n\r\n") != NULL : strstr(buffer, "</pre></BODY></HTML>") != NULL) break;
+    }
+    if (server) {
+        assert(!memcmp(buffer, "GET /", 5));
+        do {
+            assert(clock() - start < 15 * CLOCKS_PER_SEC);
+            result = bhash_tls13_write(tls, (uintptr_t)message, strlen(message));
+        } while (result == BHASH_TLS13_WANT_WRITE);
+        assert(result == (int64_t)strlen(message));
+    } else {
+        assert(!memcmp(buffer, "HTTP/1.0 200", 12));
+        assert(strstr(buffer, resumed ? "Reused, TLSv1.3" : "New, TLSv1.3"));
+    }
+    do {
+        assert(clock() - start < 15 * CLOCKS_PER_SEC);
+        result = bhash_tls13_shutdown(tls);
+    } while (result == BHASH_TLS13_WANT_WRITE);
+    assert(result == 1);
+}
+
+void kem_session_network(int port, const char *group) {
+    const struct kem_profile *v = NULL;
+    for (size_t i = 0; i < sizeof(profiles)/sizeof(profiles[0]); i++)
+        if (!strcmp(group, profiles[i].name)) v = &profiles[i];
+    assert(v);
+    const char host[] = "server.example.test";
+    unsigned char leaf[8192], issuer[8192], key[8192], entropy[64];
+    bhash_tls13_der_certificate chain[2];
+    bhash_bio view = 0;
+    bhash_pem pem = 0;
+    bhash_tls13_server_sessions cache = 0;
+    bhash_tls13_session ticket = 0;
+    if (!port) {
+        chain[0] = (bhash_tls13_der_certificate){(uintptr_t)leaf, fixture("compat-leaf.der", leaf, sizeof(leaf))};
+        chain[1] = (bhash_tls13_der_certificate){(uintptr_t)issuer, fixture("compat-issuer.der", issuer, sizeof(issuer))};
+        view = bhash_bio_new_view((uintptr_t)key, fixture("compat-key.pem", key, sizeof(key)));
+        pem = bhash_pem_read(view);
+        cache = bhash_tls13_server_sessions_new(4, 300);
+        assert(pem && cache);
+    }
+    int listener = port ? -1 : open_loopback(0);
+    // A fourth connection attempts to reuse the ticket with a different group.
+    for (int round = 0; round < (port ? 3 : 4); ++round) {
+        int fd = port ? open_loopback(port) : accept_loopback(listener);
+        assert(fd >= 0);
+        bhash_bio bio = bhash_bio_new_tcp(fd, 1);
+        assert(bio);
+        session_entropy(entropy);
+        bhash_tls13 tls;
+        if (!port) {
+            tls = bhash_tls13_server_new_x509_p256((uintptr_t)chain, 2, bhash_pem_data(pem),
+                bhash_pem_length(pem), (uintptr_t)entropy, bio, bio);
+            assert(tls && (round == 3 || v->select_group(tls)) && bhash_tls13_server_enable_resumption(tls, cache));
+        } else if (!round) {
+            tls = v->create((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, sizeof(host)-1, bio, bio);
+        } else {
+            assert(!bhash_tls13_session_max_early_data(ticket));
+            assert(!bhash_tls13_resume_early(ticket, (uintptr_t)entropy, bio, bio));
+            tls = bhash_tls13_resume_ex(ticket, (uintptr_t)entropy, bio, bio,
+                round == 2 ? BHASH_TLS13_CLIENT_DEFER_KEY_SHARE : 0);
+            assert(tls && !bhash_tls13_resume(ticket, (uintptr_t)entropy, bio, bio));
+            bhash_tls13_session_free(ticket);
+        }
+        assert(tls);
+        session_exchange(tls, !port, round != 0);
+        assert(bhash_tls13_get_group(tls) == (round == 3 ? BHASH_TLS13_X25519 : v->group));
+        if (port) {
+            ticket = bhash_tls13_take_session(tls);
+            assert(ticket);
+        }
+        bhash_tls13_free(tls);
+        bhash_bio_free(bio);
+    }
+    if (port) bhash_tls13_session_free(ticket);
+    else {
+        close_loopback(listener);
+        bhash_tls13_server_sessions_free(cache);
+        bhash_pem_free(pem);
+        bhash_bio_free(view);
+    }
+    printf("TLS 1.3 %s %s session resumption with OpenSSL passed\n", group, port ? "client" : "server");
+}
+
 void kem_native_test(void) {
-    static const struct kem_profile profiles[] = {
-        {BHASH_TLS13_MLKEM512, "MLKEM512", 800, 768, 0,
-         bhash_tls13_new_x509_mlkem512, bhash_tls13_server_use_mlkem512},
-        {BHASH_TLS13_MLKEM768, "MLKEM768", 1184, 1088, 0,
-         bhash_tls13_new_x509_mlkem768, bhash_tls13_server_use_mlkem768},
-        {BHASH_TLS13_MLKEM1024, "MLKEM1024", 1568, 1568, 0,
-         bhash_tls13_new_x509_mlkem1024, bhash_tls13_server_use_mlkem1024},
-        {BHASH_TLS13_X25519MLKEM768, "X25519MLKEM768", 1216, 1120, 0,
-         bhash_tls13_new_x509_hybrid, bhash_tls13_server_use_x25519mlkem768},
-        {BHASH_TLS13_SECP256R1MLKEM768, "SecP256r1MLKEM768", 1249, 1153, 65,
-         bhash_tls13_new_x509_secp256r1mlkem768, bhash_tls13_server_use_secp256r1mlkem768},
-        {BHASH_TLS13_SECP384R1MLKEM1024, "SecP384r1MLKEM1024", 1665, 1665, 97,
-         bhash_tls13_new_x509_secp384r1mlkem1024, bhash_tls13_server_use_secp384r1mlkem1024}
-    };
     uint16_t groups[] = {BHASH_TLS13_X25519, BHASH_TLS13_MLKEM512, BHASH_TLS13_MLKEM768,
                          BHASH_TLS13_MLKEM1024, BHASH_TLS13_X25519MLKEM768};
     bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
