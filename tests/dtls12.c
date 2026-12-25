@@ -132,10 +132,27 @@ static void memory_test(void) {
     assert(bhash_dtls12_read(server, (uintptr_t)data, 5) == 5 && !memcmp(data, "later", 5));
     assert(!feed(server, &packets[0]) && feed(server, &first) == 1 && !feed(server, &first));
     assert(bhash_dtls12_read(server, (uintptr_t)data, sizeof(data)) == sizeof(data));
+    // A valid but previously unseen packet outside the window is stale.
+    assert(bhash_dtls12_write(client, (uintptr_t)"old", 3) == 3 && next(client, &first));
+    for (int i = 0; i < 64; i++) {
+        assert(bhash_dtls12_write(client, (uintptr_t)"a", 1) == 1);
+        assert(next(client, &packets[0]));
+    }
+    assert(feed(server, &packets[0]) == 1);
+    assert(bhash_dtls12_read(server, (uintptr_t)data, sizeof(data)) == 1);
+    assert(!feed(server, &first) && !bhash_dtls12_read(server, (uintptr_t)data, sizeof(data)));
     assert(bhash_dtls12_shutdown(client) == 1 && next(client, &first) && feed(server, &first) == 1);
     assert(bhash_dtls12_read(server, (uintptr_t)data, sizeof(data)) == -3);
     bhash_dtls12_free(client);
     bhash_dtls12_free(server);
+    client = client_new("server.example.test");
+    for (int i = 0; i < 6; ++i) {
+        assert(next(client, &first) && !next(client, &packets[0]));
+        assert(bhash_dtls12_timeout(client, 60000) == 1);
+    }
+    assert(next(client, &first) && bhash_dtls12_timeout(client, 60000) == -1);
+    assert(bhash_dtls12_status(client) == -1);
+    bhash_dtls12_free(client);
     puts("DTLS 1.2 cookie, fragmentation, reordering, retransmission, replay and close tests passed");
 }
 
@@ -199,7 +216,12 @@ static void network_test(int port, int rsa) {
         unsigned char wire[16384];
         socklen_t length = sizeof(addr);
         int n = (int)recvfrom(fd, (char *)wire, sizeof(wire), 0, (struct sockaddr *)&addr, &length);
-        assert(n > 0);
+        if (n <= 0) {
+            fprintf(stderr, "DTLS 1.2 UDP receive failed, suite %lld, sent %d, received %d\n",
+                    (long long)bhash_dtls12_status(peer), sent, received);
+            perror("recvfrom");
+            exit(1);
+        }
         if (!connected) {
             assert(!connect(fd, (struct sockaddr *)&addr, length));
             connected = 1;

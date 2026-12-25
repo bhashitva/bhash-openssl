@@ -290,7 +290,10 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$compat_reference" >compat-reference.log
     timeout 20 "$compat"
     timeout 20 "$dtls"
-    printf 'openssl-dtls\n' >dtls-input
+    # Keep stdin open until the UDP peer sends close_notify. A regular file
+    # can signal EOF before OpenSSL reads the peer's application record.
+    mkfifo dtls-input
+    exec 9<>dtls-input
     timeout 20 "$compat" 0 >compat-port &
     listener=$!
     for ((i=0; i<100; i++)); do
@@ -402,11 +405,15 @@ trap 'rm -rf -- "$stage"' EXIT
         cat "$port_file"
         options=(-dtls1_2 -cipher "$suite" -groups X25519:P-256 -quiet -ign_eof -mtu 1200)
         port=$(python3 -c 'import socket; s=socket.socket(type=socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+        printf 'openssl-dtls\n' >&9
         timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -listen -naccept 1 \
-            "${options[@]}" "${identity[@]}" <dtls-input >dtls-server.log &
+            "${options[@]}" "${identity[@]}" <&9 >dtls-server.log &
         listener=$!
         sleep .2
-        timeout 20 "$dtls" "$port" "$profile"
+        if ! timeout 20 "$dtls" "$port" "$profile"; then
+            cat dtls-server.log
+            exit 1
+        fi
         wait "$listener"
         grep -q 'bhash-dtls' dtls-server.log
         port_file="dtls-$profile-port"
@@ -417,13 +424,15 @@ trap 'rm -rf -- "$stage"' EXIT
             sleep .05
         done
         port=$(head -1 "$port_file")
+        printf 'openssl-dtls\n' >&9
         timeout 20 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" \
             -verify_return_error -CAfile compat-ca.pem -servername "$site" -verify_hostname "$site" \
-            <dtls-input >dtls-client.log
+            <&9 >dtls-client.log
         wait "$listener"
         grep -q 'bhash-dtls' dtls-client.log
         cat "$port_file"
     done
+    exec 9>&-
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     suite=TLS_AES_256_GCM_SHA384
     timeout 40 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 2 \
