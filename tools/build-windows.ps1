@@ -70,10 +70,12 @@ try {
             '-fuse-ld=lld','-Icompat/include','-Iinclude','tests/openssl_compat.c','tests/openssl_compat_tcp.c',
             "$directory/bhashopenssl-compat.lib",'-o',"$directory/compat.exe",
             '-Xlinker',"/libpath:$SdkLib",'-lkernel32','-lbcrypt','-lws2_32','-ladvapi32','-lcrypt32','-lshell32')
-        Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',
-            '-fuse-ld=lld','-Icompat/include','-Iinclude','tests/evp_mlkem.c',
-            "$directory/bhashopenssl-compat.lib",'-o',"$directory/evp-mlkem.exe",
-            '-Xlinker',"/libpath:$SdkLib",'-lkernel32','-lbcrypt','-lws2_32','-ladvapi32','-lcrypt32','-lshell32')
+        foreach ($algorithm in @('mlkem','mldsa')) {
+            Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',
+                '-fuse-ld=lld','-Icompat/include','-Iinclude',"tests/evp_$algorithm.c",
+                "$directory/bhashopenssl-compat.lib",'-o',"$directory/evp-$algorithm.exe",
+                '-Xlinker',"/libpath:$SdkLib",'-lkernel32','-lbcrypt','-lws2_32','-ladvapi32','-lcrypt32','-lshell32')
+        }
         foreach ($test in @('smoke','windows_smoke_start','windows_peer','windows_reference')) {
             Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
                 '-ffreestanding','-fno-builtin','-fno-stack-protector','-Iinclude',

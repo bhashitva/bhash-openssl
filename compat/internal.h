@@ -30,6 +30,11 @@ int64_t bhash_compat_mlkem_generate(int64_t rank, uintptr_t seed, uintptr_t key,
 int64_t bhash_compat_mlkem_encapsulate(int64_t rank, uintptr_t key, uintptr_t ciphertext, uintptr_t secret);
 int64_t bhash_compat_mlkem_decapsulate(int64_t rank, uintptr_t key, uintptr_t ciphertext, uintptr_t secret);
 int64_t bhash_compat_mlkem_validate(int64_t rank, uintptr_t key, int64_t private_key);
+int64_t bhash_compat_mldsa_generate(int64_t profile, uintptr_t seed, uintptr_t priv, uintptr_t pub, int64_t random);
+int64_t bhash_compat_mldsa_import(int64_t profile, uintptr_t priv, uintptr_t pub);
+int64_t bhash_compat_mldsa_operation(int64_t profile, uintptr_t key, uintptr_t msg, int64_t length,
+                                    uintptr_t sig, uintptr_t context);
+uintptr_t bhash_compat_mldsa_seed(uintptr_t der, int64_t length);
 int64_t bhash_compat_check_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
 int64_t bhash_compat_check_client_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
 int64_t bhash_compat_verify_peer(bhash_tls13 tls, uintptr_t file, uintptr_t directory,
@@ -94,13 +99,12 @@ struct evp_pkey_st {
     atomic_uint refs;
     int type;
     size_t length;
-    unsigned char der[];
+    unsigned char *der;
+    size_t der_length;
+    unsigned char data[];
 };
 
-static inline int compat_mlkem_key(const EVP_PKEY *key) {
-    return key && key->type >= EVP_PKEY_ML_KEM_512 && key->type <= EVP_PKEY_ML_KEM_1024;
-}
-
+EVP_PKEY *compat_mldsa_key(int type, const unsigned char *seed);
 EVP_PKEY *compat_key(const unsigned char *der, size_t length);
 enum role { UNSET, CLIENT, SERVER };
 int compat_check_identity(X509 *const *certs, size_t count, const EVP_PKEY *key, enum role role);

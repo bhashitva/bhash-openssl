@@ -11,6 +11,7 @@ int EVP_MD_get_block_size(const EVP_MD *md) { return md ? md->block : -1; }
 
 struct evp_md_ctx_st {
     const EVP_MD *md;
+    EVP_PKEY_CTX *pctx;
     uint64_t work[208];
     unsigned char tail[128];
     size_t used, total;
@@ -24,6 +25,7 @@ EVP_MD_CTX *EVP_MD_CTX_new(void) {
 
 int EVP_MD_CTX_reset(EVP_MD_CTX *ctx) {
     if (!ctx) return 0;
+    EVP_PKEY_CTX_free(ctx->pctx);
     compat_clear(ctx, sizeof(*ctx));
     return 1;
 }
@@ -73,11 +75,58 @@ int EVP_DigestFinal_ex(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size) 
 
 int EVP_Digest(const void *data, size_t length, unsigned char *out, unsigned int *size,
                const EVP_MD *md, ENGINE *engine) {
-    EVP_MD_CTX ctx;
+    EVP_MD_CTX ctx = {0};
     int ok = EVP_DigestInit_ex(&ctx, md, engine) && EVP_DigestUpdate(&ctx, data, length)
              && EVP_DigestFinal_ex(&ctx, out, size);
     EVP_MD_CTX_reset(&ctx);
     return ok;
+}
+
+static int digest_signature_init(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, OSSL_LIB_CTX *libctx,
+                                 const char *propq, EVP_PKEY *key, const OSSL_PARAM params[], int sign) {
+    if (!ctx) return compat_error(BAD_ARGUMENT);
+    EVP_PKEY_CTX *next = EVP_PKEY_CTX_new_from_pkey(libctx, key, propq);
+    if (!next) return 0;
+    int ok = sign ? EVP_PKEY_sign_message_init(next, NULL, params) : EVP_PKEY_verify_message_init(next, NULL, params);
+    if (!ok) {
+        EVP_PKEY_CTX_free(next);
+        return 0;
+    }
+    EVP_MD_CTX_reset(ctx);
+    ctx->pctx = next;
+    if (pctx) *pctx = next;
+    return 1;
+}
+
+int EVP_DigestSignInit(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const EVP_MD *md, ENGINE *engine, EVP_PKEY *key) {
+    if (md || engine) return compat_error(BAD_DIGEST);
+    return digest_signature_init(ctx, pctx, NULL, NULL, key, NULL, 1);
+}
+
+int EVP_DigestVerifyInit(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const EVP_MD *md, ENGINE *engine, EVP_PKEY *key) {
+    if (md || engine) return compat_error(BAD_DIGEST);
+    return digest_signature_init(ctx, pctx, NULL, NULL, key, NULL, 0);
+}
+
+int EVP_DigestSignInit_ex(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const char *mdname, OSSL_LIB_CTX *libctx,
+                          const char *propq, EVP_PKEY *key, const OSSL_PARAM params[]) {
+    if (mdname) return compat_error(BAD_DIGEST);
+    return digest_signature_init(ctx, pctx, libctx, propq, key, params, 1);
+}
+
+int EVP_DigestVerifyInit_ex(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const char *mdname, OSSL_LIB_CTX *libctx,
+                            const char *propq, EVP_PKEY *key, const OSSL_PARAM params[]) {
+    if (mdname) return compat_error(BAD_DIGEST);
+    return digest_signature_init(ctx, pctx, libctx, propq, key, params, 0);
+}
+
+int EVP_DigestSign(EVP_MD_CTX *ctx, unsigned char *sig, size_t *siglen, const unsigned char *msg, size_t msglen) {
+    return EVP_PKEY_sign(ctx ? ctx->pctx : NULL, sig, siglen, msg, msglen);
+}
+
+int EVP_DigestVerify(EVP_MD_CTX *ctx, const unsigned char *sig, size_t siglen,
+                     const unsigned char *msg, size_t msglen) {
+    return EVP_PKEY_verify(ctx ? ctx->pctx : NULL, sig, siglen, msg, msglen);
 }
 
 EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
@@ -88,6 +137,7 @@ EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
         compat_error(BAD_KEY);
         return NULL;
     }
+    if (type >= 4) return compat_mldsa_key(types[type], (const unsigned char *)bhash_compat_mldsa_seed((uintptr_t)der, length));
     EVP_PKEY *key = malloc(sizeof(*key) + length);
     if (!key) {
         compat_error(NO_MEMORY);
@@ -96,6 +146,8 @@ EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
     atomic_init(&key->refs, 1);
     key->type = types[type];
     key->length = length;
+    key->der = key->data;
+    key->der_length = length;
     memcpy(key->der, der, length);
     return key;
 }
@@ -108,7 +160,8 @@ int EVP_PKEY_up_ref(EVP_PKEY *key) {
 
 void EVP_PKEY_free(EVP_PKEY *key) {
     if (key && atomic_fetch_sub(&key->refs, 1) == 1) {
-        compat_clear(key->der, key->length);
+        compat_clear(key->data, key->length);
+        if (key->der) compat_clear(key->der, key->der_length);
         free(key);
     }
 }
