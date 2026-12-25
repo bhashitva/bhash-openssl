@@ -726,10 +726,10 @@ static void memory12(int rsa, int wrong_host) {
     SSL_free(server);
 }
 
-static void hybrid_network(int port) {
+static void hybrid_network(int port, const char *group) {
     SSL_CTX *ctx = make_context(!port, SERVER_ONLY, "compat-ca.pem");
     CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
-    CHECK(SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768"));
+    CHECK(SSL_CTX_set1_groups_list(ctx, group));
     SSL *ssl = SSL_new(ctx);
     SSL_CTX_free(ctx);
     CHECK(ssl);
@@ -744,7 +744,7 @@ static void hybrid_network(int port) {
     SSL_free(ssl);
     close_loopback(fd);
     if (!port) close_loopback(listener);
-    printf("TLS 1.3 X25519MLKEM768 %s with OpenSSL passed\n", port ? "client" : "server");
+    printf("TLS 1.3 %s %s with OpenSSL passed\n", group, port ? "client" : "server");
 }
 
 static SSL_CTX *mldsa_context(int server, const char *profile) {
@@ -842,8 +842,8 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
-    } else if (argc == 3 && !strcmp(argv[2], "hybrid")) {
-        hybrid_network(atoi(argv[1]));
+    } else if (argc == 3 && (!strcmp(argv[2], "hybrid") || !strcmp(argv[2], "p256hybrid"))) {
+        hybrid_network(atoi(argv[1]), !strcmp(argv[2], "hybrid") ? "X25519MLKEM768" : "SecP256r1MLKEM768");
     } else if (argc == 3 && (!strcmp(argv[2], "mldsa44") || !strcmp(argv[2], "mldsa65") || !strcmp(argv[2], "mldsa87"))) {
         mldsa_network(atoi(argv[1]), argv[2]);
     } else if (argc == 3 && !strcmp(argv[2], "san")) {

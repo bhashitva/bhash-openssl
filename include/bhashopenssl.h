@@ -13,6 +13,7 @@ typedef uintptr_t bhash_pem;
 typedef uintptr_t bhash_tls13;
 #define BHASH_TLS13_X25519 29
 #define BHASH_TLS13_X25519MLKEM768 4588
+#define BHASH_TLS13_SECP256R1MLKEM768 4587
 typedef uintptr_t bhash_tls12;
 typedef uintptr_t bhash_dtls12;
 typedef uintptr_t bhash_quic;
@@ -863,12 +864,15 @@ void bhash_tls13_free(bhash_tls13 connection);
 /* TLS 1.3 hybrid key exchange with certificate authentication. The client
  * validates the named host with a CA file or directory and generates both
  * ephemeral keys internally. The server setter requires an X.509 server
- * before its first step. Both endpoints require X25519MLKEM768 in the
+ * before its first step. Both endpoints require the selected group in the
  * first hello. The group getter returns the IANA code after the handshake
  * or zero until completion. */
 bhash_tls13 bhash_tls13_new_x509_hybrid(uintptr_t file, uintptr_t directory,
     uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output);
 int64_t bhash_tls13_server_use_x25519mlkem768(bhash_tls13 server);
+bhash_tls13 bhash_tls13_new_x509_secp256r1mlkem768(uintptr_t file, uintptr_t directory,
+    uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output);
+int64_t bhash_tls13_server_use_secp256r1mlkem768(bhash_tls13 server);
 int64_t bhash_tls13_get_group(bhash_tls13 connection);
 
 #ifdef __cplusplus
