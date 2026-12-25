@@ -423,10 +423,10 @@ trap 'rm -rf -- "$stage"' EXIT
             sessions=(-tls1_3 -groups "$group" -ciphersuites TLS_CHACHA20_POLY1305_SHA256)
             port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
             timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 3 "${sessions[@]}" \
-                -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key >"$group-session.log" 2>&1 &
+                -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key >"${prefix}$group-session.log" 2>&1 &
             listener=$!
             for ((i=0; i<100; i++)); do
-                if grep -q ACCEPT "$group-session.log"; then break; fi
+                if grep -q ACCEPT "${prefix}$group-session.log"; then break; fi
                 sleep .05
             done
             timeout 30 "$compat" "$port" "${prefix}session-$group"
@@ -434,34 +434,34 @@ trap 'rm -rf -- "$stage"' EXIT
             # Reuse the open FIFO so stdin stays live while OpenSSL issues tickets.
             timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -naccept 2 "${sessions[@]}" \
                 -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key \
-                -early_data -max_early_data 1024 -num_tickets 1 -ign_eof <&9 >"$group-early.log" 2>&1 &
+                -early_data -max_early_data 1024 -num_tickets 1 -ign_eof <&9 >"${prefix}$group-early.log" 2>&1 &
             listener=$!
             for ((i=0; i<100; i++)); do
-                if grep -q ACCEPT "$group-early.log"; then break; fi
+                if grep -q ACCEPT "${prefix}$group-early.log"; then break; fi
                 sleep .05
             done
             if ! timeout 30 "$compat" "$port" "${prefix}early-$group"; then
-                tail -20 "$group-early.log"
+                tail -20 "${prefix}$group-early.log"
                 exit 1
             fi
             wait "$listener"
-            if ! grep -q 'bhash-early' "$group-early.log"; then
-                tail -20 "$group-early.log"
+            if ! grep -q 'bhash-early' "${prefix}$group-early.log"; then
+                tail -20 "${prefix}$group-early.log"
                 exit 1
             fi
             printf 'openssl-early' >"$group-early.bin"
-            timeout 30 "$compat" 0 "${prefix}session-$group" >"$group-session-port" &
+            timeout 30 "$compat" 0 "${prefix}session-$group" >"${prefix}$group-session-port" &
             listener=$!
             for ((i=0; i<100; i++)); do
-                if [[ -s "$group-session-port" ]]; then break; fi
+                if [[ -s "${prefix}$group-session-port" ]]; then break; fi
                 sleep .05
             done
-            port=$(head -1 "$group-session-port")
+            port=$(head -1 "${prefix}$group-session-port")
             for round in 0 1 2 3; do
                 session_in=()
                 expected=New
                 if ((round > 0)); then
-                    session_in=(-sess_in "$group-$((round-1)).session")
+                    session_in=(-sess_in "${prefix}$group-$((round-1)).session")
                     expected=Reused
                 fi
                 if ((round == 1 || round == 2)); then
@@ -474,16 +474,16 @@ trap 'rm -rf -- "$stage"' EXIT
                 fi
                 timeout 30 "$reference" s_client -connect "127.0.0.1:$port" "${sessions[@]}" -ign_eof \
                     -verify_return_error -CAfile compat-ca.pem -servername server.example.test \
-                    -verify_hostname server.example.test "${session_in[@]}" -sess_out "$group-$round.session" \
+                    -verify_hostname server.example.test "${session_in[@]}" -sess_out "${prefix}$group-$round.session" \
                     <cli-request >"$group-$round.reply"
                 grep -q "$expected, TLSv1.3" "$group-$round.reply"
                 if ((round == 1)); then grep -q 'Early data was accepted' "$group-$round.reply"; fi
                 if ((round == 2)); then grep -q 'Early data was rejected' "$group-$round.reply"; fi
                 grep -q 'Bhash ML-KEM session' "$group-$round.reply"
-                test -s "$group-$round.session"
+                test -s "${prefix}$group-$round.session"
             done
             wait "$listener"
-            cat "$group-session-port"
+            cat "${prefix}$group-session-port"
         done
         modes=("$profile" "retry-$group" "prefs-$group" "multi-$group")
         if [[ $profile == MLKEM512 ]]; then modes+=("prefs-X25519" "multi-X25519"); fi

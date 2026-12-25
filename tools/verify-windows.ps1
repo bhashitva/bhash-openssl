@@ -1263,14 +1263,14 @@ try {
             Assert-Condition (Select-String -Quiet -Path $launch.RedirectStandardOutput -Pattern 'bhash-early') `
                 "OpenSSL did not receive the $group early payload."
             [IO.File]::WriteAllText((Join-Path $stage "$group-early.bin"), 'openssl-early')
-            $portPath = Join-Path $stage "$group-session-port"
+            $portPath = Join-Path $stage "${prefix}$group-session-port"
             $native = Start-BhashListener $compat $stage $portPath "${prefix}session-$group"
             try {
                 foreach ($round in 0,1,2,3) {
                     $sessionInput = @()
                     $expected = 'New'
                     if ($round -gt 0) {
-                        $sessionInput = @('-sess_in',"$group-$($round-1).session")
+                        $sessionInput = @('-sess_in',"${prefix}$group-$($round-1).session")
                         $expected = 'Reused'
                     }
                     if ($round -in 1,2) { $sessionInput += @('-early_data',"$group-early.bin") }
@@ -1280,10 +1280,10 @@ try {
                     }
                     $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @sessionOptions `
                         -verify_return_error -CAfile compat-ca.pem -servername server.example.test -verify_hostname server.example.test `
-                        -ign_eof @sessionInput -sess_out "$group-$round.session" 2>"$group-session.err"
+                        -ign_eof @sessionInput -sess_out "${prefix}$group-$round.session" 2>"${prefix}$group-session.err"
                     Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match "$expected, TLSv1.3" -and
-                        ($reply -join "`n") -match 'Bhash ML-KEM session' -and (Test-Path "$group-$round.session")) `
-                        "$group session $round failed. $(Get-Content "$group-session.err")"
+                        ($reply -join "`n") -match 'Bhash ML-KEM session' -and (Test-Path "${prefix}$group-$round.session")) `
+                        "$group session $round failed. $(Get-Content "${prefix}$group-session.err")"
                     if ($round -in 1,2) {
                         $decision = if ($round -eq 1) { 'accepted' } else { 'rejected' }
                         Assert-Condition (($reply -join "`n") -match "Early data was $decision") "Unexpected $group early data status."
