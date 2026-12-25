@@ -865,6 +865,15 @@ int64_t bhash_tls13_early_status(bhash_tls13 connection);
 void bhash_tls13_session_free(bhash_tls13_session session);
 void bhash_tls13_free(bhash_tls13 connection);
 
+/* TLS 1.3 X.509 group lists contain 1 to 7 distinct BHASH_TLS13 group IDs.
+ * Both functions copy the list. The client sends a share for its first group
+ * or an empty list with BHASH_TLS13_CLIENT_DEFER_KEY_SHARE. The server
+ * chooses its first common group and requests a missing share on retry. */
+bhash_tls13 bhash_tls13_new_x509_groups_ex(uintptr_t file, uintptr_t directory,
+    uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output,
+    const uint16_t *groups, int64_t count, int64_t options);
+int64_t bhash_tls13_server_set_groups(bhash_tls13 server, const uint16_t *groups, int64_t count);
+
 /* TLS 1.3 pure and hybrid ML-KEM with certificate authentication. The client
  * validates the named host with a CA file or directory and generates its
  * ephemeral keys internally. The server setter requires an X.509 server

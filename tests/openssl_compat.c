@@ -729,11 +729,54 @@ static void memory12(int rsa, int wrong_host) {
     SSL_free(server);
 }
 
+#ifdef BHASH_OPENSSL_SSL_H
+static void group_list_checks(void) {
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    CHECK(ctx && SSL_CTX_set1_groups_list(ctx, "MLKEM512:*X25519:MLKEM768"));
+    const char *invalid[] = {"", ":", "X25519:", ":X25519", "X25519::MLKEM512",
+        "X25519:X25519", "MLKEM512:unknown", "*X25519:*MLKEM512", "*", "MLKEM"};
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
+        CHECK(!SSL_CTX_set1_groups_list(ctx, invalid[i]));
+        ERR_clear_error();
+    }
+    SSL *ssl = SSL_new(ctx);
+    CHECK(ssl && !SSL_get0_group_name(ssl));
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+
+    SSL *client = endpoint(0, host, SERVER_ONLY, "compat-ca.pem");
+    SSL *server = endpoint(1, NULL, SERVER_ONLY, "compat-ca.pem");
+    CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(client), "MLKEM512:MLKEM768"));
+    CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(server), "X25519:MLKEM1024"));
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    int result = SSL_connect(client);
+    CHECK(wants_io(client, result));
+    copy_wire(client, server);
+    result = SSL_accept(server);
+    CHECK(SSL_get_error(server, result) == SSL_ERROR_SSL && !SSL_get0_group_name(server));
+    ERR_clear_error();
+    SSL_free(client);
+    SSL_free(server);
+    puts("TLS 1.3 group list validation and no shared group tests passed");
+}
+#endif
+
 static void kem_network(int port, const char *group, int retry) {
     SSL_CTX *ctx = make_context(!port, SERVER_ONLY, "compat-ca.pem");
     CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
-    char groups[64];
-    snprintf(groups, sizeof(groups), "%s%s", port && retry ? "X25519:" : "", group);
+    char groups[128];
+    if (retry == 2) {
+        const char *other = !strcmp(group, "MLKEM512") ? "MLKEM1024" : "MLKEM512";
+        if (!strcmp(group, "X25519")) {
+            strcpy(groups, port ? "MLKEM512:X25519" : "X25519:MLKEM512");
+        } else {
+            snprintf(groups, sizeof(groups), port ? "%s:X25519:%s" : "%s:%s:X25519",
+                     port ? other : group, port ? group : other);
+        }
+    } else {
+        snprintf(groups, sizeof(groups), "%s%s", port && retry ? "X25519:" : "", group);
+    }
     CHECK(SSL_CTX_set1_groups_list(ctx, groups));
     SSL *ssl = SSL_new(ctx);
     SSL_CTX_free(ctx);
@@ -746,11 +789,14 @@ static void kem_network(int port, const char *group, int retry) {
     int fd = port ? listener : accept_loopback(listener);
     exchange(ssl, fd, !port, "http/1.1", port ? "compat.sha256" : NULL);
     CHECK(SSL_version(ssl) == TLS1_3_VERSION);
+#ifdef BHASH_OPENSSL_SSL_H
+    CHECK(SSL_get0_group_name(ssl) && !strcmp(SSL_get0_group_name(ssl), group));
+#endif
     SSL_free(ssl);
     close_loopback(fd);
     if (!port) close_loopback(listener);
     printf("TLS 1.3 %s %s%s with OpenSSL passed\n", group, port ? "client" : "server",
-           retry ? " HelloRetryRequest" : "");
+           retry == 2 ? " group list" : retry ? " HelloRetryRequest" : "");
 }
 
 static SSL_CTX *mldsa_context(int server, const char *profile) {
@@ -831,6 +877,7 @@ int main(int argc, char **argv) {
         revocation_tests();
 #ifdef BHASH_OPENSSL_SSL_H
         strict_status_tests();
+        group_list_checks();
 #endif
         mismatched_key();
         memory_test(SERVER_ONLY, 0, SUCCESS);
@@ -849,6 +896,8 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
+    } else if (argc == 3 && !strncmp(argv[2], "prefs-", 6)) {
+        kem_network(atoi(argv[1]), argv[2] + 6, 2);
     } else if (argc == 3 && !strncmp(argv[2], "retry-", 6)) {
         kem_network(atoi(argv[1]), argv[2] + 6, 1);
     } else if (argc == 3 && (!strcmp(argv[2], "MLKEM512") || !strcmp(argv[2], "MLKEM768") ||

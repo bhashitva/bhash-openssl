@@ -127,7 +127,7 @@ static void check_illegal_parameter(bhash_bio output) {
 
 enum retry_case {
     GROUP_RETRY, COOKIE_ONLY, GROUP_AND_COOKIE, WRONG_GROUP, REPEATED_RETRY,
-    CHANGED_HELLO, WRONG_SECOND_GROUP, ALREADY_SHARED
+    CHANGED_HELLO, WRONG_SECOND_GROUP, ALREADY_SHARED, LIST_RETRY, LIST_COOKIE
 };
 
 static void check_kem_retry(const struct kem_profile *v, const bhash_tls13_der_certificate *chain,
@@ -135,24 +135,41 @@ static void check_kem_retry(const struct kem_profile *v, const bhash_tls13_der_c
     const char host[] = "server.example.test";
     unsigned char entropy[64] = {1, [32] = 3}, cookie_key[32] = {2}, binding[32] = {3};
     unsigned char wire[8192], original[1665];
-    int cookie = test == COOKIE_ONLY || test == GROUP_AND_COOKIE;
-    int initial_share = test == COOKIE_ONLY || test == ALREADY_SHARED;
+    int cookie = test == COOKIE_ONLY || test == GROUP_AND_COOKIE || test == LIST_COOKIE;
+    int initial_share = test == COOKIE_ONLY;
+    int list = test == LIST_RETRY || test == LIST_COOKIE;
+    uint16_t other = v->group == BHASH_TLS13_MLKEM512 ? BHASH_TLS13_MLKEM1024 : BHASH_TLS13_MLKEM512;
+    uint16_t offered[] = {other, BHASH_TLS13_X25519, v->group};
+    uint16_t preferred[] = {BHASH_TLS13_SECP384R1MLKEM1024, v->group, other};
     bhash_bio ci = bhash_bio_new(), co = bhash_bio_new();
     bhash_bio si = bhash_bio_new(), so = bhash_bio_new();
-    bhash_tls13 client = bhash_tls13_new_x509_mlkem_ex((uintptr_t)"compat-ca.pem", 0,
+    bhash_tls13 client = list
+        ? bhash_tls13_new_x509_groups_ex((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host,
+            sizeof(host)-1, ci, co, offered, 3, 0)
+        : bhash_tls13_new_x509_mlkem_ex((uintptr_t)"compat-ca.pem", 0,
         (uintptr_t)host, sizeof(host)-1, ci, co, v->group,
         initial_share ? 0 : BHASH_TLS13_CLIENT_DEFER_KEY_SHARE);
     bhash_tls13 server = bhash_tls13_server_new_x509_p256((uintptr_t)chain, 2, bhash_pem_data(pem),
         bhash_pem_length(pem), (uintptr_t)entropy, si, so);
-    assert(client && server && v->select_group(server));
+    assert(client && server);
+    if (list) {
+        if (preferred[0] == v->group) preferred[0] = BHASH_TLS13_SECP256R1MLKEM768;
+        assert(bhash_tls13_server_set_groups(server, preferred, 3));
+        assert(!bhash_tls13_server_set_groups(server, NULL, 3));
+        assert(!bhash_tls13_server_set_groups(server, preferred, 0));
+        assert(!bhash_tls13_server_set_groups(server, preferred, 8));
+        uint16_t invalid[] = {other, other};
+        assert(!bhash_tls13_server_set_groups(server, invalid, 2));
+        invalid[1] = 0xffff;
+        assert(!bhash_tls13_server_set_groups(server, invalid, 2));
+    } else assert(v->select_group(server));
     if (cookie) assert(bhash_tls13_server_enable_stateless_retry(server, (uintptr_t)cookie_key, (uintptr_t)binding));
 
     int64_t size = bhash_bio_read(co, (uintptr_t)wire, sizeof(wire));
     unsigned char *share = kem_share(wire, size, 0, v);
     if (initial_share) {
         assert(share && v->client_size <= (int)sizeof(original));
-        if (test == ALREADY_SHARED) share[-3] ^= 1; // Hide the offered group from the server.
-        else memcpy(original, share, v->client_size);
+        memcpy(original, share, v->client_size);
     } else {
         assert(!share);
     }
@@ -164,6 +181,14 @@ static void check_kem_retry(const struct kem_profile *v, const bhash_tls13_der_c
         assert(wire[55] == 0 && wire[56] == 51 && wire[57] == 0 && wire[58] == 2);
         assert((wire[59] << 8 | wire[60]) == v->group);
         if (test == WRONG_GROUP) wire[60] ^= 1;
+    }
+    if (test == ALREADY_SHARED) {
+        // Deliver a valid group request to a client that already sent that share.
+        bhash_tls13_free(client);
+        client = v->create((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, sizeof(host)-1, ci, co);
+        assert(client);
+        unsigned char hello[8192];
+        assert(bhash_bio_read(co, (uintptr_t)hello, sizeof(hello)) > 0);
     }
     assert(bhash_bio_write(ci, (uintptr_t)wire, size) == size);
     if (test == WRONG_GROUP || test == ALREADY_SHARED) {
@@ -184,7 +209,9 @@ static void check_kem_retry(const struct kem_profile *v, const bhash_tls13_der_c
                 entropy[0]++;
                 server = bhash_tls13_server_new_x509_p256((uintptr_t)chain, 2, bhash_pem_data(pem),
                     bhash_pem_length(pem), (uintptr_t)entropy, si, so);
-                assert(server && v->select_group(server));
+                assert(server);
+                if (list) assert(bhash_tls13_server_set_groups(server, preferred, 3));
+                else assert(v->select_group(server));
                 assert(bhash_tls13_server_enable_stateless_retry(server, (uintptr_t)cookie_key, (uintptr_t)binding));
             }
             if (test == CHANGED_HELLO) wire[11] ^= 1;
@@ -224,9 +251,9 @@ static void check_kem(const struct kem_profile *v) {
     bhash_pem pem = bhash_pem_read(view);
     assert(pem);
     const char name[] = "server.example.test";
-    for (enum retry_case test = GROUP_RETRY; test <= ALREADY_SHARED; ++test)
+    for (enum retry_case test = GROUP_RETRY; test <= LIST_COOKIE; ++test)
         check_kem_retry(v, chain, pem, test);
-    printf("%s native HelloRetryRequest and cookie tests passed\n", v->name);
+    printf("%s native HelloRetryRequest, group list and cookie tests passed\n", v->name);
     for (int mode = 0; mode < 11; ++mode) {
         // Modes 2, 5, 7, 9 and 10 exercise only the elliptic-curve component.
         if (pure && mode == 2) continue;
