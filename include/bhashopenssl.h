@@ -873,6 +873,11 @@ bhash_tls13 bhash_tls13_new_x509_groups_ex(uintptr_t file, uintptr_t directory,
     uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output,
     const uint16_t *groups, int64_t count, int64_t options);
 int64_t bhash_tls13_server_set_groups(bhash_tls13 server, const uint16_t *groups, int64_t count);
+/* Set one to four bits in share_mask. Bit i sends the share for groups[i].
+ * All groups are advertised, and shares follow the same order. */
+bhash_tls13 bhash_tls13_new_x509_shares(uintptr_t file, uintptr_t directory,
+    uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output,
+    const uint16_t *groups, int64_t count, int64_t share_mask);
 
 /* TLS 1.3 pure and hybrid ML-KEM with certificate authentication. The client
  * validates the named host with a CA file or directory and generates its

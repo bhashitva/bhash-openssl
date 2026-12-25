@@ -418,11 +418,12 @@ trap 'rm -rf -- "$stage"' EXIT
         if [[ $profile == hybrid ]]; then group=X25519MLKEM768; fi
         if [[ $profile == p256hybrid ]]; then group=SecP256r1MLKEM768; fi
         if [[ $profile == p384hybrid ]]; then group=SecP384r1MLKEM1024; fi
-        modes=("$profile" "retry-$group" "prefs-$group")
-        if [[ $profile == MLKEM512 ]]; then modes+=("prefs-X25519"); fi
+        modes=("$profile" "retry-$group" "prefs-$group" "multi-$group")
+        if [[ $profile == MLKEM512 ]]; then modes+=("prefs-X25519" "multi-X25519"); fi
+        if [[ $profile == MLKEM768 ]]; then modes+=("tuple"); fi
         for mode in "${modes[@]}"; do
             selected=$group
-            if [[ $mode == prefs-X25519 ]]; then selected=X25519; fi
+            if [[ $mode == *-X25519 ]]; then selected=X25519; fi
             kem_options=(-tls1_3 -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256)
             client_groups=$selected
             server_trace=()
@@ -430,6 +431,13 @@ trap 'rm -rf -- "$stage"' EXIT
             if [[ $mode == retry-* || $mode == prefs-* ]]; then
                 client_groups="*X25519:$selected"
                 if [[ $selected == X25519 ]]; then client_groups="*MLKEM512:X25519"; fi
+            elif [[ $mode == multi-* ]]; then
+                client_groups="*X25519:*$selected"
+                if [[ $selected == X25519 ]]; then client_groups="*MLKEM512:*X25519"; fi
+            elif [[ $mode == tuple ]]; then
+                client_groups="MLKEM1024:*X25519:*MLKEM768"
+            fi
+            if [[ $mode != "$profile" ]]; then
                 server_trace=(-msg -msgfile "$mode-server.msg")
                 client_trace=(-msg -msgfile "$mode-client.msg")
             fi
@@ -460,6 +468,12 @@ trap 'rm -rf -- "$stage"' EXIT
                 # The fixed HelloRetryRequest random must appear on both OpenSSL peers.
                 grep -qi 'cf 21 ad 74 e5 9a 61 11' "$mode-server.msg"
                 grep -qi 'cf 21 ad 74 e5 9a 61 11' "$mode-client.msg"
+            elif [[ $mode != "$profile" ]]; then
+                # Both peers must complete the handshake without a retry.
+                for trace in "$mode-server.msg" "$mode-client.msg"; do
+                    grep -qi 'ServerHello' "$trace"
+                    if grep -qi 'cf 21 ad 74 e5 9a 61 11' "$trace"; then exit 1; fi
+                done
             fi
         done
     done
