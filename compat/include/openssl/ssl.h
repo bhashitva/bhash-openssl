@@ -83,6 +83,7 @@ int SSL_SESSION_is_resumable(const SSL_SESSION *session);
 uint32_t SSL_SESSION_get_max_early_data(const SSL_SESSION *session);
 int SSL_SESSION_get_protocol_version(const SSL_SESSION *session);
 X509 *SSL_SESSION_get0_peer(SSL_SESSION *session);
+void SSL_SESSION_get0_alpn_selected(const SSL_SESSION *session, const unsigned char **data, size_t *length);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
 int SSL_CTX_get_verify_mode(const SSL_CTX *ctx);
 void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth);

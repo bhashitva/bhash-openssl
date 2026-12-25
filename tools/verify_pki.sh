@@ -419,73 +419,82 @@ trap 'rm -rf -- "$stage"' EXIT
         if [[ $profile == p256hybrid ]]; then group=SecP256r1MLKEM768; fi
         if [[ $profile == p384hybrid ]]; then group=SecP384r1MLKEM1024; fi
         for suite in TLS_CHACHA20_POLY1305_SHA256 TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384; do
-            for driver in "" ssl-; do
-                prefix="${driver}$suite-"
-                # Reuse a freshly issued ticket twice, including a deferred client share.
-                sessions=(-tls1_3 -groups "$group" -ciphersuites "$suite")
-                port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-                timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 3 "${sessions[@]}" \
-                    -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key >"${prefix}$group-session.log" 2>&1 &
-                listener=$!
-                for ((i=0; i<100; i++)); do
-                    if grep -q ACCEPT "${prefix}$group-session.log"; then break; fi
-                    sleep .05
-                done
-                timeout 30 "$compat" "$port" "${driver}session-$group" "$suite"
-                wait "$listener"
-                # Reuse the open FIFO so stdin stays live while OpenSSL issues tickets.
-                timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -naccept 2 "${sessions[@]}" \
-                    -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key \
-                    -early_data -max_early_data 1024 -num_tickets 1 -ign_eof <&9 >"${prefix}$group-early.log" 2>&1 &
-                listener=$!
-                for ((i=0; i<100; i++)); do
-                    if grep -q ACCEPT "${prefix}$group-early.log"; then break; fi
-                    sleep .05
-                done
-                if ! timeout 30 "$compat" "$port" "${driver}early-$group" "$suite"; then
-                    tail -20 "${prefix}$group-early.log"
-                    exit 1
-                fi
-                wait "$listener"
-                if ! grep -q 'bhash-early' "${prefix}$group-early.log"; then
-                    tail -20 "${prefix}$group-early.log"
-                    exit 1
-                fi
-                printf 'openssl-early' >"$group-early.bin"
-                timeout 30 "$compat" 0 "${driver}session-$group" "$suite" >"${prefix}$group-session-port" &
-                listener=$!
-                for ((i=0; i<100; i++)); do
-                    if [[ -s "${prefix}$group-session-port" ]]; then break; fi
-                    sleep .05
-                done
-                port=$(head -1 "${prefix}$group-session-port")
-                for round in 0 1 2 3; do
-                    session_in=()
-                    expected=New
-                    if ((round > 0)); then
-                        session_in=(-sess_in "${prefix}$group-$((round-1)).session")
-                        expected=Reused
+            for mode in default alpn; do
+                for driver in "" ssl-; do
+                    prefix="${driver}$suite-$mode-"
+                    peer_args=("$suite")
+                    alpn_options=()
+                    if [[ $mode == alpn ]]; then
+                        peer_args+=(alpn)
+                        alpn_options=(-alpn http/1.1)
                     fi
-                    if ((round == 1 || round == 2)); then
-                        session_in+=(-early_data "$group-early.bin")
+                    # Reuse a freshly issued ticket twice, including a deferred client share.
+                    sessions=(-tls1_3 -groups "$group" -ciphersuites "$suite" "${alpn_options[@]}")
+                    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+                    timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 3 "${sessions[@]}" \
+                        -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key >"${prefix}$group-session.log" 2>&1 &
+                    listener=$!
+                    for ((i=0; i<100; i++)); do
+                        if grep -q ACCEPT "${prefix}$group-session.log"; then break; fi
+                        sleep .05
+                    done
+                    timeout 30 "$compat" "$port" "${driver}session-$group" "${peer_args[@]}"
+                    wait "$listener"
+                    # Reuse the open FIFO so stdin stays live while OpenSSL issues tickets.
+                    timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -naccept 2 "${sessions[@]}" \
+                        -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key \
+                        -early_data -max_early_data 1024 -num_tickets 1 -ign_eof <&9 >"${prefix}$group-early.log" 2>&1 &
+                    listener=$!
+                    for ((i=0; i<100; i++)); do
+                        if grep -q ACCEPT "${prefix}$group-early.log"; then break; fi
+                        sleep .05
+                    done
+                    if ! timeout 30 "$compat" "$port" "${driver}early-$group" "${peer_args[@]}"; then
+                        tail -20 "${prefix}$group-early.log"
+                        exit 1
                     fi
-                    # A ticket from this group must not resume under X25519.
-                    if ((round == 3)); then
-                        sessions=(-tls1_3 -groups X25519 -ciphersuites "$suite")
+                    wait "$listener"
+                    if ! grep -q 'bhash-early' "${prefix}$group-early.log"; then
+                        tail -20 "${prefix}$group-early.log"
+                        exit 1
+                    fi
+                    printf 'openssl-early' >"$group-early.bin"
+                    timeout 30 "$compat" 0 "${driver}session-$group" "${peer_args[@]}" >"${prefix}$group-session-port" &
+                    listener=$!
+                    for ((i=0; i<100; i++)); do
+                        if [[ -s "${prefix}$group-session-port" ]]; then break; fi
+                        sleep .05
+                    done
+                    port=$(head -1 "${prefix}$group-session-port")
+                    for round in 0 1 2 3; do
+                        session_in=()
                         expected=New
-                    fi
-                    timeout 30 "$reference" s_client -connect "127.0.0.1:$port" "${sessions[@]}" -ign_eof \
-                        -verify_return_error -CAfile compat-ca.pem -servername server.example.test \
-                        -verify_hostname server.example.test "${session_in[@]}" -sess_out "${prefix}$group-$round.session" \
-                        <cli-request >"$group-$round.reply"
-                    grep -q "$expected, TLSv1.3" "$group-$round.reply"
-                    if ((round == 1)); then grep -q 'Early data was accepted' "$group-$round.reply"; fi
-                    if ((round == 2)); then grep -q 'Early data was rejected' "$group-$round.reply"; fi
-                    grep -q 'Bhash ML-KEM session' "$group-$round.reply"
-                    test -s "${prefix}$group-$round.session"
+                        if ((round > 0)); then
+                            session_in=(-sess_in "${prefix}$group-$((round-1)).session")
+                            expected=Reused
+                        fi
+                        if ((round == 1 || round == 2)); then
+                            session_in+=(-early_data "$group-early.bin")
+                        fi
+                        # A ticket from this group must not resume under X25519.
+                        if ((round == 3)); then
+                            sessions=(-tls1_3 -groups X25519 -ciphersuites "$suite" "${alpn_options[@]}")
+                            expected=New
+                        fi
+                        timeout 30 "$reference" s_client -connect "127.0.0.1:$port" "${sessions[@]}" -ign_eof \
+                            -verify_return_error -CAfile compat-ca.pem -servername server.example.test \
+                            -verify_hostname server.example.test "${session_in[@]}" -sess_out "${prefix}$group-$round.session" \
+                            <cli-request >"$group-$round.reply"
+                        grep -q "$expected, TLSv1.3" "$group-$round.reply"
+                        if [[ $mode == alpn ]]; then grep -q 'ALPN protocol: http/1.1' "$group-$round.reply"; fi
+                        if ((round == 1)); then grep -q 'Early data was accepted' "$group-$round.reply"; fi
+                        if ((round == 2)); then grep -q 'Early data was rejected' "$group-$round.reply"; fi
+                        grep -q 'Bhash ML-KEM session' "$group-$round.reply"
+                        test -s "${prefix}$group-$round.session"
+                    done
+                    wait "$listener"
+                    cat "${prefix}$group-session-port"
                 done
-                wait "$listener"
-                cat "${prefix}$group-session-port"
             done
         done
         modes=("$profile" "retry-$group" "prefs-$group" "multi-$group")

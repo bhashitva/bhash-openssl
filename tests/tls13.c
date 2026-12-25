@@ -1696,7 +1696,7 @@ static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_
                 assert(memcmp(fingerprint, observed, sizeof(fingerprint)) == 0);
                 exchange_application_data(client, input, output, server, 0);
                 ticket = bhash_tls13_take_session(client);
-                assert((ticket != 0) == (mode != AUTH_ALPN));
+                assert(ticket);
                 assert(!bhash_tls13_take_session(client));
             } else {
                 assert(!peer);
@@ -1712,7 +1712,7 @@ static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_
     bhash_bio_free(input);
     bhash_bio_free(output);
     SSL_free(server);
-    if (ticket && mode == AUTH_CHAIN) {
+    if (ticket && (mode == AUTH_CHAIN || mode == AUTH_ALPN)) {
         bhash_tls13_session replacement = resume_checked(ctx, ticket, client_leaf, 0, suite);
         bhash_tls13_session renewed = resume_checked(ctx, replacement, client_leaf,
                                                      BHASH_TLS13_CLIENT_DEFER_KEY_SHARE, suite);

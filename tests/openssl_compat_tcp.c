@@ -568,7 +568,8 @@ static bhash_tls13_session early_client_exchange(bhash_tls13 tls, int resumed) {
     return ticket;
 }
 
-void kem_session_network(int port, const char *group, int early_client, const char *suite) {
+void kem_session_network(int port, const char *group, int early_client, const char *suite, int alpn) {
+    const unsigned char protocols[] = "\x08http/1.1";
     const struct kem_profile *v = NULL;
     for (size_t i = 0; i < sizeof(profiles)/sizeof(profiles[0]); i++)
         if (!strcmp(group, profiles[i].name)) v = &profiles[i];
@@ -612,9 +613,12 @@ void kem_session_network(int port, const char *group, int early_client, const ch
             assert(tls && (round == 3 || v->select_group(tls)));
             if (cache) assert(bhash_tls13_server_enable_resumption(tls, cache));
             else assert(bhash_tls13_server_enable_stateless_tickets(tls, (uintptr_t)ticket_key, 300, replay));
+            if (alpn) assert(bhash_tls13_server_set_alpn(tls, (uintptr_t)protocols, sizeof(protocols)-1));
             if (round < 2) assert(bhash_tls13_server_set_early_data(tls, 1024));
         } else if (!round) {
-            tls = v->create((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, sizeof(host)-1, bio, bio);
+            tls = alpn ? bhash_tls13_new_x509_mlkem_alpn((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host,
+                sizeof(host)-1, bio, bio, v->group, 0, (uintptr_t)protocols, sizeof(protocols)-1)
+                : v->create((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, sizeof(host)-1, bio, bio);
         } else if (early_client) {
             tls = bhash_tls13_resume_early(ticket, (uintptr_t)entropy, bio, bio);
             assert(tls && !bhash_tls13_resume(ticket, (uintptr_t)entropy, bio, bio));
@@ -631,6 +635,9 @@ void kem_session_network(int port, const char *group, int early_client, const ch
         if (early_client) ticket = early_client_exchange(tls, round != 0);
         else session_exchange(tls, !port, round);
         assert(bhash_tls13_get_group(tls) == (round == 3 ? BHASH_TLS13_X25519 : v->group));
+        unsigned char selected[255];
+        int64_t size = bhash_tls13_get_alpn(tls, (uintptr_t)selected, sizeof(selected));
+        assert(alpn ? size == 8 && !memcmp(selected, "http/1.1", 8) : size == 0);
         if (port && !early_client) {
             ticket = bhash_tls13_take_session(tls);
             assert(ticket);
@@ -646,7 +653,7 @@ void kem_session_network(int port, const char *group, int early_client, const ch
         bhash_pem_free(pem);
         bhash_bio_free(view);
     }
-    printf("TLS 1.3 %s %s %s %s with OpenSSL passed\n", suite, group, port ? "client" : "server",
+    printf("TLS 1.3 %s %s %s %s %s with OpenSSL passed\n", suite, group, alpn ? "ALPN" : "default", port ? "client" : "server",
            early_client || !port ? "0-RTT" : "session resumption");
 }
 
