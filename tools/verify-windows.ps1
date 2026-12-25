@@ -1138,19 +1138,22 @@ try {
     foreach ($digest in 'sha256','sha384','sha512') {
         Invoke-Checked $OpenSsl @('dgst',"-$digest",'-binary','-out',"compat.$digest",'compat-leaf.der')
     }
-    foreach ($role in 'issuer','server','client') {
-        Invoke-Checked $OpenSsl @('genpkey','-algorithm','ML-DSA-65','-out',"mldsa-$role.key")
-        Invoke-Checked $OpenSsl @('req','-new','-key',"mldsa-$role.key",'-subj',"/CN=mldsa-$role",'-out',"mldsa-$role.csr")
-    }
-    Invoke-Checked $OpenSsl @('x509','-req','-in','mldsa-issuer.csr','-CA','cms-sign-ca.pem','-CAkey','cms-unlisted.key',
-        '-days','1','-sha256','-set_serial','81','-extfile','cms-sign-issuer.ext','-out','mldsa-issuer.pem')
-    Invoke-Checked $OpenSsl @('x509','-in','mldsa-issuer.pem','-outform','DER','-out','mldsa-issuer.der')
-    foreach ($role in 'server','client') {
-        Invoke-Checked $OpenSsl @('x509','-req','-in',"mldsa-$role.csr",'-CA','mldsa-issuer.pem','-CAkey','mldsa-issuer.key',
-            '-days','1','-extfile',"$role.ext",'-out',"mldsa-$role.pem")
-        Get-Content "mldsa-$role.pem",mldsa-issuer.pem | Set-Content -Encoding ascii "mldsa-$role-chain.pem"
-        Invoke-Checked $OpenSsl @('x509','-in',"mldsa-$role.pem",'-outform','DER','-out',"mldsa-$role.der")
-        Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out',"mldsa-$role.sha256","mldsa-$role.der")
+    foreach ($level in '44','65','87') {
+        $profileName = "mldsa$level"
+        foreach ($role in 'issuer','server','client') {
+            Invoke-Checked $OpenSsl @('genpkey','-algorithm',"ML-DSA-$level",'-out',"$profileName-$role.key")
+            Invoke-Checked $OpenSsl @('req','-new','-key',"$profileName-$role.key",'-subj',"/CN=$profileName-$role",'-out',"$profileName-$role.csr")
+        }
+        Invoke-Checked $OpenSsl @('x509','-req','-in',"$profileName-issuer.csr",'-CA','cms-sign-ca.pem','-CAkey','cms-unlisted.key',
+            '-days','1','-sha256','-set_serial',"$level",'-extfile','cms-sign-issuer.ext','-out',"$profileName-issuer.pem")
+        Invoke-Checked $OpenSsl @('x509','-in',"$profileName-issuer.pem",'-outform','DER','-out',"$profileName-issuer.der")
+        foreach ($role in 'server','client') {
+            Invoke-Checked $OpenSsl @('x509','-req','-in',"$profileName-$role.csr",'-CA',"$profileName-issuer.pem",'-CAkey',"$profileName-issuer.key",
+                '-days','1','-extfile',"$role.ext",'-out',"$profileName-$role.pem")
+            Get-Content "$profileName-$role.pem","$profileName-issuer.pem" | Set-Content -Encoding ascii "$profileName-$role-chain.pem"
+            Invoke-Checked $OpenSsl @('x509','-in',"$profileName-$role.pem",'-outform','DER','-out',"$profileName-$role.der")
+            Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out',"$profileName-$role.sha256","$profileName-$role.der")
+        }
     }
     Invoke-Checked $compat @()
     $dtls = Join-Path $output 'dtls12.exe'
@@ -1210,29 +1213,32 @@ try {
     } finally {
         if (!$native.Process.HasExited) { $native.Process.Kill() }
     }
-    $mldsa = @('-tls1_3','-groups','X25519','-alpn','http/1.1','-ciphersuites','TLS_AES_128_GCM_SHA256')
-    $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert','mldsa-server.pem',
-        '-key','mldsa-server.key','-cert_chain','mldsa-issuer.pem','-Verify','2','-verify_return_error','-CAfile','compat-ca.pem') + $mldsa
-    $referenceServer = Start-Process @launch
-    try {
-        Wait-OpenSslListener $referenceServer $port
-        Invoke-Checked $compat @("$port",'mldsa')
-    } finally {
-        if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-        $referenceServer.WaitForExit()
-    }
-    $portPath = Join-Path $stage 'mldsa-port'
-    $native = Start-BhashListener $compat $stage $portPath 'mldsa'
-    try {
-        $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @mldsa `
-            -verify_return_error -CAfile compat-ca.pem -servername server.example.test `
-            -cert mldsa-client.pem -cert_chain mldsa-issuer.pem -key mldsa-client.key -verify_hostname server.example.test -quiet 2>mldsa-client.err
-        Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
-            "ML-DSA-65 server failed. $(Get-Content mldsa-client.err)"
-        Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'ML-DSA-65 server failed.'
-        Get-Content $portPath
-    } finally {
-        if (!$native.Process.HasExited) { $native.Process.Kill() }
+    foreach ($level in '44','65','87') {
+        $profileName = "mldsa$level"
+        $mldsa = @('-tls1_3','-groups','X25519','-alpn','http/1.1','-ciphersuites','TLS_AES_128_GCM_SHA256')
+        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert',"$profileName-server.pem",
+            '-key',"$profileName-server.key",'-cert_chain',"$profileName-issuer.pem",'-Verify','2','-verify_return_error','-CAfile','compat-ca.pem') + $mldsa
+        $referenceServer = Start-Process @launch
+        try {
+            Wait-OpenSslListener $referenceServer $port
+            Invoke-Checked $compat @("$port",$profileName)
+        } finally {
+            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+            $referenceServer.WaitForExit()
+        }
+        $portPath = Join-Path $stage "$profileName-port"
+        $native = Start-BhashListener $compat $stage $portPath $profileName
+        try {
+            $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @mldsa `
+                -verify_return_error -CAfile compat-ca.pem -servername server.example.test `
+                -cert "$profileName-client.pem" -cert_chain "$profileName-issuer.pem" -key "$profileName-client.key" -verify_hostname server.example.test -quiet 2>"$profileName-client.err"
+            Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
+                "ML-DSA-$level server failed. $(Get-Content "$profileName-client.err")"
+            Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) "ML-DSA-$level server failed."
+            Get-Content $portPath
+        } finally {
+            if (!$native.Process.HasExited) { $native.Process.Kill() }
+        }
     }
     foreach ($profile in 'ec','rsa') {
         $suite = 'ECDHE-ECDSA-AES128-GCM-SHA256'

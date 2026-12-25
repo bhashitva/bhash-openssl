@@ -2993,8 +2993,10 @@ static void track_post_auth_request(int write, int version, int type, const void
     const unsigned char *data = message;
     struct post_auth_requests *requests = arg;
     if (!write && type == SSL3_RT_HANDSHAKE && length > 0 && data[0] == SSL3_MT_CERTIFICATE_REQUEST) {
-        assert(length == 67 && data[4] == 32 && requests->count < 2);
-        assert(data[51] == 9 && data[52] == 5 && data[65] == 9 && data[66] == 5);
+        assert(length == 75 && data[4] == 32 && requests->count < 2);
+        const unsigned char mldsa[] = {9, 5, 9, 4, 9, 6};
+        assert(!memcmp(data + 51, mldsa, sizeof(mldsa)));
+        assert(!memcmp(data + 69, mldsa, sizeof(mldsa)));
         memcpy(requests->contexts[requests->count++], data + 5, 32);
     } else if (!write && type == SSL3_RT_HANDSHAKE && length > 0 && data[0] == SSL3_MT_NEWSESSION_TICKET) {
         assert(length >= 57 && data[12] == 8 && requests->tickets < 3);
