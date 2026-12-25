@@ -336,18 +336,25 @@ the native API. See the [UDP driver](tests/dtls12.c) and
 
 ## QUIC v1 client and server
 
-The native `bhash_quic_*` API uses TLS 1.3 with X25519 and
+The native `bhash_quic_*` API uses TLS 1.3 with X25519 or the hybrid
+groups X25519MLKEM768 and SecP256r1MLKEM768. The cipher suite is
 `TLS_AES_128_GCM_SHA256`. Both endpoints require the same application
 protocol name for ALPN. The client verifies the certificate chain and DNS
 name or IP SAN. The server accepts the same DER credentials as TLS 1.2.
 
 1. Create a client or server with `bhash_quic_client_new` or
    `bhash_quic_server_new`. Supply a single ALPN name as raw bytes.
+   These constructors use X25519. To require a hybrid group, use
+   `bhash_quic_client_new_ex` and `bhash_quic_server_new_ex` with
+   `BHASH_TLS13_X25519MLKEM768` or `BHASH_TLS13_SECP256R1MLKEM768` as the
+   final argument on both endpoints.
+   The extended constructors also accept `BHASH_TLS13_X25519`.
 2. Route UDP datagrams for one peer to `bhash_quic_receive`. Drain
    `bhash_quic_next` into a 1200-byte buffer after creation, input, writes
    and timer updates. Send each positive result as one datagram. Supply
    elapsed monotonic milliseconds to `bhash_quic_timeout`.
-3. When `bhash_quic_status` returns 1, the client can open stream 0 with
+3. When `bhash_quic_status` returns 1, `bhash_quic_get_group` returns
+   the negotiated group ID. The client can open stream 0 with
    `bhash_quic_write`. The server can reply after receiving stream data.
    Use `bhash_quic_read` for ordered bytes and `bhash_quic_finish` to send
    FIN. A read result of -2 indicates the peer's FIN.
@@ -358,7 +365,9 @@ This profile targets a single fixed path and one client-initiated
 bidirectional stream with 32 KiB per direction. It supports full handshakes,
 bounded reassembly, retransmission and client-side Retry. Migration, key updates, 0-RTT,
 multiple streams and general-purpose congestion control are outside the
-current scope. See the [UDP driver](tests/quic.c) and
+current scope. Hybrid key shares span multiple Initial packets. The UDP
+tests reorder those packets and exercise both directions with OpenSSL
+3.5.7 using P-256 and RSA server credentials. See the [UDP driver](tests/quic.c) and
 [OpenSSL server test](tests/quic_reference.c).
 
 [QUIC transport](https://www.rfc-editor.org/rfc/rfc9000.html) ·

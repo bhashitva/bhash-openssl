@@ -20,6 +20,8 @@ extern void SSL_CTX_set_alpn_select_cb(SSL_CTX *, select_cb, void *);
 extern int SSL_CTX_use_certificate_chain_file(SSL_CTX *, const char *);
 extern int SSL_CTX_use_PrivateKey_file(SSL_CTX *, const char *, int);
 extern int SSL_CTX_set_ciphersuites(SSL_CTX *, const char *);
+extern long SSL_CTX_ctrl(SSL_CTX *, int, long, void *);
+#define SSL_CTX_set1_groups_list(ctx, names) SSL_CTX_ctrl(ctx, 92, 0, (void *)(names))
 extern SSL *SSL_new_listener(SSL_CTX *, uint64_t);
 extern int SSL_set_fd(SSL *, int);
 extern int SSL_listen(SSL *);
@@ -63,13 +65,14 @@ static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *l
 }
 
 int main(int argc, char **argv) {
-    CHECK(argc == 3);
+    CHECK(argc == 3 || argc == 4);
 #ifdef _WIN32
     WSADATA ws;
     CHECK(!WSAStartup(MAKEWORD(2,2), &ws));
 #endif
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_server_method());
     CHECK(ctx && SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256"));
+    CHECK(SSL_CTX_set1_groups_list(ctx, argc == 4 ? argv[3] : "X25519"));
     CHECK(SSL_CTX_use_certificate_chain_file(ctx, argv[1]));
     CHECK(SSL_CTX_use_PrivateKey_file(ctx, argv[2], SSL_FILETYPE_PEM));
     SSL_CTX_set_alpn_select_cb(ctx, select_protocol, NULL);

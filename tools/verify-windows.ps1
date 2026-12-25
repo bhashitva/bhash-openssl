@@ -75,7 +75,7 @@ $quicReference = Join-Path $output 'quic-reference.exe'
 Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
 # Link the independent reference listener to the same OpenSSL DLL as the CLI.
 $quicImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
-    'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites',
+    'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites','SSL_CTX_ctrl',
     'SSL_new_listener','SSL_set_fd','SSL_listen','SSL_accept_connection','SSL_read','SSL_write',
     'SSL_stream_conclude','SSL_shutdown','SSL_free')
 $definition = Join-Path $output 'quic-reference.def'
@@ -1470,34 +1470,36 @@ try {
             $site = 'other.example.test'
             $identity = @('compat-site.pem','compat-site.key')
         }
-        $portPath = Join-Path $stage "quic-reference-$profile"
-        $referenceServer = Start-Process -FilePath $quicReference -WorkingDirectory $stage -WindowStyle Hidden `
-            -ArgumentList $identity -PassThru -RedirectStandardOutput $portPath `
-            -RedirectStandardError (Join-Path $stage 'quic-reference.err')
-        try {
-            $udpPort = 0
-            for ($i = 0; $i -lt 100 -and !$udpPort -and !$referenceServer.HasExited; $i++) {
-                if (Test-Path $portPath) { [void][int]::TryParse((Get-Content $portPath -Raw),[ref]$udpPort) }
-                if (!$udpPort) { Start-Sleep -Milliseconds 25 }
+        foreach ($group in 'X25519','X25519MLKEM768','SecP256r1MLKEM768') {
+            $portPath = Join-Path $stage "quic-reference-$profile-$group"
+            $referenceServer = Start-Process -FilePath $quicReference -WorkingDirectory $stage -WindowStyle Hidden `
+                -ArgumentList ($identity + $group) -PassThru -RedirectStandardOutput $portPath `
+                -RedirectStandardError (Join-Path $stage 'quic-reference.err')
+            try {
+                $udpPort = 0
+                for ($i = 0; $i -lt 100 -and !$udpPort -and !$referenceServer.HasExited; $i++) {
+                    if (Test-Path $portPath) { [void][int]::TryParse((Get-Content $portPath -Raw),[ref]$udpPort) }
+                    if (!$udpPort) { Start-Sleep -Milliseconds 25 }
+                }
+                Assert-Condition ($udpPort -gt 0) "OpenSSL QUIC listener failed. $(Get-Content quic-reference.err)"
+                Invoke-Checked $quic @("$udpPort",$profile,$group)
+                Assert-Condition ($referenceServer.WaitForExit(10000) -and $referenceServer.ExitCode -eq 0) 'OpenSSL QUIC server failure'
+            } finally {
+                if (!$referenceServer.HasExited) { $referenceServer.Kill() }
             }
-            Assert-Condition ($udpPort -gt 0) "OpenSSL QUIC listener failed. $(Get-Content quic-reference.err)"
-            Invoke-Checked $quic @("$udpPort",$profile)
-            Assert-Condition ($referenceServer.WaitForExit(10000) -and $referenceServer.ExitCode -eq 0) 'OpenSSL QUIC server failure'
-        } finally {
-            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-        }
-        $portPath = Join-Path $stage "quic-$profile"
-        $native = Start-BhashListener $quic $stage $portPath $profile
-        try {
-            $reply = 'openssl-quic' | & $OpenSsl s_client -quic -connect "127.0.0.1:$($native.Port)" `
-                -alpn bhash-test -groups X25519 -ciphersuites TLS_AES_128_GCM_SHA256 -quiet -ign_eof `
-                -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site 2>quic-client.err
-            Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'bhash-quic') `
-                "QUIC $profile server failed. $(Get-Content quic-client.err)"
-            Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'QUIC server failure'
-            Get-Content $portPath
-        } finally {
-            if (!$native.Process.HasExited) { $native.Process.Kill() }
+            $portPath = Join-Path $stage "quic-$profile-$group"
+            $native = Start-BhashListener $quic $stage $portPath $profile $group
+            try {
+                $reply = 'openssl-quic' | & $OpenSsl s_client -quic -connect "127.0.0.1:$($native.Port)" `
+                    -alpn bhash-test -groups $group -ciphersuites TLS_AES_128_GCM_SHA256 -quiet -ign_eof `
+                    -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site 2>quic-client.err
+                Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'bhash-quic') `
+                    "QUIC $profile server failed. $(Get-Content quic-client.err)"
+                Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'QUIC server failure'
+                Get-Content $portPath
+            } finally {
+                if (!$native.Process.HasExited) { $native.Process.Kill() }
+            }
         }
     }
     $compatPortPath = Join-Path $stage 'compat-port'
