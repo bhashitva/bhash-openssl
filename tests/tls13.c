@@ -2090,7 +2090,8 @@ static SSL_SESSION *stateless_server_cipher(X509 *leaf, X509 *anchor, const unsi
             assert(issued && SSL_SESSION_has_ticket(issued) && SSL_SESSION_is_resumable(issued));
         }
         assert(!strcmp(SSL_get_cipher_name(client), suite));
-        if (strcmp(suite, "TLS_CHACHA20_POLY1305_SHA256"))
+        // A fatal record error invalidates the ticket in the reference client.
+        if (!cache && strcmp(suite, "TLS_CHACHA20_POLY1305_SHA256"))
             reject_application_record(server, input, output, client);
         else
             exchange_application_data(server, input, output, client, 1);
