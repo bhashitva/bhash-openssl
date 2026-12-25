@@ -1,0 +1,9 @@
+#ifndef BHASH_OPENSSL_CORE_NAMES_H
+#define BHASH_OPENSSL_CORE_NAMES_H
+
+#define OSSL_PKEY_PARAM_PUB_KEY "pub"
+#define OSSL_PKEY_PARAM_PRIV_KEY "priv"
+#define OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY "encoded-pub-key"
+#define OSSL_PKEY_PARAM_ML_KEM_SEED "seed"
+
+#endif

@@ -84,6 +84,23 @@ Invoke-Checked (Join-Path $LlvmBin 'lld-link.exe') @('/lib','/machine:x64',"/def
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
     '-Wall','-Wextra','-Werror','-fuse-ld=lld',(Join-Path $PSScriptRoot '../tests/quic_reference.c'),
     $importLibrary,'-lws2_32','-o',$quicReference)
+
+# Use the OpenSSL CLI's libcrypto for the independent ML-KEM peer.
+$kem = Join-Path $output 'evp-mlkem.exe'
+$kemReference = Join-Path $output 'evp-mlkem-reference.exe'
+$kemImports = @('EVP_PKEY_CTX_new_from_name','EVP_PKEY_CTX_new_from_pkey','EVP_PKEY_CTX_free',
+    'EVP_PKEY_CTX_set_params','EVP_PKEY_fromdata_init','EVP_PKEY_fromdata','EVP_PKEY_keygen_init',
+    'EVP_PKEY_generate','EVP_PKEY_Q_keygen','EVP_PKEY_is_a','EVP_PKEY_get_size',
+    'EVP_PKEY_get_octet_string_param','EVP_PKEY_encapsulate_init','EVP_PKEY_encapsulate',
+    'EVP_PKEY_decapsulate_init','EVP_PKEY_decapsulate','EVP_PKEY_free',
+    'OSSL_PARAM_construct_octet_string','OSSL_PARAM_construct_end')
+$kemDefinition = Join-Path $output 'evp-mlkem-reference.def'
+@("LIBRARY $([IO.Path]::GetFileName($cryptoDll))",'EXPORTS') + $kemImports | Set-Content -Encoding ascii $kemDefinition
+$kemLibrary = Join-Path $output 'evp-mlkem-reference.lib'
+Invoke-Checked (Join-Path $LlvmBin 'lld-link.exe') @('/lib','/machine:x64',"/def:$kemDefinition","/out:$kemLibrary")
+Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
+    '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
+    (Join-Path $PSScriptRoot '../tests/evp_mlkem.c'),$kemLibrary,'-o',$kemReference)
 $referenceServer = $null
 $ocspServer = $null
 $nativeClient = $null
@@ -97,6 +114,12 @@ Push-Location $stage
 try {
     $env:OPENSSL_CONF = 'NUL'
     Invoke-Checked $smoke @()
+    Invoke-Checked $kem @('generate','bhash')
+    Invoke-Checked $kemReference @('generate','openssl')
+    Invoke-Checked $kem @('exchange','bhash','openssl')
+    Invoke-Checked $kemReference @('exchange','openssl','bhash')
+    Invoke-Checked $kem @('verify','bhash','openssl')
+    Invoke-Checked $kemReference @('verify','openssl','bhash')
     $readobj = Join-Path $LlvmBin 'llvm-readobj.exe'
     $systemDlls = @('bcrypt.dll','kernel32.dll','ws2_32.dll','advapi32.dll','crypt32.dll','shell32.dll')
     foreach ($exe in @($pki,$smoke,$peer,$reference)) {

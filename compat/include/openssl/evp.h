@@ -5,12 +5,18 @@
 extern "C" {
 #endif
 
-#include <openssl/types.h>
+#include <openssl/params.h>
 
 #define EVP_MAX_MD_SIZE 64
 #define EVP_PKEY_RSA 6
 #define EVP_PKEY_EC 408
 #define EVP_PKEY_ED25519 1087
+#define EVP_PKEY_ML_KEM_512 1454
+#define EVP_PKEY_ML_KEM_768 1455
+#define EVP_PKEY_ML_KEM_1024 1456
+#define EVP_PKEY_PRIVATE_KEY 0x85
+#define EVP_PKEY_PUBLIC_KEY 0x86
+#define EVP_PKEY_KEYPAIR 0x87
 #define EVP_PKEY_ML_DSA_44 1457
 #define EVP_PKEY_ML_DSA_65 1458
 #define EVP_PKEY_ML_DSA_87 1459
@@ -34,6 +40,32 @@ int EVP_PKEY_up_ref(EVP_PKEY *key);
 void EVP_PKEY_free(EVP_PKEY *key);
 int EVP_PKEY_get_id(const EVP_PKEY *key);
 #define EVP_PKEY_id EVP_PKEY_get_id
+
+/* Standalone ML-KEM with the default library context and empty property query. */
+EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_name(OSSL_LIB_CTX *libctx, const char *name, const char *propq);
+EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_pkey(OSSL_LIB_CTX *libctx, EVP_PKEY *key, const char *propq);
+EVP_PKEY_CTX *EVP_PKEY_CTX_new(EVP_PKEY *key, ENGINE *engine);
+EVP_PKEY_CTX *EVP_PKEY_CTX_new_id(int id, ENGINE *engine);
+void EVP_PKEY_CTX_free(EVP_PKEY_CTX *ctx);
+int EVP_PKEY_CTX_set_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);
+int EVP_PKEY_keygen_init(EVP_PKEY_CTX *ctx);
+int EVP_PKEY_generate(EVP_PKEY_CTX *ctx, EVP_PKEY **key);
+int EVP_PKEY_keygen(EVP_PKEY_CTX *ctx, EVP_PKEY **key);
+EVP_PKEY *EVP_PKEY_Q_keygen(OSSL_LIB_CTX *libctx, const char *propq, const char *type, ...);
+int EVP_PKEY_fromdata_init(EVP_PKEY_CTX *ctx);
+int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PARAM params[]);
+int EVP_PKEY_get_octet_string_param(const EVP_PKEY *key, const char *name,
+                                    unsigned char *buf, size_t capacity, size_t *length);
+const char *EVP_PKEY_get0_type_name(const EVP_PKEY *key);
+int EVP_PKEY_is_a(const EVP_PKEY *key, const char *name);
+int EVP_PKEY_get_size(const EVP_PKEY *key);
+#define EVP_PKEY_size EVP_PKEY_get_size
+int EVP_PKEY_encapsulate_init(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);
+int EVP_PKEY_encapsulate(EVP_PKEY_CTX *ctx, unsigned char *wrapped, size_t *wrappedlen,
+                         unsigned char *secret, size_t *secretlen);
+int EVP_PKEY_decapsulate_init(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);
+int EVP_PKEY_decapsulate(EVP_PKEY_CTX *ctx, unsigned char *secret, size_t *secretlen,
+                         const unsigned char *wrapped, size_t wrappedlen);
 
 #ifdef __cplusplus
 }

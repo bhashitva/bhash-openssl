@@ -36,7 +36,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h` | SHA-256, SHA-384 and SHA-512 digests and RSA, P-256 and Ed25519 private key handles |
+| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256 and Ed25519 private key handles, and standalone ML-KEM |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -46,6 +46,37 @@ Use `SSL_VERIFY_PEER` for explicit server certificate verification on a client.
 Verification callbacks cause the handshake to fail. Use one of the three supported
 TLS 1.3 suites or the default suite list. The client ALPN list is limited to
 1024 bytes. The server selects a protocol through `SSL_CTX_set_alpn_select_cb`.
+
+### Standalone ML-KEM
+
+Generate a key pair with `EVP_PKEY_Q_keygen(NULL, NULL, "ML-KEM-512")` or use
+`EVP_PKEY_CTX_new_from_name`, `EVP_PKEY_keygen_init` and `EVP_PKEY_generate`.
+The default library context and an empty property query are supported.
+To reproduce a key pair, set the 64-byte `seed` with `EVP_PKEY_CTX_set_params`
+after key generation initialization.
+
+Use `EVP_PKEY_get_octet_string_param` to export `pub`, `priv` or a retained
+`seed`. Import the public key with `EVP_PKEY_fromdata` and `EVP_PKEY_PUBLIC_KEY`.
+For `EVP_PKEY_KEYPAIR`, supply the expanded private key or the seed. Treat
+both as confidential. Free contexts and keys with `EVP_PKEY_CTX_free` and
+`EVP_PKEY_free`.
+
+| Algorithm | Public key (bytes) | Expanded private key (bytes) | Ciphertext (bytes) |
+| --- | ---: | ---: | ---: |
+| ML-KEM-512 | 800 | 1632 | 768 |
+| ML-KEM-768 | 1184 | 2400 | 1088 |
+| ML-KEM-1024 | 1568 | 3168 | 1568 |
+
+Create an operation context with `EVP_PKEY_CTX_new_from_pkey`. Use
+`EVP_PKEY_encapsulate_init` and `EVP_PKEY_encapsulate` with a public key.
+Use `EVP_PKEY_decapsulate_init` and `EVP_PKEY_decapsulate` with the private
+key. Pass null output buffers to query sizes before allocating them.
+All variants produce a 32-byte shared secret. Decapsulation rejects incorrect
+ciphertext lengths. For a modified ciphertext of the correct length, FIPS 203
+implicit rejection returns a replacement secret.
+
+The [EVP interoperability driver](tests/evp_mlkem.c) exchanges keys and
+ciphertexts with OpenSSL 3.5 and checks the shared secrets in both directions.
 
 ### TLS 1.3 hybrid key exchange
 
