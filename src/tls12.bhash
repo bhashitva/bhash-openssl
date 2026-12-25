@@ -1,5 +1,10 @@
 // Native TLS 1.2 constructors. The certificate and trust store are private
 // to each connection. The random prefix and the X25519 scalar are distinct.
+// The static emitter needs a distinct entry point for each public symbol.
+फलन बारहमुक्तकरो(ग्राहक: पूर्णांक) -> शून्य {
+    टीएलएसमुक्तकरो(ग्राहक);
+}
+
 फलन बारहग्राहकबनाओ(फाइल: पूर्णांक, दिशा: पूर्णांक, नाम: पूर्णांक, लंबाई: पूर्णांक,
                    आगत: पूर्णांक, निर्गत: पूर्णांक) -> पूर्णांक {
     स्थिर बीज = आवंटितकरो(64);
