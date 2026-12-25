@@ -273,7 +273,8 @@ trap 'rm -rf -- "$stage"' EXIT
         : >compat-index
         printf '%s\n' '[ca]' 'default_ca = issuer' '[issuer]' 'database = compat-index' \
             "certificate = $ca.pem" "private_key = $ca.key" 'default_md = sha256' 'default_crl_days = 1' >compat-crl.cnf
-        "$reference" ca -config compat-crl.cnf -gencrl -out "$ca.crl"
+        "$reference" ca -config compat-crl.cnf -gencrl -crl_lastupdate "$(date -u -d '1 minute ago' +%y%m%d%H%M%SZ)" \
+            -out "$ca.crl"
     done
     cp cli-ca.crl compat-root.crl
     "$reference" ca -config compat-crl.cnf -revoke compat-client-leaf.pem

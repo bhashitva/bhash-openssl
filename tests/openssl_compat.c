@@ -541,6 +541,8 @@ static void revocation_pair(SSL_CTX *client_ctx, SSL_CTX *server_ctx, int reject
         accepted = result == 1;
         copy_wire(server, client);
     }
+    if (expected) fprintf(stderr, "Unexpected acceptance of %s with expected verification result %ld\n",
+                          reject_server ? "client" : "server", expected);
     CHECK(connected && accepted && !expected);
     CHECK(SSL_get_verify_result(client) == X509_V_OK && SSL_get_verify_result(server) == X509_V_OK);
     SSL_free(client);
@@ -555,7 +557,7 @@ static void revocation_tests(void) {
     CHECK(store && X509_STORE_load_file(store, "compat-issuer.crl"));
     CHECK(X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK));
     revocation_pair(client, server, 0, X509_V_OK);
-    CHECK(X509_VERIFY_PARAM_set_flags(SSL_CTX_get0_param(server), X509_V_FLAG_CRL_CHECK_ALL));
+    CHECK(X509_VERIFY_PARAM_set_flags(SSL_CTX_get0_param(server), X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL));
     revocation_pair(client, server, 1, X509_V_ERR_UNABLE_TO_GET_CRL);
     CHECK(X509_STORE_load_file(store, "compat-root.crl"));
     revocation_pair(client, server, 0, X509_V_OK);
