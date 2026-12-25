@@ -45,11 +45,6 @@
     साफकरो(ग्राहक + केमस्केलरस्थान, 48);
 }
 
-फलन केमकार्यसमाप्त(कार्य: पूर्णांक) -> शून्य {
-    साफकरो(कार्य, केमकार्यआकार);
-    मुक्तकरो(कार्य);
-}
-
 // Write both components of the client's KeyShareEntry and return the
 // extension length, including the vector and entry headers.
 फलन केमग्राहकसाझा(ग्राहक: पूर्णांक, पता: पूर्णांक) -> पूर्णांक {

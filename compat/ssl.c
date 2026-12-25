@@ -393,7 +393,7 @@ int SSL_CTX_use_certificate(SSL_CTX *ctx, X509 *cert) {
 }
 
 int SSL_CTX_use_PrivateKey(SSL_CTX *ctx, EVP_PKEY *key) {
-    if (!ctx || !EVP_PKEY_up_ref(key)) return compat_error(BAD_KEY);
+    if (!ctx || compat_mlkem_key(key) || !EVP_PKEY_up_ref(key)) return compat_error(BAD_KEY);
     EVP_PKEY_free(ctx->key);
     ctx->key = key;
     return 1;
