@@ -124,6 +124,8 @@ checks the embedded root. For reproducible tests, set
 | SLH-DSA-SHAKE-128f | 48 | 32 | 64 | 17088 |
 | SLH-DSA-SHAKE-192s | 72 | 48 | 96 | 16224 |
 | SLH-DSA-SHAKE-192f | 72 | 48 | 96 | 35664 |
+| SLH-DSA-SHAKE-256s | 96 | 64 | 128 | 29792 |
+| SLH-DSA-SHAKE-256f | 96 | 64 | 128 | 49856 |
 
 Use the same one-shot message operations as ML-DSA, with a null digest and
 an optional context of up to 255 bytes. Signing uses fresh randomness by default.
