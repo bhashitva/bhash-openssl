@@ -296,6 +296,7 @@ trap 'rm -rf -- "$stage"' EXIT
     done
     "$reference" x509 -req -in mldsa-issuer.csr -CA cli-ca.pem -CAkey cli-ca.key -days 1 -sha256 \
         -set_serial 81 -extfile compat-issuer.ext -out mldsa-issuer.pem
+    "$reference" x509 -in mldsa-issuer.pem -outform DER -out mldsa-issuer.der
     for role in server client; do
         ext=cli.ext
         if [[ $role == server ]]; then ext=compat-server.ext; fi

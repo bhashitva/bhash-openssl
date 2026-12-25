@@ -1142,8 +1142,9 @@ try {
         Invoke-Checked $OpenSsl @('genpkey','-algorithm','ML-DSA-65','-out',"mldsa-$role.key")
         Invoke-Checked $OpenSsl @('req','-new','-key',"mldsa-$role.key",'-subj',"/CN=mldsa-$role",'-out',"mldsa-$role.csr")
     }
-    Invoke-Checked $OpenSsl @('x509','-req','-in','mldsa-issuer.csr','-CA','cms-sign-ca.pem','-CAkey','cms-sign-ca.key',
+    Invoke-Checked $OpenSsl @('x509','-req','-in','mldsa-issuer.csr','-CA','cms-sign-ca.pem','-CAkey','cms-unlisted.key',
         '-days','1','-sha256','-set_serial','81','-extfile','cms-sign-issuer.ext','-out','mldsa-issuer.pem')
+    Invoke-Checked $OpenSsl @('x509','-in','mldsa-issuer.pem','-outform','DER','-out','mldsa-issuer.der')
     foreach ($role in 'server','client') {
         Invoke-Checked $OpenSsl @('x509','-req','-in',"mldsa-$role.csr",'-CA','mldsa-issuer.pem','-CAkey','mldsa-issuer.key',
             '-days','1','-extfile',"$role.ext",'-out',"mldsa-$role.pem")

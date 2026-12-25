@@ -802,8 +802,10 @@ int main(int argc, char **argv) {
 #ifdef BHASH_OPENSSL_SSL_H
         void tls12_native_test(void);
         void hybrid_native_test(void);
+        void mldsa_native_test(void);
         tls12_native_test();
         hybrid_native_test();
+        mldsa_native_test();
 #endif
         puts("TLS 1.2 memory BIO, hostname verification and shutdown tests passed");
         san_checks();
