@@ -23,10 +23,15 @@ static const unsigned char offers[] = "\x02h2\x08http/1.1";
 static const char cipher[] = "TLS_AES_128_GCM_SHA256";
 
 static size_t load(const char *path, unsigned char *data, size_t capacity) {
+#ifdef _WIN32
+    FILE *file = NULL;
+    CHECK(fopen_s(&file, path, "rb") == 0);
+#else
     FILE *file = fopen(path, "rb");
+#endif
     CHECK(file);
     size_t length = fread(data, 1, capacity, file);
-    CHECK(length && feof(file) && !ferror(file));
+    CHECK(length && fgetc(file) == EOF && !ferror(file));
     fclose(file);
     return length;
 }
@@ -119,7 +124,7 @@ static void negotiated(SSL *ssl, int server) {
         CHECK(SSL_get_verify_result(ssl) == X509_V_OK);
         X509 *peer = SSL_get1_peer_certificate(ssl);
         unsigned char digest[EVP_MAX_MD_SIZE], expected[EVP_MAX_MD_SIZE];
-        unsigned int size;
+        unsigned int size = 0;
         CHECK(peer && X509_digest(peer, EVP_sha256(), digest, &size));
         CHECK(size == load("compat.sha256", expected, sizeof(expected)) && !memcmp(digest, expected, size));
         X509_free(peer);
