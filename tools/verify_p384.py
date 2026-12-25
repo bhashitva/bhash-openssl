@@ -1,5 +1,6 @@
 """Cross-check mixed-curve certificate chains with the reference OpenSSL CLI."""
 import base64
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,7 +8,7 @@ import tempfile
 
 
 def run(*args, valid=True):
-    result = subprocess.run(args, capture_output=True, timeout=30)
+    result = subprocess.run(args, capture_output=True, timeout=30, env={**os.environ, "OPENSSL_CONF": os.devnull})
     if (result.returncode == 0) != valid:
         raise AssertionError(f"{args}: exit {result.returncode}, {result.stdout!r}, {result.stderr!r}")
 
