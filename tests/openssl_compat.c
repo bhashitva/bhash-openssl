@@ -1057,6 +1057,9 @@ static void ssl_session_network(int port, const char *group, int early) {
         int result;
         do { result = server ? SSL_accept(ssl) : SSL_connect(ssl); } while (wants_io(ssl, result));
         int reused = round != 0 && !(server && round == 3);
+        if (result != 1 || SSL_session_reused(ssl) != reused)
+            fprintf(stderr, "%s %s round %d handshake returned %d, reused %d\n",
+                    group, server ? "server" : "client", round, result, SSL_session_reused(ssl));
         CHECK(result == 1 && SSL_session_reused(ssl) == reused);
         CHECK(SSL_get_early_data_status(ssl) == expected);
         CHECK(!strcmp(SSL_get0_group_name(ssl), server && round == 3 ? "X25519" : group));

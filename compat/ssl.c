@@ -1059,7 +1059,7 @@ static int start(SSL *ssl) {
         };
         ssl->tls = bhash_compat_client((uintptr_t)ctx->file, (uintptr_t)ctx->directory,
             (uintptr_t)reference, ssl->input->native, ssl->output->native,
-            (uintptr_t)ssl->alpn.list, ssl->alpn.length, (uintptr_t)presentation);
+            ssl->alpn.length ? (uintptr_t)ssl->alpn.list : 0, ssl->alpn.length, (uintptr_t)presentation);
         if (ssl->tls && ctx->key) {
             bhash_tls13_der_certificate chain[32];
             certificate_chain(ctx, chain);
