@@ -372,7 +372,7 @@ trap 'rm -rf -- "$stage"' EXIT
             site=other.example.test
             identity=(-cert compat-site.pem -key compat-site.key)
         fi
-        options=(-tls1_2 -cipher "$suite" -groups X25519 -alpn http/1.1)
+        options=(-tls1_2 -cipher "$suite" -groups X25519:P-256 -alpn http/1.1)
         port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 \
             "${options[@]}" "${identity[@]}" >tls12-server.log 2>&1 &

@@ -1161,7 +1161,7 @@ try {
             $site = 'other.example.test'
             $identity = @('-cert','sni-server.pem','-key','cms-recipient.key')
         }
-        $options = @('-tls1_2','-cipher',$suite,'-groups','X25519','-alpn','http/1.1')
+        $options = @('-tls1_2','-cipher',$suite,'-groups','X25519:P-256','-alpn','http/1.1')
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert_chain','tls-chain.pem') +
             $options + $identity
         $referenceServer = Start-Process @launch
