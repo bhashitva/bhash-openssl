@@ -11,6 +11,7 @@ src/tls_curve.bhash
 src/tls_aead.bhash
 src/rsa_verify.bhash
 src/x509_der.bhash
+src/x509_view.bhash
 src/x509_verify.bhash
 src/pki_shared.bhash
 src/pki_rsa.bhash
@@ -54,3 +55,4 @@ src/tls_client_retry.bhash
 src/epoll.bhash
 src/epoll_timeouts.bhash
 src/epoll_drain.bhash
+src/openssl_bridge.bhash

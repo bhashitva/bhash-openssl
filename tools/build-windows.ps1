@@ -46,12 +46,24 @@ try {
             '-mllvm','-disable-loop-idiom-all','-c',"$directory/$name.ll",'-o',"$directory/$name.obj")
     }
     Invoke-Native $librarian @("/out:$directory/bhashopenssl.lib","$directory/library.obj")
+    $compatObjects = @()
+    foreach ($source in Get-ChildItem -Path compat -Filter '*.c' -File) {
+        $object = "$directory/compat-$($source.BaseName).obj"
+        Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',
+            '-Icompat/include','-Iinclude','-c',$source.FullName,'-o',$object)
+        $compatObjects += $object
+    }
+    Invoke-Native $librarian (@("/out:$directory/bhashopenssl-compat.lib","$directory/library.obj") + $compatObjects)
     $libraries = @("/libpath:$SdkLib",'kernel32.lib','bcrypt.lib','ws2_32.lib','advapi32.lib','crypt32.lib','shell32.lib')
     $link = @('/nodefaultlib','/machine:x64','/subsystem:console','/opt:ref')
     Invoke-Native $linker ($link + @(
         '/entry:bhash_windows_start',"/out:$directory/bhash-openssl.exe","$directory/pki.obj"
     ) + $libraries)
     if ($TestDrivers) {
+        Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',
+            '-fuse-ld=lld','-Icompat/include','-Iinclude','tests/openssl_compat.c','tests/openssl_compat_tcp.c',
+            "$directory/bhashopenssl-compat.lib",'-o',"$directory/compat.exe",
+            '-Xlinker',"/libpath:$SdkLib",'-lkernel32','-lbcrypt','-lws2_32','-ladvapi32','-lcrypt32','-lshell32')
         foreach ($test in @('smoke','windows_smoke_start','windows_peer','windows_reference')) {
             Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
                 '-ffreestanding','-fno-builtin','-fno-stack-protector','-Iinclude',

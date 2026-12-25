@@ -13,9 +13,52 @@ writes. These features are implemented in Bhash. The C ABI is declared in
   It reads consecutive blocks from the same BIO. Labels and headers are
   NUL-terminated. The payload is opaque, with a separate byte count.
   The caller frees the owning PEM handle after using these values.
-- The PEM API covers generic framing and base64 decoding. The public symbols
-  have a project-specific ABI. PEM decryption and the OpenSSL error queue are
-  outside this milestone.
+- The native PEM API covers generic framing and base64 decoding.
+
+## English OpenSSL-compatible C interface
+
+The Hindi Bhash implementation and the `bhash_*` C API remain available.
+For C applications using OpenSSL names, add `compat/include` to the include
+path and link the separate compatibility archive. It includes the Bhash core
+and uses the host C runtime. Use one provider of the OpenSSL symbols per
+executable.
+
+- Linux x86-64 uses `build/libbhashopenssl_compat.a`.
+- Windows x86-64 uses `build/windows/bhashopenssl-compat.lib` and the
+  same Windows system libraries as the native archive.
+
+The [headers](compat/include/openssl) define the supported source API.
+The [test application](tests/openssl_compat.c) exercises both sides of a
+TLS 1.3 connection and shows object ownership, retry handling and shutdown.
+
+| Headers | Supported operations |
+| --- | --- |
+| `ssl.h` | TLS 1.3 client and server, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
+| `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
+| `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
+| `evp.h` | SHA-256, SHA-384 and SHA-512 digests and RSA, P-256 and Ed25519 private key handles |
+| `err.h` | Per-thread errors with Bhash reason codes and text |
+
+Configure each context before creating connections. Set the expected DNS name
+with `SSL_set1_host` and the SNI name separately with `SSL_set_tlsext_host_name`.
+Clients always verify the chain and hostname, including with `SSL_VERIFY_NONE`.
+Use `SSL_VERIFY_PEER` for explicit client verification. This version supports
+server authentication only. Verification callbacks and client certificate
+authentication cause the handshake to fail. Use one of the three supported
+TLS 1.3 suites or the default suite list. The client ALPN list is limited to
+1024 bytes. The server selects a protocol through `SSL_CTX_set_alpn_select_cb`.
+
+Use `SSL_set_fd` for a connected TCP socket. The caller owns the descriptor.
+For memory transport, give `SSL_set_bio` distinct input and output BIOs and
+transfer queued bytes between endpoints. The SSL object owns these BIOs.
+Retry the same operation on `SSL_ERROR_WANT_READ` or `SSL_ERROR_WANT_WRITE`
+with the original buffer and length. Check `SSL_get_error` immediately after
+the operation. A zero return from `SSL_shutdown` means the local close_notify
+was sent and the peer's reply is pending.
+
+The compatibility archive covers a subset of the OpenSSL source interface.
+Recompile applications against these headers. Existing binaries require their
+original OpenSSL ABI.
 
 ## TLS 1.3 client handshake
 

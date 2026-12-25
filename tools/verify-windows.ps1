@@ -1076,6 +1076,42 @@ try {
             '-out',"tls-$side-key.der")
     }
     Get-Content tls-client.pem,cms-sign-issuer.pem | Set-Content -Encoding ascii client-chain.pem
+    $compat = Join-Path $output 'compat.exe'
+    Get-Content tls-server.pem,cms-sign-issuer.pem | Set-Content -Encoding ascii compat-chain.pem
+    Copy-Item server.key compat-key.pem
+    Copy-Item cms-sign-ca.pem compat-ca.pem
+    Copy-Item tls-server.der compat-leaf.der
+    foreach ($digest in 'sha256','sha384','sha512') {
+        Invoke-Checked $OpenSsl @('dgst',"-$digest",'-binary','-out',"compat.$digest",'compat-leaf.der')
+    }
+    Invoke-Checked $compat @()
+    $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
+        '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','tls-server.pem','-key','server.key',
+        '-cert_chain','tls-chain.pem','-alpn','http/1.1')
+    $referenceServer = Start-Process @launch
+    Wait-OpenSslListener $referenceServer $port
+    Invoke-Checked $compat @("$port")
+    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+    $referenceServer.WaitForExit()
+    $compatPortPath = Join-Path $stage 'compat-port'
+    $nativeServer = Start-Process -FilePath $compat -ArgumentList '0' -WorkingDirectory $stage -PassThru `
+        -WindowStyle Hidden -RedirectStandardOutput $compatPortPath -RedirectStandardError (Join-Path $stage 'compat.err')
+    $compatPort = 0
+    for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
+        if ((Get-Content -LiteralPath $compatPortPath -First 1) -match '^(\d+)$') {
+            $compatPort = [int]$Matches[1]
+            break
+        }
+        Start-Sleep -Milliseconds 50
+    }
+    Assert-Condition ($compatPort -gt 0) "OpenSSL compatibility server did not start. $(Get-Content compat.err)"
+    $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$compatPort" -tls1_3 `
+        -verify_hostname server.example.test -verify_return_error -CAfile compat-ca.pem -alpn http/1.1 `
+        -ciphersuites TLS_AES_128_GCM_SHA256 -quiet 2>compat-client.err
+    Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
+        "OpenSSL compatibility server failed. $(Get-Content compat.err,compat-client.err)"
+    Wait-Success $nativeServer
+    Get-Content $compatPortPath
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','tls-client.sha256','tls-client.der')
     $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
         '-ciphersuites','TLS_CHACHA20_POLY1305_SHA256','-cert','tls-server.pem','-key','server.key',

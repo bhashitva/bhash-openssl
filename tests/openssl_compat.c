@@ -1,0 +1,251 @@
+#include <openssl/ssl.h>
+#include <openssl/pem.h>
+#include <openssl/err.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void check(int ok, int line) {
+    if (ok) return;
+    fprintf(stderr, "OpenSSL compatibility failure at line %d\n", line);
+    unsigned long code;
+    while ((code = ERR_get_error()) != 0) {
+        char error[256];
+        ERR_error_string_n(code, error, sizeof(error));
+        fprintf(stderr, "%s\n", error);
+    }
+    exit(1);
+}
+#define CHECK(condition) check(!!(condition), __LINE__)
+
+static const char host[] = "server.example.test";
+static const unsigned char offers[] = "\x02h2\x08http/1.1";
+static const char cipher[] = "TLS_AES_128_GCM_SHA256";
+
+static size_t load(const char *path, unsigned char *data, size_t capacity) {
+#ifdef _WIN32
+    FILE *file = NULL;
+    CHECK(fopen_s(&file, path, "rb") == 0);
+#else
+    FILE *file = fopen(path, "rb");
+#endif
+    CHECK(file);
+    size_t length = fread(data, 1, capacity, file);
+    CHECK(length && fgetc(file) == EOF && !ferror(file));
+    fclose(file);
+    return length;
+}
+
+static void crypto_test(void) {
+    unsigned char der[8192], digest[EVP_MAX_MD_SIZE], expected[EVP_MAX_MD_SIZE];
+    size_t length = load("compat-leaf.der", der, sizeof(der));
+    const unsigned char *cursor = der;
+    X509 *cert = d2i_X509(NULL, &cursor, (long)length);
+    CHECK(cert && cursor == der + length && X509_get_version(cert) == 2);
+    unsigned char *encoded = NULL;
+    CHECK(i2d_X509(cert, &encoded) == (int)length && !memcmp(der, encoded, length));
+    OPENSSL_free(encoded);
+    char name[128];
+    CHECK(X509_NAME_get_text_by_NID(X509_get_subject_name(cert), NID_commonName, name, sizeof(name)) > 0);
+    CHECK(X509_NAME_get_text_by_NID(X509_get_issuer_name(cert), NID_commonName, name, sizeof(name)) > 0);
+    const EVP_MD *methods[] = {EVP_sha256(), EVP_sha384(), EVP_sha512()};
+    const char *files[] = {"compat.sha256", "compat.sha384", "compat.sha512"};
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    CHECK(ctx);
+    for (int i = 0; i < 3; i++) {
+        unsigned int n;
+        size_t size = load(files[i], expected, sizeof(expected));
+        CHECK(X509_digest(cert, methods[i], digest, &n) && n == size && !memcmp(expected, digest, n));
+        CHECK(EVP_DigestInit_ex(ctx, methods[i], NULL));
+        for (size_t j = 0; j < length; j++) CHECK(EVP_DigestUpdate(ctx, der + j, 1));
+        CHECK(EVP_DigestFinal_ex(ctx, digest, &n) && n == size && !memcmp(expected, digest, n));
+    }
+    EVP_MD_CTX_free(ctx);
+    unsigned char pem[8192];
+    size_t size = load("compat-key.pem", pem, sizeof(pem));
+    BIO *view = BIO_new_mem_buf(pem, (int)size);
+    EVP_PKEY *key = PEM_read_bio_PrivateKey(view, NULL, NULL, NULL);
+    CHECK(key && EVP_PKEY_id(key) == EVP_PKEY_EC && X509_check_private_key(cert, key));
+    EVP_PKEY_free(key);
+    BIO_free(view);
+    X509_free(cert);
+    cursor = der;
+    CHECK(!d2i_X509(NULL, &cursor, (long)length - 1) && cursor == der);
+    CHECK(ERR_peek_error() && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!ERR_peek_error());
+    puts("OpenSSL compatibility X509, EVP, PEM and ERR passed");
+}
+
+static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *length,
+                           const unsigned char *in, unsigned int size, void *arg) {
+    (void)ssl;
+    (void)arg;
+    static const unsigned char supported[] = "\x08http/1.1";
+    unsigned char *selected;
+    if (SSL_select_next_proto(&selected, length, supported, sizeof(supported)-1, in, size)
+            != OPENSSL_NPN_NEGOTIATED) return SSL_TLSEXT_ERR_ALERT_FATAL;
+    *out = selected;
+    return SSL_TLSEXT_ERR_OK;
+}
+
+static SSL *endpoint(int server, const char *expected_host) {
+    SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+    CHECK(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
+    CHECK(SSL_CTX_set_ciphersuites(ctx, cipher));
+    if (server) {
+        CHECK(SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
+        CHECK(SSL_CTX_use_PrivateKey_file(ctx, "compat-key.pem", SSL_FILETYPE_PEM));
+        CHECK(SSL_CTX_check_private_key(ctx));
+        SSL_CTX_set_alpn_select_cb(ctx, select_protocol, NULL);
+    } else {
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+        CHECK(SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
+        CHECK(SSL_CTX_set_alpn_protos(ctx, offers, sizeof(offers)-1) == 0);
+    }
+    SSL *ssl = SSL_new(ctx);
+    CHECK(ssl);
+    SSL_CTX_free(ctx);
+    if (!server) {
+        CHECK(SSL_set1_host(ssl, expected_host));
+        CHECK(SSL_set_tlsext_host_name(ssl, host));
+    }
+    return ssl;
+}
+
+static void negotiated(SSL *ssl, int server) {
+    CHECK(SSL_is_init_finished(ssl) && SSL_version(ssl) == TLS1_3_VERSION);
+    CHECK(!strcmp(SSL_get_version(ssl), "TLSv1.3") && !strcmp(SSL_get_cipher_name(ssl), cipher));
+    const unsigned char *protocol;
+    unsigned int length;
+    SSL_get0_alpn_selected(ssl, &protocol, &length);
+    CHECK(length == 8 && !memcmp(protocol, "http/1.1", 8));
+    if (!server) {
+        CHECK(SSL_get_verify_result(ssl) == X509_V_OK);
+        X509 *peer = SSL_get1_peer_certificate(ssl);
+        unsigned char digest[EVP_MAX_MD_SIZE], expected[EVP_MAX_MD_SIZE];
+        unsigned int size = 0;
+        CHECK(peer && X509_digest(peer, EVP_sha256(), digest, &size));
+        CHECK(size == load("compat.sha256", expected, sizeof(expected)) && !memcmp(digest, expected, size));
+        X509_free(peer);
+    }
+}
+
+static void copy_wire(SSL *from, SSL *to) {
+    BIO *output = SSL_get_wbio(from);
+    BIO *input = SSL_get_rbio(to);
+    unsigned char bytes[4096];
+    while (BIO_ctrl_pending(output)) {
+        int n = BIO_read(output, bytes, sizeof(bytes));
+        CHECK(n > 0 && BIO_write(input, bytes, n) == n);
+    }
+}
+
+static int wants_io(SSL *ssl, int result) {
+    int error = SSL_get_error(ssl, result);
+    return error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE;
+}
+
+static void memory_test(int reject) {
+    SSL *client = endpoint(0, reject ? "wrong.example.test" : host);
+    SSL *server = endpoint(1, NULL);
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    int connected = 0, accepted = 0;
+    for (int i = 0; i < 32 && (!connected || !accepted); i++) {
+        int result = SSL_connect(client);
+        if (reject && SSL_get_error(client, result) == SSL_ERROR_SSL) {
+            CHECK(SSL_get_verify_result(client) != X509_V_OK && ERR_get_error());
+            ERR_clear_error();
+            SSL_free(client);
+            SSL_free(server);
+            return;
+        }
+        CHECK(result == 1 || wants_io(client, result));
+        connected = result == 1;
+        copy_wire(client, server);
+        result = SSL_accept(server);
+        CHECK(result == 1 || wants_io(server, result));
+        accepted = result == 1;
+        copy_wire(server, client);
+    }
+    CHECK(connected && accepted && !reject);
+    negotiated(client, 0);
+    negotiated(server, 1);
+    unsigned char message[20000], reply[20000];
+    memset(message, 42, sizeof(message));
+    size_t n;
+    CHECK(SSL_write_ex(client, message, sizeof(message), &n) && n == sizeof(message));
+    copy_wire(client, server);
+    CHECK(SSL_read_ex(server, reply, 1, &n) && n == 1 && SSL_pending(server) > 0);
+    size_t used = 1;
+    while (used < sizeof(reply)) {
+        CHECK(SSL_read_ex(server, reply + used, sizeof(reply) - used, &n) && n);
+        used += n;
+    }
+    CHECK(!memcmp(message, reply, used));
+    CHECK(SSL_shutdown(client) == 0 && SSL_get_shutdown(client) == SSL_SENT_SHUTDOWN);
+    copy_wire(client, server);
+    int read = SSL_read(server, reply, sizeof(reply));
+    CHECK(read == 0 && SSL_get_error(server, read) == SSL_ERROR_ZERO_RETURN);
+    CHECK(SSL_shutdown(server) == 1);
+    copy_wire(server, client);
+    CHECK(SSL_shutdown(client) == 1 && SSL_get_shutdown(client) == (SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN));
+    SSL_free(client);
+    SSL_free(server);
+}
+
+int open_loopback(int port);
+void close_loopback(int fd);
+
+static void network_test(int port) {
+    int server = !port;
+    SSL *ssl = endpoint(server, host);
+    int fd = open_loopback(port);
+    CHECK(fd >= 0 && SSL_set_fd(ssl, fd) && SSL_get_fd(ssl) == fd);
+    int result;
+    do {
+        result = server ? SSL_accept(ssl) : SSL_connect(ssl);
+    } while (result < 0 && wants_io(ssl, result));
+    CHECK(result == 1);
+    negotiated(ssl, server);
+    const char *request = "GET / HTTP/1.0\r\n\r\n";
+    const char *reply = "HTTP/1.0 200 OK\r\n\r\nOpenSSL compatibility\n";
+    const char *send = server ? reply : request;
+    const char *expected = server ? "GET /" : "HTTP/1.0 200";
+    char buf[4096];
+    size_t used = 0;
+    if (!server) {
+        do { result = SSL_write(ssl, send, (int)strlen(send)); } while (wants_io(ssl, result));
+        CHECK(result == (int)strlen(send));
+    }
+    while (used < strlen(expected)) {
+        result = SSL_read(ssl, buf + used, (int)(sizeof(buf) - used));
+        if (wants_io(ssl, result)) continue;
+        CHECK(result > 0);
+        used += (size_t)result;
+    }
+    CHECK(!memcmp(buf, expected, strlen(expected)));
+    if (server) {
+        do { result = SSL_write(ssl, send, (int)strlen(send)); } while (wants_io(ssl, result));
+        CHECK(result == (int)strlen(send));
+    }
+    do { result = SSL_shutdown(ssl); } while (result < 0 && wants_io(ssl, result));
+    CHECK(result >= 0);
+    SSL_free(ssl);
+    close_loopback(fd);
+    puts(server ? "OpenSSL compatibility server passed" : "OpenSSL compatibility client passed");
+}
+
+int main(int argc, char **argv) {
+    if (argc == 1) {
+        crypto_test();
+        memory_test(0);
+        memory_test(1);
+        puts("OpenSSL compatibility memory TLS and hostname rejection passed");
+    } else {
+        CHECK(argc == 2);
+        network_test(atoi(argv[1]));
+    }
+    return 0;
+}

@@ -1,0 +1,99 @@
+#ifndef BHASH_OPENSSL_SSL_H
+#define BHASH_OPENSSL_SSL_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include <openssl/crypto.h>
+#include <openssl/x509.h>
+#include <openssl/err.h>
+
+#define TLS1_3_VERSION 0x0304
+#define SSL_FILETYPE_PEM X509_FILETYPE_PEM
+#define SSL_FILETYPE_ASN1 X509_FILETYPE_ASN1
+#define SSL_VERIFY_NONE 0
+#define SSL_VERIFY_PEER 1
+#define SSL_ERROR_NONE 0
+#define SSL_ERROR_SSL 1
+#define SSL_ERROR_WANT_READ 2
+#define SSL_ERROR_WANT_WRITE 3
+#define SSL_ERROR_SYSCALL 5
+#define SSL_ERROR_ZERO_RETURN 6
+#define SSL_SENT_SHUTDOWN 1
+#define SSL_RECEIVED_SHUTDOWN 2
+#define SSL_TLSEXT_ERR_OK 0
+#define SSL_TLSEXT_ERR_ALERT_FATAL 2
+#define SSL_TLSEXT_ERR_NOACK 3
+#define OPENSSL_NPN_NEGOTIATED 1
+#define OPENSSL_NPN_NO_OVERLAP 2
+
+typedef struct x509_store_ctx_st X509_STORE_CTX;
+typedef int (*SSL_verify_cb)(int ok, X509_STORE_CTX *store);
+typedef int (*SSL_CTX_alpn_select_cb_func)(SSL *ssl, const unsigned char **out,
+    unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg);
+
+const SSL_METHOD *TLS_method(void);
+const SSL_METHOD *TLS_client_method(void);
+const SSL_METHOD *TLS_server_method(void);
+SSL_CTX *SSL_CTX_new(const SSL_METHOD *method);
+void SSL_CTX_free(SSL_CTX *ctx);
+int SSL_CTX_up_ref(SSL_CTX *ctx);
+int SSL_CTX_set_min_proto_version(SSL_CTX *ctx, int version);
+int SSL_CTX_set_max_proto_version(SSL_CTX *ctx, int version);
+int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *suites);
+void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
+int SSL_CTX_get_verify_mode(const SSL_CTX *ctx);
+int SSL_CTX_load_verify_locations(SSL_CTX *ctx, const char *file, const char *directory);
+int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
+int SSL_CTX_use_certificate(SSL_CTX *ctx, X509 *cert);
+int SSL_CTX_use_PrivateKey(SSL_CTX *ctx, EVP_PKEY *key);
+int SSL_CTX_use_certificate_file(SSL_CTX *ctx, const char *path, int type);
+int SSL_CTX_use_certificate_chain_file(SSL_CTX *ctx, const char *path);
+int SSL_CTX_use_PrivateKey_file(SSL_CTX *ctx, const char *path, int type);
+int SSL_CTX_check_private_key(const SSL_CTX *ctx);
+int SSL_CTX_set_alpn_protos(SSL_CTX *ctx, const unsigned char *protos, unsigned int length);
+void SSL_CTX_set_alpn_select_cb(SSL_CTX *ctx, SSL_CTX_alpn_select_cb_func callback, void *arg);
+int SSL_select_next_proto(unsigned char **out, unsigned char *outlen,
+    const unsigned char *server, unsigned int serverlen, const unsigned char *client, unsigned int clientlen);
+
+SSL *SSL_new(SSL_CTX *ctx);
+void SSL_free(SSL *ssl);
+void SSL_set_bio(SSL *ssl, BIO *read_bio, BIO *write_bio);
+BIO *SSL_get_rbio(const SSL *ssl);
+BIO *SSL_get_wbio(const SSL *ssl);
+int SSL_set_fd(SSL *ssl, int fd);
+int SSL_get_fd(const SSL *ssl);
+int SSL_set1_host(SSL *ssl, const char *name);
+int SSL_set_tlsext_host_name(SSL *ssl, const char *name);
+int SSL_set_alpn_protos(SSL *ssl, const unsigned char *protos, unsigned int length);
+void SSL_get0_alpn_selected(const SSL *ssl, const unsigned char **data, unsigned int *length);
+void SSL_set_connect_state(SSL *ssl);
+void SSL_set_accept_state(SSL *ssl);
+int SSL_connect(SSL *ssl);
+int SSL_accept(SSL *ssl);
+int SSL_do_handshake(SSL *ssl);
+int SSL_is_init_finished(const SSL *ssl);
+int SSL_get_error(const SSL *ssl, int result);
+int SSL_read(SSL *ssl, void *buf, int length);
+int SSL_write(SSL *ssl, const void *buf, int length);
+int SSL_read_ex(SSL *ssl, void *buf, size_t length, size_t *readbytes);
+int SSL_write_ex(SSL *ssl, const void *buf, size_t length, size_t *written);
+int SSL_pending(const SSL *ssl);
+int SSL_shutdown(SSL *ssl);
+int SSL_get_shutdown(const SSL *ssl);
+int SSL_version(const SSL *ssl);
+const char *SSL_get_version(const SSL *ssl);
+const SSL_CIPHER *SSL_get_current_cipher(const SSL *ssl);
+const char *SSL_CIPHER_get_name(const SSL_CIPHER *cipher);
+#define SSL_get_cipher_name(ssl) SSL_CIPHER_get_name(SSL_get_current_cipher(ssl))
+#define SSL_get_cipher(ssl) SSL_get_cipher_name(ssl)
+long SSL_get_verify_result(const SSL *ssl);
+X509 *SSL_get1_peer_certificate(const SSL *ssl);
+X509 *SSL_get0_peer_certificate(const SSL *ssl);
+#define SSL_get_peer_certificate SSL_get1_peer_certificate
+
+#ifdef __cplusplus
+}
+#endif
+#endif
