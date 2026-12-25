@@ -45,6 +45,39 @@ function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath
         if (Test-Path -LiteralPath $PortPath) {
             [void][int]::TryParse((Get-Content -LiteralPath $PortPath -Raw),[ref]$port)
         }
+        $sessionOptions = @('-tls1_3','-groups',$group,'-ciphersuites','TLS_CHACHA20_POLY1305_SHA256')
+        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-naccept','3','-cert','tls-server.pem',
+            '-key','server.key','-cert_chain','tls-chain.pem') + $sessionOptions
+        $referenceServer = Start-Process @launch
+        try {
+            Wait-OpenSslListener $referenceServer $port
+            Invoke-Checked $compat @("$port","session-$group")
+        } finally {
+            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+            $referenceServer.WaitForExit()
+        }
+        $portPath = Join-Path $stage "$group-session-port"
+        $native = Start-BhashListener $compat $stage $portPath "session-$group"
+        try {
+            foreach ($round in 0,1,2) {
+                $sessionInput = @()
+                $expected = 'New'
+                if ($round -gt 0) {
+                    $sessionInput = @('-sess_in',"$group-$($round-1).session")
+                    $expected = 'Reused'
+                }
+                $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @sessionOptions `
+                    -verify_return_error -CAfile compat-ca.pem -servername server.example.test -verify_hostname server.example.test `
+                    -ign_eof @sessionInput -sess_out "$group-$round.session" 2>"$group-session.err"
+                Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match "$expected, TLSv1.3" -and
+                    ($reply -join "`n") -match 'Bhash ML-KEM session' -and (Test-Path "$group-$round.session")) `
+                    "$group session $round failed. $(Get-Content "$group-session.err")"
+            }
+            Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) "$group session server failed."
+            Get-Content $portPath
+        } finally {
+            if (!$native.Process.HasExited) { $native.Process.Kill() }
+        }
         if (!$port) { Start-Sleep -Milliseconds 25 }
     }
     if ($port -le 0) {
