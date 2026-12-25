@@ -2129,6 +2129,14 @@ static void stateless_server_checks(X509 *leaf, X509 *anchor, const unsigned cha
     SSL_SESSION *renewed = stateless_server_handshake(leaf, anchor, seed, COOKIE_WITH_GROUP, cache, ticket);
     SSL_SESSION_free(renewed);
     SSL_SESSION_free(ticket);
+    const char *aes_suites[] = {"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"};
+    for (size_t i = 0; i < sizeof(aes_suites) / sizeof(aes_suites[0]); i++) {
+        ticket = stateless_server_cipher(leaf, anchor, seed, COOKIE_FRESH, cache, NULL, aes_suites[i]);
+        renewed = stateless_server_cipher(leaf, anchor, seed, COOKIE_WITH_GROUP, cache, ticket, aes_suites[i]);
+        SSL_SESSION_free(renewed);
+        SSL_SESSION_free(ticket);
+        printf("%s session resumption and early-data rejection on stateless retry passed\n", aes_suites[i]);
+    }
     bhash_tls13_server_sessions_free(cache);
 }
 

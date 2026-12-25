@@ -378,7 +378,7 @@ bhash_tls13 bhash_tls13_server_new_sni(bhash_tls13_sni_config config, uintptr_t 
  * is in leaf-first order, with its optional intermediates. The leaf must have
  * an Ed25519 public key matching the supplied 32-byte raw Ed25519 seed.
  * All X.509 constructors negotiate ChaCha20-Poly1305, AES-128-GCM or AES-256-GCM.
- * Ticket resumption and early data use the ChaCha20-Poly1305 suite.
+ * Ticket resumption and early data use the negotiated suite.
  * The certificate list supports Ed25519 and SHA-256 with RSA PKCS #1 v1.5
  * certificate signatures and up to 16000 encoded list bytes.
  * Certificate and seed buffers are read only during this call. Entropy and BIO
@@ -822,7 +822,7 @@ bhash_tls13 bhash_tls13_resume_mtls(bhash_tls13_session session, uintptr_t expec
  * For tickets without a client identity, queue a resumption-only ClientHello
  * using a ticket from the same authenticated service and trust policy.
  * The ticket retains the negotiated group. Each resumption generates a fresh
- * share. ML-KEM tickets use ChaCha20-Poly1305 and may permit early data.
+ * share. ML-KEM tickets retain the negotiated cipher and may permit early data.
  * Entropy and BIO requirements match bhash_tls13_new.
  * A ClientHello successfully queued consumes the ticket. The caller still
  * frees the session handle. Returns zero if unusable or setup fails. A peer

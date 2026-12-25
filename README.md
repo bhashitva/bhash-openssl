@@ -202,9 +202,9 @@ to `bhash_tls13_new_x509_mlkem_ex` to advertise that group with an empty
 first key share list. With zero options the client sends its share immediately.
 Both endpoints support one HelloRetryRequest, including stateless cookies.
 All six ML-KEM groups support session resumption and opt-in 0-RTT with
-`TLS_CHACHA20_POLY1305_SHA256` through the native and English APIs. The client
+all three TLS 1.3 cipher suites through the native and English APIs. The client
 retains the negotiated group and generates a fresh share on each resumption.
-The server binds both cached and stateless tickets to the selected group.
+The server binds both cached and stateless tickets to the selected group and suite.
 The same byte limits, age checks and replay protections apply to all six
 groups. A HelloRetryRequest rejects the early flight and can still resume
 the session at 1-RTT. Early data uses the ticket PSK before the fresh
@@ -246,7 +246,8 @@ After the handshake, check `SSL_session_reused` and
 `SSL_get_early_data_status` separately. Rejected bytes require an explicit
 application decision about resending. Use only replay-safe operations.
 
-The English ticket profile uses DNS server authentication and ChaCha20-Poly1305.
+The English ticket profile uses DNS server authentication. The client must
+still allow the original suite when attaching a ticket.
 ALPN, mutual authentication and explicit revocation policies use full handshakes.
 [OpenSSL sessions](https://docs.openssl.org/3.5/man3/SSL_get_session/) ·
 [OpenSSL early data](https://docs.openssl.org/3.5/man3/SSL_read_early_data/)
@@ -499,9 +500,10 @@ cipher suites in order of preference.
 
 The X.509 server selects the first mutually supported suite in this order.
 Both AES-GCM suites support certificate authentication, mutual TLS,
-HelloRetryRequest, encrypted application data and KeyUpdate. External PSK,
-session tickets and 0-RTT use `TLS_CHACHA20_POLY1305_SHA256`. An AES-GCM
-connection performs a full certificate handshake and does not retain tickets.
+HelloRetryRequest, encrypted application data, KeyUpdate, session tickets
+and opt-in 0-RTT. Resumption uses the original cipher suite, including
+SHA-384 for AES-256-GCM ticket secrets and binders. External PSK uses
+`TLS_CHACHA20_POLY1305_SHA256`.
 [Cipher suites](https://www.rfc-editor.org/rfc/rfc8446.html#appendix-B.4)
 The caller supplies 64 fresh bytes from a trusted random source for each
 connection and two distinct memory BIOs.

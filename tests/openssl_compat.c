@@ -874,10 +874,14 @@ static void mldsa_test(const char *profile) {
 #endif
 }
 #ifdef BHASH_OPENSSL_SSL_H
-static SSL_CTX *ticket_context(int server, const char *group) {
+static const char *const ticket_suites[] = {
+    "TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"
+};
+
+static SSL_CTX *ticket_context(int server, const char *group, const char *suite) {
     SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
     CHECK(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
-    CHECK(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
+    CHECK(SSL_CTX_set_ciphersuites(ctx, suite));
     CHECK(SSL_CTX_set1_groups_list(ctx, group));
     if (server) {
         CHECK(SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
@@ -919,9 +923,9 @@ static void send_early(SSL *ssl, const char *data, size_t length) {
     CHECK(!SSL_SESSION_is_resumable(SSL_get_session(ssl)));
 }
 
-static void session_memory_test(void) {
-    SSL_CTX *clients = ticket_context(0, "MLKEM768");
-    SSL_CTX *servers = ticket_context(1, "MLKEM768");
+static void session_memory_test(const char *suite) {
+    SSL_CTX *clients = ticket_context(0, "MLKEM768", suite);
+    SSL_CTX *servers = ticket_context(1, "MLKEM768", suite);
     SSL *client = ticket_client(clients, NULL);
     SSL *server = SSL_new(servers);
     CHECK(server);
@@ -950,6 +954,18 @@ static void session_memory_test(void) {
     CHECK(!BIO_ctrl_pending(SSL_get_wbio(client)) && SSL_SESSION_is_resumable(ticket));
     ERR_clear_error();
     SSL_free(client);
+
+    // Even suites with the same digest must use the original record protection.
+    CHECK(SSL_CTX_set_ciphersuites(clients, !strcmp(suite, ticket_suites[0]) ? ticket_suites[1] : ticket_suites[0]));
+    client = SSL_new(clients);
+    CHECK(client && SSL_set_session(client, ticket) && SSL_set1_host(client, host));
+    CHECK(SSL_set_tlsext_host_name(client, host));
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    CHECK(!SSL_write_early_data(client, "bad", 3, &n) && n == 0);
+    CHECK(!BIO_ctrl_pending(SSL_get_wbio(client)) && SSL_SESSION_is_resumable(ticket));
+    ERR_clear_error();
+    SSL_free(client);
+    CHECK(SSL_CTX_set_ciphersuites(clients, suite));
 
     CHECK(SSL_SESSION_up_ref(ticket));
     client = ticket_client(clients, ticket);
@@ -984,7 +1000,7 @@ static void session_memory_test(void) {
     SSL_free(server);
     SSL_CTX_free(clients);
     SSL_CTX_free(servers);
-    puts("English SSL memory BIO ticket ownership, identity binding and 0-RTT passed");
+    printf("English SSL %s memory BIO ticket ownership, identity and cipher binding and 0-RTT passed\n", suite);
 }
 
 static void receive_early(SSL *ssl, const char *expected) {
@@ -1031,10 +1047,10 @@ static void ticket_http(SSL *ssl, int server, int reused) {
     }
 }
 
-static void ssl_session_network(int port, const char *group, int early) {
+static void ssl_session_network(int port, const char *group, int early, const char *suite) {
     int server = !port, listener = server ? open_loopback(0) : -1;
     CHECK(!server || listener >= 0);
-    SSL_CTX *ctx = ticket_context(server, group);
+    SSL_CTX *ctx = ticket_context(server, group, suite);
     SSL_SESSION *session = NULL;
     int rounds = server ? 4 : early ? 2 : 3;
     for (int round = 0; round < rounds; round++) {
@@ -1061,6 +1077,7 @@ static void ssl_session_network(int port, const char *group, int early) {
             fprintf(stderr, "%s %s round %d handshake returned %d, reused %d\n",
                     group, server ? "server" : "client", round, result, SSL_session_reused(ssl));
         CHECK(result == 1 && SSL_session_reused(ssl) == reused);
+        CHECK(!strcmp(SSL_get_cipher_name(ssl), suite));
         CHECK(SSL_get_early_data_status(ssl) == expected);
         CHECK(!strcmp(SSL_get0_group_name(ssl), server && round == 3 ? "X25519" : group));
         if (!server) {
@@ -1084,7 +1101,7 @@ static void ssl_session_network(int port, const char *group, int early) {
     SSL_SESSION_free(session);
     SSL_CTX_free(ctx);
     if (server) close_loopback(listener);
-    printf("English SSL %s %s %s with OpenSSL passed\n", group, server ? "server" : "client",
+    printf("English SSL %s %s %s %s with OpenSSL passed\n", suite, group, server ? "server" : "client",
            server || early ? "0-RTT" : "session resumption");
 }
 #endif
@@ -1104,7 +1121,8 @@ int main(int argc, char **argv) {
         void mldsa_native_test(void);
         tls12_native_test();
         kem_native_test();
-        session_memory_test();
+        for (size_t i = 0; i < sizeof(ticket_suites) / sizeof(ticket_suites[0]); i++)
+            session_memory_test(ticket_suites[i]);
         mldsa_native_test();
 #endif
         puts("TLS 1.2 memory BIO, hostname verification and shutdown tests passed");
@@ -1132,11 +1150,11 @@ int main(int argc, char **argv) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
 #ifdef BHASH_OPENSSL_SSL_H
-    } else if (argc == 3 && !strncmp(argv[2], "ssl-early-", 10)) {
+    } else if (argc == 4 && !strncmp(argv[2], "ssl-early-", 10)) {
         CHECK(atoi(argv[1]) > 0);
-        ssl_session_network(atoi(argv[1]), argv[2] + 10, 1);
-    } else if (argc == 3 && !strncmp(argv[2], "ssl-session-", 12)) {
-        ssl_session_network(atoi(argv[1]), argv[2] + 12, 0);
+        ssl_session_network(atoi(argv[1]), argv[2] + 10, 1, argv[3]);
+    } else if (argc == 4 && !strncmp(argv[2], "ssl-session-", 12)) {
+        ssl_session_network(atoi(argv[1]), argv[2] + 12, 0, argv[3]);
 #endif
     } else if (argc == 3 && !strncmp(argv[2], "early-", 6)) {
         void kem_session_network(int, const char *, int);
