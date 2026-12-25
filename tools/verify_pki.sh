@@ -656,7 +656,7 @@ trap 'rm -rf -- "$stage"' EXIT
             cert=compat-site.pem
             key=compat-site.key
         fi
-        for group in X25519 X25519MLKEM768 SecP256r1MLKEM768; do
+        for group in X25519 X25519MLKEM768 SecP256r1MLKEM768 SecP384r1MLKEM1024; do
             port_file="quic-reference-$profile-$group"
             timeout 20 "$quic_reference" "$cert" "$key" "$group" >"$port_file" &
             listener=$!
