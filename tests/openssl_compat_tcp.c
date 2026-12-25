@@ -130,7 +130,7 @@ enum retry_case { GROUP_RETRY, COOKIE_ONLY, GROUP_AND_COOKIE, WRONG_GROUP, REPEA
 static void check_kem_retry(const struct kem_profile *v, const bhash_tls13_der_certificate *chain,
                             bhash_pem pem, enum retry_case test) {
     const char host[] = "server.example.test";
-    unsigned char entropy[64] = {1}, cookie_key[32] = {2}, binding[32] = {3};
+    unsigned char entropy[64] = {1, [32] = 3}, cookie_key[32] = {2}, binding[32] = {3};
     unsigned char wire[8192], original[1665];
     int cookie = test == COOKIE_ONLY || test == GROUP_AND_COOKIE;
     bhash_bio ci = bhash_bio_new(), co = bhash_bio_new();

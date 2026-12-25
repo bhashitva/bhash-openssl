@@ -987,8 +987,8 @@ for single-site servers.
 
 ### Server HelloRetryRequest
 
-If the client supports X25519 and offers a `key_share` extension without an
-share for the configured group, the server sends one HelloRetryRequest asking for that share.
+If the client advertises the configured group but omits its share from
+`key_share`, the server sends one HelloRetryRequest asking for that share.
 Continue to drain the output BIO and feed the second ClientHello through
 `bhash_tls13_step` using the same connection. The retry uses the TLS 1.3
 synthetic `message_hash` transcript for certificate authentication,
