@@ -1237,7 +1237,8 @@ try {
             default { $profile }
         }
         $sessionOptions = @('-tls1_3','-groups',$group,'-ciphersuites','TLS_CHACHA20_POLY1305_SHA256')
-        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-naccept','3','-cert','tls-server.pem',
+        # Wait-OpenSslListener uses a TCP probe before the three TLS connections.
+        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert','tls-server.pem',
             '-key','server.key','-cert_chain','tls-chain.pem') + $sessionOptions
         $referenceServer = Start-Process @launch
         try {
