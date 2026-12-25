@@ -213,8 +213,12 @@ static void network_test(int port, int rsa) {
         if (rx < 8) fprintf(stderr, "QUIC rx %u type %02x size %d result %lld\n",
                             rx, wire[0], n, (long long)result);
         if (result < 0) {
-            fprintf(stderr, "QUIC %s rejected packet 0x%02x length %d, status %lld\n",
-                    port ? "client" : "server", wire[0], n, (long long)status);
+            // The native test driver can report the last parsed frame type
+            // from the internal alert slot without dumping packet contents.
+            int64_t frame;
+            memcpy(&frame, (const void *)(peer + 84856), sizeof(frame));
+            fprintf(stderr, "QUIC %s rejected packet 0x%02x length %d, status %lld, last frame %lld\n",
+                    port ? "client" : "server", wire[0], n, (long long)status, (long long)frame);
             exit(1);
         }
         if (bhash_quic_status(peer) == 1) {
