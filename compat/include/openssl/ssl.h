@@ -25,8 +25,13 @@ extern "C" {
 #define SSL_SENT_SHUTDOWN 1
 #define SSL_RECEIVED_SHUTDOWN 2
 #define SSL_TLSEXT_ERR_OK 0
+#define SSL_TLSEXT_ERR_ALERT_WARNING 1
 #define SSL_TLSEXT_ERR_ALERT_FATAL 2
 #define SSL_TLSEXT_ERR_NOACK 3
+#define TLSEXT_NAMETYPE_host_name 0
+#define SSL_AD_UNRECOGNIZED_NAME 112
+#define SSL_AD_INTERNAL_ERROR 80
+#define SSL_AD_HANDSHAKE_FAILURE 40
 #define OPENSSL_NPN_NEGOTIATED 1
 #define OPENSSL_NPN_NO_OVERLAP 2
 
@@ -56,6 +61,8 @@ int SSL_CTX_use_certificate_file(SSL_CTX *ctx, const char *path, int type);
 int SSL_CTX_use_certificate_chain_file(SSL_CTX *ctx, const char *path);
 int SSL_CTX_use_PrivateKey_file(SSL_CTX *ctx, const char *path, int type);
 int SSL_CTX_check_private_key(const SSL_CTX *ctx);
+long SSL_CTX_set_tlsext_servername_callback(SSL_CTX *ctx, int (*callback)(SSL *, int *, void *));
+long SSL_CTX_set_tlsext_servername_arg(SSL_CTX *ctx, void *arg);
 int SSL_CTX_set_alpn_protos(SSL_CTX *ctx, const unsigned char *protos, unsigned int length);
 void SSL_CTX_set_alpn_select_cb(SSL_CTX *ctx, SSL_CTX_alpn_select_cb_func callback, void *arg);
 int SSL_select_next_proto(unsigned char **out, unsigned char *outlen,
@@ -63,6 +70,8 @@ int SSL_select_next_proto(unsigned char **out, unsigned char *outlen,
 
 SSL *SSL_new(SSL_CTX *ctx);
 void SSL_free(SSL *ssl);
+SSL_CTX *SSL_get_SSL_CTX(const SSL *ssl);
+SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx);
 void SSL_set_verify(SSL *ssl, int mode, SSL_verify_cb callback);
 int SSL_get_verify_mode(const SSL *ssl);
 void SSL_set_verify_depth(SSL *ssl, int depth);
@@ -74,6 +83,8 @@ int SSL_set_fd(SSL *ssl, int fd);
 int SSL_get_fd(const SSL *ssl);
 int SSL_set1_host(SSL *ssl, const char *name);
 int SSL_set_tlsext_host_name(SSL *ssl, const char *name);
+const char *SSL_get_servername(const SSL *ssl, int type);
+int SSL_get_servername_type(const SSL *ssl);
 int SSL_set_alpn_protos(SSL *ssl, const unsigned char *protos, unsigned int length);
 void SSL_get0_alpn_selected(const SSL *ssl, const unsigned char **data, unsigned int *length);
 void SSL_set_connect_state(SSL *ssl);

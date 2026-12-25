@@ -19,6 +19,7 @@ static void check(int ok, int line) {
 #define CHECK(condition) check(!!(condition), __LINE__)
 
 static const char host[] = "server.example.test";
+static const char alternate[] = "other.example.test";
 static const unsigned char offers[] = "\x02h2\x08http/1.1";
 static const char cipher[] = "TLS_AES_128_GCM_SHA256";
 
@@ -80,10 +81,12 @@ static void crypto_test(void) {
 static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *length,
                            const unsigned char *in, unsigned int size, void *arg) {
     (void)ssl;
-    (void)arg;
     static const unsigned char supported[] = "\x08http/1.1";
+    static const unsigned char h2[] = "\x02h2";
+    const unsigned char *list = arg ? h2 : supported;
+    unsigned int list_size = arg ? sizeof(h2)-1 : sizeof(supported)-1;
     unsigned char *selected;
-    if (SSL_select_next_proto(&selected, length, supported, sizeof(supported)-1, in, size)
+    if (SSL_select_next_proto(&selected, length, list, list_size, in, size)
             != OPENSSL_NPN_NEGOTIATED) return SSL_TLSEXT_ERR_ALERT_FATAL;
     *out = selected;
     return SSL_TLSEXT_ERR_OK;
@@ -91,7 +94,7 @@ static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *l
 
 enum authentication { SERVER_ONLY, OPTIONAL, REQUIRED };
 
-static SSL *endpoint(int server, const char *expected_host, enum authentication auth, const char *ca) {
+static SSL_CTX *make_context(int server, enum authentication auth, const char *ca) {
     SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
     CHECK(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
     CHECK(SSL_CTX_set_ciphersuites(ctx, cipher));
@@ -112,6 +115,11 @@ static SSL *endpoint(int server, const char *expected_host, enum authentication 
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
         CHECK(SSL_CTX_set_alpn_protos(ctx, offers, sizeof(offers)-1) == 0);
     }
+    return ctx;
+}
+
+static SSL *endpoint(int server, const char *expected_host, enum authentication auth, const char *ca) {
+    SSL_CTX *ctx = make_context(server, auth, ca);
     SSL *ssl = SSL_new(ctx);
     CHECK(ssl && SSL_get_verify_mode(ssl) == SSL_CTX_get_verify_mode(ctx));
     CHECK(SSL_get_verify_depth(ssl) == SSL_CTX_get_verify_depth(ctx));
@@ -127,13 +135,13 @@ static SSL *endpoint(int server, const char *expected_host, enum authentication 
     return ssl;
 }
 
-static void negotiated(SSL *ssl, const char *fingerprint) {
+static void negotiated(SSL *ssl, const char *fingerprint, const char *expected_protocol) {
     CHECK(SSL_is_init_finished(ssl) && SSL_version(ssl) == TLS1_3_VERSION);
     CHECK(!strcmp(SSL_get_version(ssl), "TLSv1.3") && !strcmp(SSL_get_cipher_name(ssl), cipher));
     const unsigned char *protocol;
     unsigned int length;
     SSL_get0_alpn_selected(ssl, &protocol, &length);
-    CHECK(length == 8 && !memcmp(protocol, "http/1.1", 8));
+    CHECK(length == strlen(expected_protocol) && !memcmp(protocol, expected_protocol, length));
     CHECK(SSL_get_verify_result(ssl) == X509_V_OK);
     X509 *peer = SSL_get1_peer_certificate(ssl);
     CHECK(SSL_get0_peer_certificate(ssl) == peer);
@@ -214,8 +222,8 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
         copy_wire(server, client);
     }
     CHECK(connected && accepted && expected == SUCCESS);
-    negotiated(client, "compat.sha256");
-    negotiated(server, auth != SERVER_ONLY && identity ? "compat-client.sha256" : NULL);
+    negotiated(client, "compat.sha256", "http/1.1");
+    negotiated(server, auth != SERVER_ONLY && identity ? "compat-client.sha256" : NULL, "http/1.1");
     unsigned char message[20000], reply[20000];
     memset(message, 42, sizeof(message));
     size_t n;
@@ -239,20 +247,77 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
     SSL_free(server);
 }
 
+static int select_site(SSL *ssl, int *alert, void *arg) {
+    const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    CHECK(SSL_get_servername_type(ssl) == (name ? TLSEXT_NAMETYPE_host_name : -1));
+    CHECK(SSL_get_SSL_CTX(ssl) != arg);
+    if (!name) return SSL_TLSEXT_ERR_NOACK;
+    if (!strcmp(name, host)) return SSL_TLSEXT_ERR_OK;
+    if (!strcmp(name, alternate)) {
+        CHECK(SSL_set_SSL_CTX(ssl, arg) == arg && SSL_get_SSL_CTX(ssl) == arg);
+        return SSL_TLSEXT_ERR_OK;
+    }
+    *alert = SSL_AD_UNRECOGNIZED_NAME;
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
+}
+
+static SSL_CTX *site_context(SSL_CTX *listener) {
+    SSL_CTX *site = SSL_CTX_new(TLS_server_method());
+    CHECK(site && SSL_CTX_use_certificate_chain_file(site, "compat-site.pem"));
+    CHECK(SSL_CTX_use_PrivateKey_file(site, "compat-site.key", SSL_FILETYPE_PEM));
+    CHECK(SSL_CTX_check_private_key(site));
+    SSL_CTX_set_alpn_select_cb(site, select_protocol, site);
+    CHECK(SSL_CTX_set_tlsext_servername_callback(listener, select_site));
+    CHECK(SSL_CTX_set_tlsext_servername_arg(listener, site));
+    return site;
+}
+
+static void sni_memory_test(void) {
+    SSL_CTX *listener = SSL_CTX_new(TLS_server_method());
+    CHECK(listener && SSL_CTX_set_ciphersuites(listener, cipher));
+    SSL_CTX *site = site_context(listener);
+    SSL *server = SSL_new(listener);
+    SSL *client = endpoint(0, alternate, SERVER_ONLY, "compat-ca.pem");
+    CHECK(server && SSL_set_tlsext_host_name(client, alternate));
+    SSL_CTX_free(listener);
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    int result = SSL_connect(client);
+    CHECK(wants_io(client, result));
+    copy_wire(client, server);
+    result = SSL_accept(server);
+    CHECK(wants_io(server, result) && SSL_get_SSL_CTX(server) == site);
+    SSL_CTX_free(site);
+    copy_wire(server, client);
+    CHECK(SSL_connect(client) == 1);
+    copy_wire(client, server);
+    CHECK(SSL_accept(server) == 1);
+    CHECK(!strcmp(SSL_get_servername(server, TLSEXT_NAMETYPE_host_name), alternate));
+    negotiated(client, "compat-site.sha256", "h2");
+    negotiated(server, NULL, "h2");
+    SSL_free(client);
+    SSL_free(server);
+    puts("OpenSSL compatibility SNI context selection and ownership passed");
+}
+
 int open_loopback(int port);
+int accept_loopback(int listener);
 void close_loopback(int fd);
 
-static void network_test(int port) {
-    int server = !port;
-    SSL *ssl = endpoint(server, host, REQUIRED, "compat-ca.pem");
-    int fd = open_loopback(port);
+static void exchange(SSL *ssl, int fd, int server, const char *protocol) {
     CHECK(fd >= 0 && SSL_set_fd(ssl, fd) && SSL_get_fd(ssl) == fd);
     int result;
     do {
         result = server ? SSL_accept(ssl) : SSL_connect(ssl);
     } while (result < 0 && wants_io(ssl, result));
+    if (!protocol) {
+        CHECK(result < 0 && SSL_get_error(ssl, result) == SSL_ERROR_SSL && ERR_get_error());
+        CHECK(!SSL_is_init_finished(ssl) && !SSL_get0_peer_certificate(ssl));
+        ERR_clear_error();
+        return;
+    }
     CHECK(result == 1);
-    negotiated(ssl, server ? "compat-client.sha256" : "compat.sha256");
+    negotiated(ssl, server ? "compat-client.sha256" : "compat.sha256", protocol);
     const char *request = "GET / HTTP/1.0\r\n\r\n";
     const char *reply = "HTTP/1.0 200 OK\r\n\r\nOpenSSL compatibility\n";
     const char *send = server ? reply : request;
@@ -276,9 +341,38 @@ static void network_test(int port) {
     }
     do { result = SSL_shutdown(ssl); } while (result < 0 && wants_io(ssl, result));
     CHECK(result >= 0);
-    SSL_free(ssl);
+}
+
+static void network_test(int port) {
+    int fd = open_loopback(port);
+    CHECK(fd >= 0);
+    if (port) {
+        SSL *client = endpoint(0, host, REQUIRED, "compat-ca.pem");
+        exchange(client, fd, 0, "http/1.1");
+        SSL_free(client);
+        puts("OpenSSL compatibility mTLS client passed");
+    } else {
+        SSL_CTX *listener = make_context(1, REQUIRED, "compat-ca.pem");
+        SSL_CTX_set_verify(listener, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+        SSL_CTX *site = site_context(listener);
+        const char *names[] = {host, alternate, NULL, "unknown.example.test"};
+        const char *protocols[] = {"http/1.1", "h2", "http/1.1", NULL};
+        for (size_t i = 0; i < sizeof(names)/sizeof(*names); i++) {
+            int socket = accept_loopback(fd);
+            SSL *server = SSL_new(listener);
+            CHECK(server);
+            exchange(server, socket, 1, protocols[i]);
+            const char *name = SSL_get_servername(server, TLSEXT_NAMETYPE_host_name);
+            CHECK(names[i] ? name && !strcmp(name, names[i]) : !name);
+            CHECK(SSL_get_SSL_CTX(server) == (i == 1 ? site : listener));
+            SSL_free(server);
+            close_loopback(socket);
+        }
+        SSL_CTX_free(site);
+        SSL_CTX_free(listener);
+        puts("OpenSSL compatibility mTLS server passed default, named, absent and rejected SNI on one listener");
+    }
     close_loopback(fd);
-    puts(server ? "OpenSSL compatibility mTLS server passed" : "OpenSSL compatibility mTLS client passed");
 }
 
 int main(int argc, char **argv) {
@@ -295,6 +389,7 @@ int main(int argc, char **argv) {
         memory_test(REQUIRED, 1, UNTRUSTED_CLIENT);
         memory_test(OPTIONAL, 1, UNTRUSTED_CLIENT);
         memory_test(REQUIRED, 1, DEPTH_EXCEEDED);
+        sni_memory_test();
         puts("OpenSSL compatibility memory mTLS, optional authentication and rejection tests passed");
     } else {
         CHECK(argc == 2);

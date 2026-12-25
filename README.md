@@ -47,6 +47,29 @@ Verification callbacks cause the handshake to fail. Use one of the three support
 TLS 1.3 suites or the default suite list. The client ALPN list is limited to
 1024 bytes. The server selects a protocol through `SSL_CTX_set_alpn_select_cb`.
 
+### SNI certificate selection with the English API
+
+Configure each site with its own `SSL_CTX`, certificate chain and private key.
+Register a callback on the listener context with
+`SSL_CTX_set_tlsext_servername_callback` and pass your site table with
+`SSL_CTX_set_tlsext_servername_arg`. Keep that table and its contexts alive
+while new connections can use them.
+
+In the callback, read `SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name)`.
+The name is a borrowed string containing the client's spelling. Compare DNS
+names case-insensitively. A null result means the client omitted SNI.
+Use `SSL_set_SSL_CTX(ssl, site)` to select a site, check its return value,
+and return `SSL_TLSEXT_ERR_OK` to acknowledge the name. To use a default
+certificate without acknowledging SNI, return `SSL_TLSEXT_ERR_NOACK`.
+To reject a name, set `*alert = SSL_AD_UNRECOGNIZED_NAME` and return
+`SSL_TLSEXT_ERR_ALERT_FATAL`. A listener without a default identity must
+select a complete site identity for every successful connection.
+
+The selected context supplies the certificate chain, private key and ALPN
+callback. The connection retains its original cipher suite and client
+authentication settings, including its trust store. `SSL_get_SSL_CTX`
+returns the active context. A context switch affects only that connection.
+
 ### Mutual TLS with the English API
 
 Configure the client identity with `SSL_CTX_use_certificate_chain_file` and

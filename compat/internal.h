@@ -14,9 +14,10 @@ uintptr_t bhash_compat_bio_data(bhash_bio bio);
 int64_t bhash_compat_trust(uintptr_t file, uintptr_t directory);
 bhash_tls13 bhash_compat_client(uintptr_t file, uintptr_t directory, uintptr_t host,
     bhash_bio input, bhash_bio output, uintptr_t protocols, int64_t length, uintptr_t presentation);
-bhash_tls13 bhash_compat_server(uintptr_t chain, int64_t count, uintptr_t key, int64_t length,
-    bhash_bio input, bhash_bio output, int64_t cipher);
-int64_t bhash_compat_alpn(bhash_tls13 tls, uintptr_t callback, uintptr_t context);
+bhash_tls13 bhash_compat_server(bhash_bio input, bhash_bio output, int64_t cipher,
+    uintptr_t sni, uintptr_t alpn, uintptr_t context);
+int64_t bhash_compat_server_identity(bhash_tls13 tls, uintptr_t chain, int64_t count,
+    uintptr_t key, int64_t length);
 int64_t bhash_compat_tls_info(bhash_tls13 tls, uintptr_t dest);
 int64_t bhash_compat_cert(uintptr_t view, uintptr_t der, int64_t length);
 int64_t bhash_compat_key_type(uintptr_t der, int64_t length);
