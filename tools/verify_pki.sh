@@ -253,6 +253,7 @@ trap 'rm -rf -- "$stage"' EXIT
         -extfile compat-server.ext -out compat-server.pem
     cat compat-server.pem compat-issuer.pem >compat-chain.pem
     "$reference" x509 -in compat-server.pem -outform DER -out compat-leaf.der
+    "$reference" x509 -in compat-issuer.pem -outform DER -out compat-issuer.der
     # Issue independent signed responses for both sites and the mTLS client.
     compat_ocsp() {
         local ca=$1 cert=$2 output=$3 state=$4 serial revoked=''
@@ -362,6 +363,41 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$compat" "$port" san
     kill "$listener"
     wait "$listener" || true
+    for profile in ec rsa; do
+        suite=ECDHE-ECDSA-AES128-GCM-SHA256
+        site=server.example.test
+        identity=(-cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key)
+        if [[ $profile == rsa ]]; then
+            suite=ECDHE-RSA-AES128-GCM-SHA256
+            site=other.example.test
+            identity=(-cert compat-site.pem -key compat-site.key)
+        fi
+        options=(-tls1_2 -cipher "$suite" -groups X25519:P-256 -alpn http/1.1)
+        port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+        timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 \
+            "${options[@]}" "${identity[@]}" >tls12-server.log 2>&1 &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if grep -q ACCEPT tls12-server.log; then break; fi
+            sleep .05
+        done
+        timeout 20 "$compat" "$port" tls12 "$profile"
+        wait "$listener"
+        port_file="tls12-$profile-port"
+        timeout 20 "$compat" 0 tls12 "$profile" >"$port_file" &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if [[ -s "$port_file" ]]; then break; fi
+            sleep .05
+        done
+        port=$(head -1 "$port_file")
+        timeout 20 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" \
+            -verify_return_error -CAfile compat-ca.pem -servername "$site" -verify_hostname "$site" \
+            -quiet <cli-request >tls12-response
+        grep -q 'OpenSSL compatibility' tls12-response
+        wait "$listener"
+        cat "$port_file"
+    done
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     suite=TLS_AES_256_GCM_SHA384
     timeout 40 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 2 \

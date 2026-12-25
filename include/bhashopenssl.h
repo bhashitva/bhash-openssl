@@ -11,6 +11,7 @@ extern "C" {
 typedef uintptr_t bhash_bio;
 typedef uintptr_t bhash_pem;
 typedef uintptr_t bhash_tls13;
+typedef uintptr_t bhash_tls12;
 typedef uintptr_t bhash_tls13_session;
 typedef uintptr_t bhash_tls13_server_sessions;
 typedef uintptr_t bhash_tls13_sni_config;
@@ -238,6 +239,23 @@ typedef struct {
     uintptr_t der;
     int64_t length;
 } bhash_tls13_der_certificate;
+
+/* Explicit TLS 1.2 profile. The client verifies the chain and DNS name or
+ * textual IP against a CA file or directory. The server takes the same
+ * leaf-first DER array as TLS 1.3 and a DER RSA-2048 or P-256 private key.
+ * Both constructors generate fresh randomness and borrow the BIOs.
+ * Step, data and shutdown results follow the TLS 1.3 BIO conventions. */
+bhash_tls12 bhash_tls12_client_new(uintptr_t file, uintptr_t directory,
+    uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output);
+bhash_tls12 bhash_tls12_server_new(uintptr_t chain, int64_t count,
+    uintptr_t key, int64_t key_length, bhash_bio input, bhash_bio output);
+int64_t bhash_tls12_step(bhash_tls12 connection);
+int64_t bhash_tls12_read(bhash_tls12 connection, uintptr_t dest, int64_t count);
+int64_t bhash_tls12_write(bhash_tls12 connection, uintptr_t source, int64_t count);
+int64_t bhash_tls12_shutdown(bhash_tls12 connection);
+/* IANA suite number after a successful handshake, zero otherwise. */
+int64_t bhash_tls12_get_cipher(bhash_tls12 connection);
+void bhash_tls12_free(bhash_tls12 connection);
 
 enum {
     BHASH_TLS13_SNI_ED25519 = 1,

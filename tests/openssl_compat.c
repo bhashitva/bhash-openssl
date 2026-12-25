@@ -23,6 +23,9 @@ static const char host[] = "server.example.test";
 static const char alternate[] = "other.example.test";
 static const unsigned char offers[] = "\x02h2\x08http/1.1";
 static const char cipher[] = "TLS_AES_128_GCM_SHA256";
+static const char *const suites12[] = {
+    "ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-RSA-AES128-GCM-SHA256"
+};
 
 static size_t load(const char *path, unsigned char *data, size_t capacity) {
 #ifdef _WIN32
@@ -198,8 +201,15 @@ static SSL *endpoint(int server, const char *expected_host, enum authentication 
 }
 
 static void negotiated(SSL *ssl, const char *fingerprint, const char *expected_protocol) {
-    CHECK(SSL_is_init_finished(ssl) && SSL_version(ssl) == TLS1_3_VERSION);
-    CHECK(!strcmp(SSL_get_version(ssl), "TLSv1.3") && !strcmp(SSL_get_cipher_name(ssl), cipher));
+    CHECK(SSL_is_init_finished(ssl));
+    if (SSL_version(ssl) == TLS1_2_VERSION) {
+        int rsa = !strcmp(SSL_get_cipher_name(ssl), suites12[1]);
+        CHECK(!strcmp(SSL_get_version(ssl), "TLSv1.2") && !strcmp(SSL_get_cipher_name(ssl), suites12[rsa]));
+        if (fingerprint) fingerprint = rsa ? "compat-site.sha256" : "compat.sha256";
+    } else {
+        CHECK(SSL_version(ssl) == TLS1_3_VERSION);
+        CHECK(!strcmp(SSL_get_version(ssl), "TLSv1.3") && !strcmp(SSL_get_cipher_name(ssl), cipher));
+    }
     const unsigned char *protocol;
     unsigned int length;
     SSL_get0_alpn_selected(ssl, &protocol, &length);
@@ -446,7 +456,8 @@ static void exchange(SSL *ssl, int fd, int server, const char *protocol) {
         return;
     }
     CHECK(result == 1);
-    negotiated(ssl, server ? "compat-client.sha256" : "compat.sha256", protocol);
+    negotiated(ssl, server ? (SSL_version(ssl) == TLS1_2_VERSION ? NULL : "compat-client.sha256")
+                           : "compat.sha256", protocol);
     const char *request = "GET / HTTP/1.0\r\n\r\n";
     const char *reply = "HTTP/1.0 200 OK\r\n\r\nOpenSSL compatibility\n";
     const char *send = server ? reply : request;
@@ -636,9 +647,97 @@ static void status_client(int port, const char *mode) {
     printf("OpenSSL compatibility OCSP client passed %s\n", mode);
 }
 
+static SSL *endpoint12(int server, int rsa, const char *name) {
+    SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+    CHECK(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION));
+    CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION));
+    CHECK(SSL_CTX_get_min_proto_version(ctx) == TLS1_2_VERSION);
+    CHECK(SSL_CTX_get_max_proto_version(ctx) == TLS1_2_VERSION);
+    CHECK(SSL_CTX_set_cipher_list(ctx, suites12[rsa]));
+    if (server) {
+        CHECK(SSL_CTX_use_certificate_chain_file(ctx, rsa ? "compat-site.pem" : "compat-chain.pem"));
+        CHECK(SSL_CTX_use_PrivateKey_file(ctx, rsa ? "compat-site.key" : "compat-key.pem", SSL_FILETYPE_PEM));
+        SSL_CTX_set_alpn_select_cb(ctx, select_protocol, NULL);
+    } else {
+        CHECK(SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+        CHECK(!SSL_CTX_set_alpn_protos(ctx, offers, sizeof(offers)-1));
+    }
+    SSL *ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    CHECK(ssl);
+    if (!server) {
+        if (rsa) CHECK(SSL_set_tlsext_host_name(ssl, alternate));
+        else CHECK(SSL_set_tlsext_host_name(ssl, host));
+        CHECK(SSL_set1_host(ssl, name));
+    }
+    return ssl;
+}
+
+static void network12(int port, int rsa) {
+    int listener = open_loopback(port);
+    int fd = port ? listener : accept_loopback(listener);
+    SSL *ssl = endpoint12(!port, rsa, rsa ? alternate : host);
+    exchange(ssl, fd, !port, "http/1.1");
+    CHECK(SSL_version(ssl) == TLS1_2_VERSION && !strcmp(SSL_get_cipher_name(ssl), suites12[rsa]));
+    SSL_free(ssl);
+    close_loopback(fd);
+    if (!port) close_loopback(listener);
+    printf("TLS 1.2 %s with OpenSSL %s passed\n", port ? "client" : "server", suites12[rsa]);
+}
+
+static void memory12(int rsa, int wrong_host) {
+    SSL *client = endpoint12(0, rsa, wrong_host ? "wrong.example.test" : rsa ? alternate : host);
+    SSL *server = endpoint12(1, rsa, NULL);
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    for (int i = 0; i < 16 && !SSL_is_init_finished(client); i++) {
+        int result = SSL_connect(client);
+        if (wrong_host && result < 0 && SSL_get_error(client, result) == SSL_ERROR_SSL) {
+            CHECK(SSL_get_verify_result(client) != X509_V_OK && !SSL_get0_peer_certificate(client));
+            ERR_clear_error();
+            SSL_free(client);
+            SSL_free(server);
+            return;
+        }
+        CHECK(result == 1 || wants_io(client, result));
+        copy_wire(client, server);
+        result = SSL_accept(server);
+        CHECK(result == 1 || wants_io(server, result));
+        copy_wire(server, client);
+    }
+    CHECK(!wrong_host && SSL_version(client) == TLS1_2_VERSION && SSL_version(server) == TLS1_2_VERSION);
+    negotiated(client, "compat.sha256", "http/1.1");
+    negotiated(server, NULL, "http/1.1");
+    CHECK(SSL_write(client, "hello", 5) == 5);
+    copy_wire(client, server);
+    char data[5];
+    CHECK(SSL_read(server, data, 1) == 1 && SSL_pending(server) == 4);
+    CHECK(SSL_write(server, "ok", 2) == 2);
+    CHECK(SSL_read(server, data + 1, 4) == 4 && !memcmp(data, "hello", 5));
+    copy_wire(server, client);
+    CHECK(SSL_read(client, data, 5) == 2 && !memcmp(data, "ok", 2));
+    CHECK(SSL_shutdown(client) == 0);
+    copy_wire(client, server);
+    CHECK(SSL_read(server, data, 5) == 0 && SSL_get_error(server, 0) == SSL_ERROR_ZERO_RETURN);
+    CHECK(SSL_shutdown(server) == 1);
+    copy_wire(server, client);
+    CHECK(SSL_shutdown(client) == 1);
+    SSL_free(client);
+    SSL_free(server);
+}
+
 int main(int argc, char **argv) {
     if (argc == 1) {
         crypto_test();
+        memory12(0, 0);
+        memory12(1, 0);
+        memory12(0, 1);
+#ifdef BHASH_OPENSSL_SSL_H
+        void tls12_native_test(void);
+        tls12_native_test();
+#endif
+        puts("TLS 1.2 memory BIO, hostname verification and shutdown tests passed");
         san_checks();
         revocation_tests();
 #ifdef BHASH_OPENSSL_SSL_H
@@ -657,6 +756,9 @@ int main(int argc, char **argv) {
         memory_test(REQUIRED, 1, DEPTH_EXCEEDED);
         sni_memory_test();
         puts("OpenSSL compatibility memory mTLS, optional authentication and rejection tests passed");
+    } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
+        CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
+        network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
     } else if (argc == 3 && !strcmp(argv[2], "san")) {
         san_client(atoi(argv[1]));
     } else if (argc == 4 && !strcmp(argv[2], "ocsp")) {

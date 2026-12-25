@@ -10,7 +10,9 @@ struct ssl_cipher_st { int id; const char *name; };
 static const SSL_CIPHER suites[] = {
     {4865, "TLS_AES_128_GCM_SHA256"},
     {4866, "TLS_AES_256_GCM_SHA384"},
-    {4867, "TLS_CHACHA20_POLY1305_SHA256"}
+    {4867, "TLS_CHACHA20_POLY1305_SHA256"},
+    {49199, "ECDHE-RSA-AES128-GCM-SHA256"},
+    {49195, "ECDHE-ECDSA-AES128-GCM-SHA256"}
 };
 
 struct protocols {
@@ -31,7 +33,7 @@ struct response_files {
 struct ssl_ctx_st {
     atomic_uint refs;
     const SSL_METHOD *method;
-    int cipher;
+    int cipher, cipher12, minimum, maximum;
     struct verification verify;
     X509_VERIFY_PARAM param;
     X509_STORE store;
@@ -66,7 +68,8 @@ struct ssl_st {
     struct protocols alpn;
     unsigned char selected[255];
     unsigned int selected_size;
-    bhash_tls13 tls;
+    uintptr_t tls;
+    int version;
     struct {
         uint64_t length;
         unsigned char data[32768];
@@ -122,12 +125,39 @@ void SSL_CTX_free(SSL_CTX *ctx) {
     free(ctx);
 }
 
+static int supported_version(int version) {
+    return !version || version == TLS1_2_VERSION || version == TLS1_3_VERSION;
+}
+
 int SSL_CTX_set_min_proto_version(SSL_CTX *ctx, int version) {
-    return (ctx && (!version || version == TLS1_3_VERSION)) || compat_error(BAD_CONFIGURATION);
+    if (!ctx || !supported_version(version)) return compat_error(BAD_CONFIGURATION);
+    ctx->minimum = version;
+    return 1;
 }
 
 int SSL_CTX_set_max_proto_version(SSL_CTX *ctx, int version) {
-    return SSL_CTX_set_min_proto_version(ctx, version);
+    if (!ctx || !supported_version(version)) return compat_error(BAD_CONFIGURATION);
+    ctx->maximum = version;
+    return 1;
+}
+
+int SSL_CTX_get_min_proto_version(const SSL_CTX *ctx) { return ctx ? ctx->minimum : 0; }
+int SSL_CTX_get_max_proto_version(const SSL_CTX *ctx) { return ctx ? ctx->maximum : 0; }
+
+int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *names) {
+    if (!ctx || !names) return compat_error(BAD_ARGUMENT);
+    int mask = 0;
+    while (*names) {
+        size_t length = strcspn(names, ":");
+        if (length == strlen(suites[3].name) && !strncmp(names, suites[3].name, length)) mask |= 1;
+        else if (length == strlen(suites[4].name) && !strncmp(names, suites[4].name, length)) mask |= 2;
+        else return compat_error(BAD_CONFIGURATION);
+        names += length;
+        if (*names && !*++names) return compat_error(BAD_CONFIGURATION);
+    }
+    if (!mask) return compat_error(BAD_CONFIGURATION);
+    ctx->cipher12 = mask == 3 ? 0 : suites[mask + 2].id;
+    return 1;
 }
 
 int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *names) {
@@ -569,6 +599,8 @@ static int64_t select_site(uintptr_t context, const unsigned char *name, int64_t
     }
     ctx = ssl->ctx;
     if (!ctx->key || !ctx->count) return -SSL_AD_HANDSHAKE_FAILURE;
+    if (ssl->version == TLS1_2_VERSION && (ctx->staples.count || ctx->status_cb || ctx->offline.count))
+        return -SSL_AD_HANDSHAKE_FAILURE;
     bhash_tls13_der_certificate chain[32];
     certificate_chain(ctx, chain);
     if (!bhash_compat_server_identity(ssl->tls, (uintptr_t)chain, ctx->count,
@@ -639,7 +671,8 @@ static void release_bios(SSL *ssl) {
 
 void SSL_free(SSL *ssl) {
     if (!ssl) return;
-    if (ssl->tls) bhash_tls13_free(ssl->tls);
+    if (ssl->version == TLS1_2_VERSION) bhash_tls12_free(ssl->tls);
+    else if (ssl->tls) bhash_tls13_free(ssl->tls);
     release_bios(ssl);
     if (ssl->ctx != ssl->initial_ctx) SSL_CTX_free(ssl->ctx);
     SSL_CTX_free(ssl->initial_ctx);
@@ -759,6 +792,12 @@ static int start(SSL *ssl) {
     X509_VERIFY_PARAM *param = &ssl->param;
     param->locked = 1;
     int mode = ssl->verify.mode;
+    if (ctx->maximum && ctx->minimum > ctx->maximum) return 0;
+    ssl->version = ctx->maximum == TLS1_2_VERSION ? TLS1_2_VERSION : TLS1_3_VERSION;
+    int cipher = ssl->version == TLS1_2_VERSION ? ctx->cipher12 : ctx->cipher;
+    if (ssl->version == TLS1_2_VERSION &&
+        (ssl->status_mode || ctx->offline.count || ctx->staples.count || ctx->status_cb ||
+         (ssl->role == SERVER && mode) || (ssl->role == CLIENT && ctx->key))) return 0;
     int flags = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT | SSL_VERIFY_CLIENT_ONCE;
     if (!ssl->input || !ssl->output || ssl->verify.callback || ssl->role == UNSET ||
         (mode & ~flags) || (mode && !(mode & SSL_VERIFY_PEER)) || ssl->verify.depth < -1 ||
@@ -774,11 +813,12 @@ static int start(SSL *ssl) {
             (uintptr_t)param->host, strlen(param->host),
             (uintptr_t)param->ip, param->ip_length,
             param->flags & X509_CHECK_FLAG_NO_WILDCARDS,
-            (uintptr_t)param->peername, (uintptr_t)&ssl->verify_error, (uintptr_t)ssl->status_mode
+            (uintptr_t)param->peername, (uintptr_t)&ssl->verify_error, (uintptr_t)ssl->status_mode,
+            (uintptr_t)ssl->version
         };
         uintptr_t presentation[] = {
             ssl->sni ? (uintptr_t)ssl->sni : UINTPTR_MAX,
-            (uintptr_t)ctx->cipher, 0
+            (uintptr_t)cipher, 0
         };
         ssl->tls = bhash_compat_client((uintptr_t)ctx->file, (uintptr_t)ctx->directory,
             (uintptr_t)reference, ssl->input->native, ssl->output->native,
@@ -792,8 +832,8 @@ static int start(SSL *ssl) {
     } else {
         if (param->host[0] || param->ip_length) return 0;
         if (!ctx->servername && (!ctx->key || !ctx->count)) return 0;
-        ssl->tls = bhash_compat_server(ssl->input->native, ssl->output->native, ctx->cipher,
-            (uintptr_t)select_site, (uintptr_t)select_alpn, (uintptr_t)ssl);
+        ssl->tls = bhash_compat_server(ssl->input->native, ssl->output->native, cipher,
+            (uintptr_t)select_site, (uintptr_t)select_alpn, (uintptr_t)ssl, ssl->version);
     }
     if (!ssl->tls) return 0;
     if (!ssl->capture) return !ctx->offline.count && !(param->verify_flags & X509_V_FLAG_CRL_CHECK);
@@ -831,6 +871,7 @@ static int receive_status(SSL *ssl, const unsigned char *extensions, size_t avai
 static int finish(SSL *ssl) {
     uint64_t info[3];
     if (!bhash_compat_tls_info(ssl->tls, (uintptr_t)info)) return 0;
+    if (ssl->version == TLS1_2_VERSION) info[0] = (uint64_t)bhash_tls12_get_cipher(ssl->tls);
     int64_t length = bhash_tls13_get_alpn(ssl->tls, (uintptr_t)ssl->selected, sizeof(ssl->selected));
     if (length < 0) return 0;
     ssl->selected_size = (unsigned int)length;
@@ -851,7 +892,7 @@ static int finish(SSL *ssl) {
     }
     free(ssl->capture);
     ssl->capture = NULL;
-    for (size_t i = 0; i < 3; i++) {
+    for (size_t i = 0; i < sizeof(suites) / sizeof(suites[0]); i++) {
         if (info[0] == (uint64_t)suites[i].id) {
             ssl->cipher = &suites[i];
             ssl->param.authenticated = 1;
@@ -870,7 +911,7 @@ int SSL_do_handshake(SSL *ssl) {
     ssl->error = SSL_ERROR_NONE;
     if (ssl->cipher) return 1;
     if (!ssl->tls && !start(ssl)) return fail(ssl, BAD_CONFIGURATION);
-    int64_t result = bhash_tls13_step(ssl->tls);
+    int64_t result = ssl->version == TLS1_2_VERSION ? bhash_tls12_step(ssl->tls) : bhash_tls13_step(ssl->tls);
     if (result != 1) return retry(ssl, result, BAD_HANDSHAKE);
     return finish(ssl) ? 1 : fail(ssl, BAD_HANDSHAKE);
 }
@@ -896,7 +937,8 @@ int SSL_read(SSL *ssl, void *buf, int length) {
     if (!ssl || ssl->failed) return -1;
     if (!buf || length <= 0 || ssl->write_data) return fail(ssl, BAD_ARGUMENT);
     if (SSL_do_handshake(ssl) != 1) return -1;
-    int64_t n = bhash_tls13_read(ssl->tls, (uintptr_t)buf, length);
+    int64_t n = ssl->version == TLS1_2_VERSION ? bhash_tls12_read(ssl->tls, (uintptr_t)buf, length)
+                                               : bhash_tls13_read(ssl->tls, (uintptr_t)buf, length);
     return n > 0 ? (int)n : retry(ssl, n, BAD_RECORD);
 }
 
@@ -908,8 +950,9 @@ int SSL_write(SSL *ssl, const void *buf, int length) {
     ssl->write_data = buf;
     ssl->write_size = length;
     while (ssl->written < length) {
-        int64_t n = bhash_tls13_write(ssl->tls, (uintptr_t)(ssl->write_data + ssl->written),
-                                      length - ssl->written);
+        uintptr_t data = (uintptr_t)(ssl->write_data + ssl->written);
+        int64_t n = ssl->version == TLS1_2_VERSION ? bhash_tls12_write(ssl->tls, data, length - ssl->written)
+                                                   : bhash_tls13_write(ssl->tls, data, length - ssl->written);
         if (n <= 0) return retry(ssl, n, BAD_RECORD);
         ssl->written += (int)n;
     }
@@ -955,7 +998,7 @@ int SSL_shutdown(SSL *ssl) {
     if (!ssl || ssl->failed) return -1;
     if (!ssl->cipher || ssl->write_data) return fail(ssl, BAD_CONFIGURATION);
     ssl->error = SSL_ERROR_NONE;
-    int64_t result = bhash_tls13_shutdown(ssl->tls);
+    int64_t result = ssl->version == TLS1_2_VERSION ? bhash_tls12_shutdown(ssl->tls) : bhash_tls13_shutdown(ssl->tls);
     if (result != 1) return retry(ssl, result, BAD_RECORD);
     if (SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN) return 1;
     if (!ssl->sent) {
@@ -964,13 +1007,18 @@ int SSL_shutdown(SSL *ssl) {
     }
     unsigned char discard[1024];
     do {
-        result = bhash_tls13_read(ssl->tls, (uintptr_t)discard, sizeof(discard));
+        result = ssl->version == TLS1_2_VERSION ? bhash_tls12_read(ssl->tls, (uintptr_t)discard, sizeof(discard))
+                                                : bhash_tls13_read(ssl->tls, (uintptr_t)discard, sizeof(discard));
     } while (result > 0);
     return result == BHASH_TLS13_CLOSED ? 1 : retry(ssl, result, BAD_RECORD);
 }
 
-int SSL_version(const SSL *ssl) { return SSL_is_init_finished(ssl) ? TLS1_3_VERSION : 0; }
-const char *SSL_get_version(const SSL *ssl) { return SSL_version(ssl) ? "TLSv1.3" : "unknown"; }
+int SSL_version(const SSL *ssl) { return SSL_is_init_finished(ssl) ? ssl->version : 0; }
+const char *SSL_get_version(const SSL *ssl) {
+    int version = SSL_version(ssl);
+    if (version == TLS1_2_VERSION) return "TLSv1.2";
+    return version == TLS1_3_VERSION ? "TLSv1.3" : "unknown";
+}
 const SSL_CIPHER *SSL_get_current_cipher(const SSL *ssl) { return ssl ? ssl->cipher : NULL; }
 const char *SSL_CIPHER_get_name(const SSL_CIPHER *cipher) { return cipher ? cipher->name : "(NONE)"; }
 

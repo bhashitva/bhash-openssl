@@ -10,6 +10,7 @@ extern "C" {
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
 
+#define TLS1_2_VERSION 0x0303
 #define TLS1_3_VERSION 0x0304
 #define SSL_FILETYPE_PEM X509_FILETYPE_PEM
 #define SSL_FILETYPE_ASN1 X509_FILETYPE_ASN1
@@ -51,6 +52,9 @@ void SSL_CTX_free(SSL_CTX *ctx);
 int SSL_CTX_up_ref(SSL_CTX *ctx);
 int SSL_CTX_set_min_proto_version(SSL_CTX *ctx, int version);
 int SSL_CTX_set_max_proto_version(SSL_CTX *ctx, int version);
+int SSL_CTX_get_min_proto_version(const SSL_CTX *ctx);
+int SSL_CTX_get_max_proto_version(const SSL_CTX *ctx);
+int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *names);
 int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *suites);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
 int SSL_CTX_get_verify_mode(const SSL_CTX *ctx);

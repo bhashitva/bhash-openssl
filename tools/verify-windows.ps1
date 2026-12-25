@@ -1095,6 +1095,7 @@ try {
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-san.sha256','compat-san.der')
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-client.sha256','tls-client.der')
     Copy-Item tls-server.der compat-leaf.der
+    Invoke-Checked $OpenSsl @('x509','-in','cms-sign-issuer.pem','-outform','DER','-out','compat-issuer.der')
     Copy-Item sni-ocsp-good.der compat-site.der.ocsp
     Copy-Item cms-ocsp-root.der compat-issuer.der.ocsp
     Copy-Item cms-sign-ca-openssl.crl compat-root.crl
@@ -1150,6 +1151,39 @@ try {
         Invoke-Checked $compat @("$port",'ocsp',$mode)
         if (!$referenceServer.HasExited) { $referenceServer.Kill() }
         $referenceServer.WaitForExit()
+    }
+    foreach ($profile in 'ec','rsa') {
+        $suite = 'ECDHE-ECDSA-AES128-GCM-SHA256'
+        $site = 'server.example.test'
+        $identity = @('-cert','tls-server.pem','-key','server.key')
+        if ($profile -eq 'rsa') {
+            $suite = 'ECDHE-RSA-AES128-GCM-SHA256'
+            $site = 'other.example.test'
+            $identity = @('-cert','sni-server.pem','-key','cms-recipient.key')
+        }
+        $options = @('-tls1_2','-cipher',$suite,'-groups','X25519:P-256','-alpn','http/1.1')
+        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert_chain','tls-chain.pem') +
+            $options + $identity
+        $referenceServer = Start-Process @launch
+        try {
+            Wait-OpenSslListener $referenceServer $port
+            Invoke-Checked $compat @("$port",'tls12',$profile)
+        } finally {
+            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+            $referenceServer.WaitForExit()
+        }
+        $portPath = Join-Path $stage "tls12-$profile-port"
+        $native = Start-BhashListener $compat $stage $portPath "tls12 $profile"
+        try {
+            $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options `
+                -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site -quiet 2>tls12.err
+            Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
+                "TLS 1.2 $profile server failed. $(Get-Content tls12.err)"
+            Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'TLS 1.2 server failed.'
+            Get-Content $portPath
+        } finally {
+            if (!$native.Process.HasExited) { $native.Process.Kill() }
+        }
     }
     $compatPortPath = Join-Path $stage 'compat-port'
     $nativeServer = Start-Process -FilePath $compat -ArgumentList '0' -WorkingDirectory $stage -PassThru `
