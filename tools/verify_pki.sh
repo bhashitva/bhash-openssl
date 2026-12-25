@@ -289,22 +289,25 @@ trap 'rm -rf -- "$stage"' EXIT
     for digest in sha256 sha384 sha512; do
         "$reference" dgst "-$digest" -binary -out "compat.$digest" compat-leaf.der
     done
-    # Use a mixed RSA / ML-DSA-65 path and require both peers to authenticate.
-    for role in issuer server client; do
-        "$reference" genpkey -algorithm ML-DSA-65 -out "mldsa-$role.key"
-        "$reference" req -new -key "mldsa-$role.key" -subj "/CN=mldsa-$role" -out "mldsa-$role.csr"
-    done
-    "$reference" x509 -req -in mldsa-issuer.csr -CA cli-ca.pem -CAkey cli-ca.key -days 1 -sha256 \
-        -set_serial 81 -extfile compat-issuer.ext -out mldsa-issuer.pem
-    "$reference" x509 -in mldsa-issuer.pem -outform DER -out mldsa-issuer.der
-    for role in server client; do
-        ext=cli.ext
-        if [[ $role == server ]]; then ext=compat-server.ext; fi
-        "$reference" x509 -req -in "mldsa-$role.csr" -CA mldsa-issuer.pem -CAkey mldsa-issuer.key \
-            -days 1 -extfile "$ext" -out "mldsa-$role.pem"
-        cat "mldsa-$role.pem" mldsa-issuer.pem >"mldsa-$role-chain.pem"
-        "$reference" x509 -in "mldsa-$role.pem" -outform DER -out "mldsa-$role.der"
-        "$reference" dgst -sha256 -binary -out "mldsa-$role.sha256" "mldsa-$role.der"
+    # Use mixed RSA / ML-DSA paths and require both peers to authenticate.
+    for level in 44 65 87; do
+        profile_name=mldsa$level
+        for role in issuer server client; do
+            "$reference" genpkey -algorithm "ML-DSA-$level" -out "$profile_name-$role.key"
+            "$reference" req -new -key "$profile_name-$role.key" -subj "/CN=$profile_name-$role" -out "$profile_name-$role.csr"
+        done
+        "$reference" x509 -req -in $profile_name-issuer.csr -CA cli-ca.pem -CAkey cli-ca.key -days 1 -sha256 \
+            -set_serial "$level" -extfile compat-issuer.ext -out $profile_name-issuer.pem
+        "$reference" x509 -in $profile_name-issuer.pem -outform DER -out $profile_name-issuer.der
+        for role in server client; do
+            ext=cli.ext
+            if [[ $role == server ]]; then ext=compat-server.ext; fi
+            "$reference" x509 -req -in "$profile_name-$role.csr" -CA $profile_name-issuer.pem -CAkey $profile_name-issuer.key \
+                -days 1 -extfile "$ext" -out "$profile_name-$role.pem"
+            cat "$profile_name-$role.pem" $profile_name-issuer.pem >"$profile_name-$role-chain.pem"
+            "$reference" x509 -in "$profile_name-$role.pem" -outform DER -out "$profile_name-$role.der"
+            "$reference" dgst -sha256 -binary -out "$profile_name-$role.sha256" "$profile_name-$role.der"
+        done
     done
     timeout 20 "$compat_reference" >compat-reference.log
     timeout 20 "$compat"
@@ -414,30 +417,33 @@ trap 'rm -rf -- "$stage"' EXIT
     wait "$listener"
     grep -q 'OpenSSL compatibility' hybrid-reply
     cat hybrid-port
-    mldsa=(-tls1_3 -groups X25519 -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256)
-    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-    timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 "${mldsa[@]}" \
-        -cert mldsa-server.pem -cert_chain mldsa-issuer.pem -key mldsa-server.key -Verify 2 -verify_return_error -CAfile compat-ca.pem >mldsa-server.log 2>&1 &
-    listener=$!
-    for ((i=0; i<100; i++)); do
-        if grep -q ACCEPT mldsa-server.log; then break; fi
-        sleep .05
+    for level in 44 65 87; do
+        profile_name=mldsa$level
+        mldsa=(-tls1_3 -groups X25519 -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256)
+        port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+        timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 "${mldsa[@]}" \
+            -cert $profile_name-server.pem -cert_chain $profile_name-issuer.pem -key $profile_name-server.key -Verify 2 -verify_return_error -CAfile compat-ca.pem >$profile_name-server.log 2>&1 &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if grep -q ACCEPT $profile_name-server.log; then break; fi
+            sleep .05
+        done
+        timeout 30 "$compat" "$port" "$profile_name"
+        wait "$listener"
+        timeout 30 "$compat" 0 "$profile_name" >$profile_name-port &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if [[ -s $profile_name-port ]]; then break; fi
+            sleep .05
+        done
+        port=$(head -1 $profile_name-port)
+        timeout 30 "$reference" s_client -connect "127.0.0.1:$port" "${mldsa[@]}" -verify_return_error \
+            -CAfile compat-ca.pem -servername server.example.test -cert $profile_name-client.pem -cert_chain $profile_name-issuer.pem -key $profile_name-client.key -verify_hostname server.example.test \
+            -quiet <cli-request >$profile_name-reply
+        wait "$listener"
+        grep -q 'OpenSSL compatibility' $profile_name-reply
+        cat $profile_name-port
     done
-    timeout 30 "$compat" "$port" mldsa
-    wait "$listener"
-    timeout 30 "$compat" 0 mldsa >mldsa-port &
-    listener=$!
-    for ((i=0; i<100; i++)); do
-        if [[ -s mldsa-port ]]; then break; fi
-        sleep .05
-    done
-    port=$(head -1 mldsa-port)
-    timeout 30 "$reference" s_client -connect "127.0.0.1:$port" "${mldsa[@]}" -verify_return_error \
-        -CAfile compat-ca.pem -servername server.example.test -cert mldsa-client.pem -cert_chain mldsa-issuer.pem -key mldsa-client.key -verify_hostname server.example.test \
-        -quiet <cli-request >mldsa-reply
-    wait "$listener"
-    grep -q 'OpenSSL compatibility' mldsa-reply
-    cat mldsa-port
     for profile in ec rsa; do
         suite=ECDHE-ECDSA-AES128-GCM-SHA256
         site=server.example.test

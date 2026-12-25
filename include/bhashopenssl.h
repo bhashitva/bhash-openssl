@@ -401,10 +401,16 @@ bhash_tls13 bhash_tls13_server_new_x509_rsa(uintptr_t certificates, int64_t cert
 bhash_tls13 bhash_tls13_server_new_x509_p256(uintptr_t certificates, int64_t certificate_count,
                                             uintptr_t key_der, int64_t key_length, uintptr_t entropy,
                                             bhash_bio input, bhash_bio output);
-/* TLS 1.3 mldsa65 (0x0905). Unencrypted PKCS#8 DER with a 32-byte seed,
- * optionally accompanied by the matching 4032-byte expanded key.
+/* TLS 1.3 mldsa44, mldsa65 and mldsa87 (0x0904 through 0x0906). Unencrypted PKCS#8 DER with a 32-byte seed,
+ * optionally accompanied by the matching expanded key.
  * Limits and ownership match the RSA variant. */
+bhash_tls13 bhash_tls13_server_new_x509_mldsa44(uintptr_t certificates, int64_t certificate_count,
+                                               uintptr_t key_der, int64_t key_length, uintptr_t entropy,
+                                               bhash_bio input, bhash_bio output);
 bhash_tls13 bhash_tls13_server_new_x509_mldsa65(uintptr_t certificates, int64_t certificate_count,
+                                               uintptr_t key_der, int64_t key_length, uintptr_t entropy,
+                                               bhash_bio input, bhash_bio output);
+bhash_tls13 bhash_tls13_server_new_x509_mldsa87(uintptr_t certificates, int64_t certificate_count,
                                                uintptr_t key_der, int64_t key_length, uintptr_t entropy,
                                                bhash_bio input, bhash_bio output);
 /*

@@ -59,29 +59,40 @@ static size_t fixture(const char *name, unsigned char *data, size_t capacity) {
     return size;
 }
 
-void mldsa_native_test(void) {
+static void check_mldsa_identity(const char *profile,
+    bhash_tls13 (*create)(uintptr_t, int64_t, uintptr_t, int64_t, uintptr_t, bhash_bio, bhash_bio)) {
+    char leaf_path[64], issuer_path[64], key_path[64];
+    snprintf(leaf_path, sizeof(leaf_path), "%s-server.der", profile);
+    snprintf(issuer_path, sizeof(issuer_path), "%s-issuer.der", profile);
+    snprintf(key_path, sizeof(key_path), "%s-server.key", profile);
     unsigned char leaf[8192], issuer[8192], key[8192], entropy[64] = {1};
     bhash_tls13_der_certificate chain[] = {
-        {(uintptr_t)leaf, fixture("mldsa-server.der", leaf, sizeof(leaf))},
-        {(uintptr_t)issuer, fixture("mldsa-issuer.der", issuer, sizeof(issuer))}
+        {(uintptr_t)leaf, fixture(leaf_path, leaf, sizeof(leaf))},
+        {(uintptr_t)issuer, fixture(issuer_path, issuer, sizeof(issuer))}
     };
-    bhash_bio view = bhash_bio_new_view((uintptr_t)key, fixture("mldsa-server.key", key, sizeof(key)));
+    bhash_bio view = bhash_bio_new_view((uintptr_t)key, fixture(key_path, key, sizeof(key)));
     bhash_pem pem = bhash_pem_read(view);
     assert(pem);
     bhash_bio input = bhash_bio_new(), output = bhash_bio_new();
-    bhash_tls13 server = bhash_tls13_server_new_x509_mldsa65((uintptr_t)chain, 2, bhash_pem_data(pem),
+    bhash_tls13 server = create((uintptr_t)chain, 2, bhash_pem_data(pem),
         bhash_pem_length(pem), (uintptr_t)entropy, input, output);
     assert(server);
     bhash_tls13_free(server);
     // The leaf still matches the private key, but its issuer signature is invalid.
     leaf[chain[0].length - 1] ^= 1;
-    assert(!bhash_tls13_server_new_x509_mldsa65((uintptr_t)chain, 2, bhash_pem_data(pem),
+    assert(!create((uintptr_t)chain, 2, bhash_pem_data(pem),
         bhash_pem_length(pem), (uintptr_t)entropy, input, output));
     bhash_bio_free(input);
     bhash_bio_free(output);
     bhash_pem_free(pem);
     bhash_bio_free(view);
 }
+void mldsa_native_test(void) {
+    check_mldsa_identity("mldsa44", bhash_tls13_server_new_x509_mldsa44);
+    check_mldsa_identity("mldsa65", bhash_tls13_server_new_x509_mldsa65);
+    check_mldsa_identity("mldsa87", bhash_tls13_server_new_x509_mldsa87);
+}
+
 static void transfer(bhash_bio source, bhash_bio dest, int corrupt) {
     unsigned char wire[8192];
     int64_t size = bhash_bio_read(source, (uintptr_t)wire, sizeof(wire));

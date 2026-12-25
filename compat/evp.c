@@ -81,7 +81,8 @@ int EVP_Digest(const void *data, size_t length, unsigned char *out, unsigned int
 }
 
 EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
-    static const int types[] = {0, EVP_PKEY_RSA, EVP_PKEY_EC, EVP_PKEY_ED25519, EVP_PKEY_ML_DSA_65};
+    static const int types[] = {0, EVP_PKEY_RSA, EVP_PKEY_EC, EVP_PKEY_ED25519, EVP_PKEY_ML_DSA_65,
+                                EVP_PKEY_ML_DSA_44, EVP_PKEY_ML_DSA_87};
     int type = (int)bhash_compat_key_type((uintptr_t)der, length);
     if (!type) {
         compat_error(BAD_KEY);
