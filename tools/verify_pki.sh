@@ -430,6 +430,19 @@ trap 'rm -rf -- "$stage"' EXIT
         done
         timeout 30 "$compat" "$port" "session-$group"
         wait "$listener"
+        # OpenSSL's early-data listener has a separate path from its HTTP server.
+        timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -naccept 2 "${sessions[@]}" \
+            -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key \
+            -early_data -max_early_data 1024 -num_tickets 1 -ign_eof >"$group-early.log" 2>&1 &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if grep -q ACCEPT "$group-early.log"; then break; fi
+            sleep .05
+        done
+        timeout 30 "$compat" "$port" "early-$group"
+        wait "$listener"
+        grep -q 'bhash-early' "$group-early.log"
+        printf 'openssl-early' >"$group-early.bin"
         timeout 30 "$compat" 0 "session-$group" >"$group-session-port" &
         listener=$!
         for ((i=0; i<100; i++)); do
@@ -444,6 +457,9 @@ trap 'rm -rf -- "$stage"' EXIT
                 session_in=(-sess_in "$group-$((round-1)).session")
                 expected=Reused
             fi
+            if ((round == 1 || round == 2)); then
+                session_in+=(-early_data "$group-early.bin")
+            fi
             # A ticket from this group must not resume under X25519.
             if ((round == 3)); then
                 sessions=(-tls1_3 -groups X25519 -ciphersuites TLS_CHACHA20_POLY1305_SHA256)
@@ -454,6 +470,8 @@ trap 'rm -rf -- "$stage"' EXIT
                 -verify_hostname server.example.test "${session_in[@]}" -sess_out "$group-$round.session" \
                 <cli-request >"$group-$round.reply"
             grep -q "$expected, TLSv1.3" "$group-$round.reply"
+            if ((round == 1)); then grep -q 'Early data was accepted' "$group-$round.reply"; fi
+            if ((round == 2)); then grep -q 'Early data was rejected' "$group-$round.reply"; fi
             grep -q 'Bhash ML-KEM session' "$group-$round.reply"
             test -s "$group-$round.session"
         done

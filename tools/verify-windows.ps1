@@ -1248,6 +1248,20 @@ try {
             if (!$referenceServer.HasExited) { $referenceServer.Kill() }
             $referenceServer.WaitForExit()
         }
+        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-cert','tls-server.pem',
+            '-key','server.key','-cert_chain','tls-chain.pem','-early_data','-max_early_data','1024',
+            '-num_tickets','1','-quiet','-ign_eof') + $sessionOptions
+        $referenceServer = Start-Process @launch
+        try {
+            Wait-OpenSslListener $referenceServer $port
+            Invoke-Checked $compat @("$port","early-$group")
+        } finally {
+            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+            $referenceServer.WaitForExit()
+        }
+        Assert-Condition (Select-String -Quiet -Path $launch.RedirectStandardOutput -Pattern 'bhash-early') `
+            "OpenSSL did not receive the $group early payload."
+        [IO.File]::WriteAllText((Join-Path $stage "$group-early.bin"), 'openssl-early')
         $portPath = Join-Path $stage "$group-session-port"
         $native = Start-BhashListener $compat $stage $portPath "session-$group"
         try {
@@ -1258,6 +1272,7 @@ try {
                     $sessionInput = @('-sess_in',"$group-$($round-1).session")
                     $expected = 'Reused'
                 }
+                if ($round -in 1,2) { $sessionInput += @('-early_data',"$group-early.bin") }
                 if ($round -eq 3) {
                     $sessionOptions = @('-tls1_3','-groups','X25519','-ciphersuites','TLS_CHACHA20_POLY1305_SHA256')
                     $expected = 'New'
@@ -1268,6 +1283,10 @@ try {
                 Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match "$expected, TLSv1.3" -and
                     ($reply -join "`n") -match 'Bhash ML-KEM session' -and (Test-Path "$group-$round.session")) `
                     "$group session $round failed. $(Get-Content "$group-session.err")"
+                if ($round -in 1,2) {
+                    $decision = if ($round -eq 1) { 'accepted' } else { 'rejected' }
+                    Assert-Condition (($reply -join "`n") -match "Early data was $decision") "Unexpected $group early data status."
+                }
             }
             Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) "$group session server failed."
             Get-Content $portPath

@@ -201,11 +201,14 @@ Native clients can pass the group ID and `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE`
 to `bhash_tls13_new_x509_mlkem_ex` to advertise that group with an empty
 first key share list. With zero options the client sends its share immediately.
 Both endpoints support one HelloRetryRequest, including stateless cookies.
-All six ML-KEM groups support 1-RTT session resumption with
+All six ML-KEM groups support session resumption and opt-in 0-RTT with
 `TLS_CHACHA20_POLY1305_SHA256` through the native ticket APIs. The client
 retains the negotiated group and generates a fresh share on each resumption.
 The server binds both cached and stateless tickets to the selected group.
-ML-KEM tickets carry no early-data allowance.
+The same byte limits, age checks and replay protections apply to all six
+groups. A HelloRetryRequest rejects the early flight and can still resume
+the session at 1-RTT. Early data uses the ticket PSK before the fresh
+ML-KEM exchange completes and lacks forward secrecy.
 
 The ML-KEM-768 and Keccak routines are adapted from
 [bhash-pqc at 9a276cf](https://github.com/bhashitva/bhash-pqc/tree/9a276cf609468c8be716cc066e3ae97de26683e7/src).
