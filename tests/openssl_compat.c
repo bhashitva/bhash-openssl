@@ -726,7 +726,7 @@ static void memory12(int rsa, int wrong_host) {
     SSL_free(server);
 }
 
-static void hybrid_network(int port, const char *group) {
+static void kem_network(int port, const char *group) {
     SSL_CTX *ctx = make_context(!port, SERVER_ONLY, "compat-ca.pem");
     CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
     CHECK(SSL_CTX_set1_groups_list(ctx, group));
@@ -814,10 +814,10 @@ int main(int argc, char **argv) {
         memory12(0, 1);
 #ifdef BHASH_OPENSSL_SSL_H
         void tls12_native_test(void);
-        void hybrid_native_test(void);
+        void kem_native_test(void);
         void mldsa_native_test(void);
         tls12_native_test();
-        hybrid_native_test();
+        kem_native_test();
         mldsa_native_test();
 #endif
         puts("TLS 1.2 memory BIO, hostname verification and shutdown tests passed");
@@ -842,12 +842,15 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
+    } else if (argc == 3 && (!strcmp(argv[2], "MLKEM512") || !strcmp(argv[2], "MLKEM768") ||
+                             !strcmp(argv[2], "MLKEM1024"))) {
+        kem_network(atoi(argv[1]), argv[2]);
     } else if (argc == 3 && !strcmp(argv[2], "hybrid")) {
-        hybrid_network(atoi(argv[1]), "X25519MLKEM768");
+        kem_network(atoi(argv[1]), "X25519MLKEM768");
     } else if (argc == 3 && !strcmp(argv[2], "p256hybrid")) {
-        hybrid_network(atoi(argv[1]), "SecP256r1MLKEM768");
+        kem_network(atoi(argv[1]), "SecP256r1MLKEM768");
     } else if (argc == 3 && !strcmp(argv[2], "p384hybrid")) {
-        hybrid_network(atoi(argv[1]), "SecP384r1MLKEM1024");
+        kem_network(atoi(argv[1]), "SecP384r1MLKEM1024");
     } else if (argc == 3 && (!strcmp(argv[2], "mldsa44") || !strcmp(argv[2], "mldsa65") || !strcmp(argv[2], "mldsa87"))) {
         mldsa_network(atoi(argv[1]), argv[2]);
     } else if (argc == 3 && !strcmp(argv[2], "san")) {
