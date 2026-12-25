@@ -489,7 +489,8 @@ void kem_session_network(int port, const char *group) {
         assert(pem && cache);
     }
     int listener = port ? -1 : open_loopback(0);
-    for (int round = 0; round < 3; ++round) {
+    // A fourth connection attempts to reuse the ticket with a different group.
+    for (int round = 0; round < (port ? 3 : 4); ++round) {
         int fd = port ? open_loopback(port) : accept_loopback(listener);
         assert(fd >= 0);
         bhash_bio bio = bhash_bio_new_tcp(fd, 1);
@@ -499,7 +500,7 @@ void kem_session_network(int port, const char *group) {
         if (!port) {
             tls = bhash_tls13_server_new_x509_p256((uintptr_t)chain, 2, bhash_pem_data(pem),
                 bhash_pem_length(pem), (uintptr_t)entropy, bio, bio);
-            assert(tls && v->select_group(tls) && bhash_tls13_server_enable_resumption(tls, cache));
+            assert(tls && (round == 3 || v->select_group(tls)) && bhash_tls13_server_enable_resumption(tls, cache));
         } else if (!round) {
             tls = v->create((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, sizeof(host)-1, bio, bio);
         } else {
@@ -512,7 +513,7 @@ void kem_session_network(int port, const char *group) {
         }
         assert(tls);
         session_exchange(tls, !port, round != 0);
-        assert(bhash_tls13_get_group(tls) == v->group);
+        assert(bhash_tls13_get_group(tls) == (round == 3 ? BHASH_TLS13_X25519 : v->group));
         if (port) {
             ticket = bhash_tls13_take_session(tls);
             assert(ticket);

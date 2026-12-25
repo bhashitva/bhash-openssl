@@ -437,12 +437,17 @@ trap 'rm -rf -- "$stage"' EXIT
             sleep .05
         done
         port=$(head -1 "$group-session-port")
-        for round in 0 1 2; do
+        for round in 0 1 2 3; do
             session_in=()
             expected=New
             if ((round > 0)); then
                 session_in=(-sess_in "$group-$((round-1)).session")
                 expected=Reused
+            fi
+            # A ticket from this group must not resume under X25519.
+            if ((round == 3)); then
+                sessions=(-tls1_3 -groups X25519 -ciphersuites TLS_CHACHA20_POLY1305_SHA256)
+                expected=New
             fi
             timeout 30 "$reference" s_client -connect "127.0.0.1:$port" "${sessions[@]}" -ign_eof \
                 -verify_return_error -CAfile compat-ca.pem -servername server.example.test \
