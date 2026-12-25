@@ -71,6 +71,22 @@ tests and still needs independent timing and secret-handling review before
 deployment. [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) ·
 [Hybrid TLS groups](https://datatracker.ietf.org/doc/html/draft-ietf-tls-ecdhe-mlkem)
 
+### TLS 1.3 ML-DSA-65 authentication
+
+Both endpoints support `mldsa65` (0x0905) for CertificateVerify and
+ML-DSA-65 signatures in TLS certificate chains. Use the usual SSL_CTX
+certificate-chain and private-key loaders with an unencrypted PKCS#8 key
+from `openssl genpkey -algorithm ML-DSA-65`. The reader accepts the 32-byte
+seed alone or with its matching expanded key. The native server constructor
+is `bhash_tls13_server_new_x509_mldsa65`. Client identity loading uses the
+existing TLS 1.3 client certificate API.
+
+The port adapts [bhash-pqc ML-DSA](https://github.com/bhashitva/bhash-pqc/blob/9a276cf609468c8be716cc066e3ae97de26683e7/src/mldsa.bhash)
+and shares the Keccak implementation with ML-KEM. The GitHub workflows test
+mutual authentication in both directions with OpenSSL 3.5.7. The reference
+implementation needs independent timing and secret-handling review before
+deployment. [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) ·
+[RFC 9881](https://www.rfc-editor.org/rfc/rfc9881.html)
 ### TLS 1.2 client and server
 
 TLS 1.3 remains the default. Set both protocol bounds to TLS 1.2 before

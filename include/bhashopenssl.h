@@ -401,6 +401,12 @@ bhash_tls13 bhash_tls13_server_new_x509_rsa(uintptr_t certificates, int64_t cert
 bhash_tls13 bhash_tls13_server_new_x509_p256(uintptr_t certificates, int64_t certificate_count,
                                             uintptr_t key_der, int64_t key_length, uintptr_t entropy,
                                             bhash_bio input, bhash_bio output);
+/* TLS 1.3 mldsa65 (0x0905). Unencrypted PKCS#8 DER with a 32-byte seed,
+ * optionally accompanied by the matching 4032-byte expanded key.
+ * Limits and ownership match the RSA variant. */
+bhash_tls13 bhash_tls13_server_new_x509_mldsa65(uintptr_t certificates, int64_t certificate_count,
+                                               uintptr_t key_der, int64_t key_length, uintptr_t entropy,
+                                               bhash_bio input, bhash_bio output);
 /*
  * Creates an in-memory server ticket cache with 1 to 1024 entries and a
  * ticket lifetime of 1 to 604800 seconds. Returns zero on failure.
