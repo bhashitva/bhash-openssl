@@ -108,19 +108,21 @@ int X509_digest(const X509 *cert, const EVP_MD *md, unsigned char *out, unsigned
     return cert && EVP_Digest(cert->der, cert->length, out, length, md, NULL);
 }
 
-int compat_check_identity(X509 *const *certs, size_t count, const EVP_PKEY *key) {
+int compat_check_identity(X509 *const *certs, size_t count, const EVP_PKEY *key, enum role role) {
     bhash_tls13_der_certificate chain[32];
     if (!key || !count || count > 32) return compat_error(BAD_KEY);
     for (size_t i = 0; i < count; i++)
         chain[i] = (bhash_tls13_der_certificate){(uintptr_t)certs[i]->der, certs[i]->length};
-    if (!bhash_compat_check_key((uintptr_t)chain, count, (uintptr_t)key->der, key->length))
-        return compat_error(BAD_KEY);
-    return 1;
+    if (role != CLIENT && bhash_compat_check_key((uintptr_t)chain, count, (uintptr_t)key->der, key->length))
+        return 1;
+    if (role != SERVER && bhash_compat_check_client_key((uintptr_t)chain, count, (uintptr_t)key->der, key->length))
+        return 1;
+    return compat_error(BAD_KEY);
 }
 
 int X509_check_private_key(const X509 *cert, const EVP_PKEY *key) {
     X509 *leaf = (X509 *)cert;
-    return leaf && compat_check_identity(&leaf, 1, key);
+    return leaf && compat_check_identity(&leaf, 1, key, UNSET);
 }
 
 const char *X509_verify_cert_error_string(long error) {

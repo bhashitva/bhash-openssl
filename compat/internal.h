@@ -21,6 +21,9 @@ int64_t bhash_compat_tls_info(bhash_tls13 tls, uintptr_t dest);
 int64_t bhash_compat_cert(uintptr_t view, uintptr_t der, int64_t length);
 int64_t bhash_compat_key_type(uintptr_t der, int64_t length);
 int64_t bhash_compat_check_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
+int64_t bhash_compat_check_client_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
+int64_t bhash_compat_verify_peer(bhash_tls13 tls, uintptr_t file, uintptr_t directory,
+    int64_t required, uintptr_t capture, int64_t depth);
 int64_t bhash_compat_hash(uintptr_t work, int64_t size, uintptr_t source, int64_t count,
     int64_t total, uintptr_t out);
 
@@ -57,5 +60,6 @@ struct evp_pkey_st {
 };
 
 EVP_PKEY *compat_key(const unsigned char *der, size_t length);
-int compat_check_identity(X509 *const *certs, size_t count, const EVP_PKEY *key);
+enum role { UNSET, CLIENT, SERVER };
+int compat_check_identity(X509 *const *certs, size_t count, const EVP_PKEY *key, enum role role);
 #endif
