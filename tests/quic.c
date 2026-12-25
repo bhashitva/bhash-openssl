@@ -75,7 +75,10 @@ static int next(bhash_quic peer, struct packet *packet) {
 }
 
 static int64_t feed(bhash_quic peer, const struct packet *packet) {
-    return bhash_quic_receive(peer, (uintptr_t)packet->bytes, packet->size);
+    int64_t result = bhash_quic_receive(peer, (uintptr_t)packet->bytes, packet->size);
+    if (result < 0) fprintf(stderr, "QUIC packet 0x%02x length %lld rejected\n",
+                            packet->bytes[0], (long long)packet->size);
+    return result;
 }
 
 static void transfer(bhash_quic from, bhash_quic to) {
