@@ -421,8 +421,6 @@ trap 'rm -rf -- "$stage"' EXIT
         for suite in TLS_CHACHA20_POLY1305_SHA256 TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384; do
             for driver in "" ssl-; do
                 prefix="${driver}$suite-"
-                suite_args=()
-                if [[ -n "$driver" ]]; then suite_args=("$suite"); fi
                 # Reuse a freshly issued ticket twice, including a deferred client share.
                 sessions=(-tls1_3 -groups "$group" -ciphersuites "$suite")
                 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
@@ -433,7 +431,7 @@ trap 'rm -rf -- "$stage"' EXIT
                     if grep -q ACCEPT "${prefix}$group-session.log"; then break; fi
                     sleep .05
                 done
-                timeout 30 "$compat" "$port" "${driver}session-$group" "${suite_args[@]}"
+                timeout 30 "$compat" "$port" "${driver}session-$group" "$suite"
                 wait "$listener"
                 # Reuse the open FIFO so stdin stays live while OpenSSL issues tickets.
                 timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -naccept 2 "${sessions[@]}" \
@@ -444,7 +442,7 @@ trap 'rm -rf -- "$stage"' EXIT
                     if grep -q ACCEPT "${prefix}$group-early.log"; then break; fi
                     sleep .05
                 done
-                if ! timeout 30 "$compat" "$port" "${driver}early-$group" "${suite_args[@]}"; then
+                if ! timeout 30 "$compat" "$port" "${driver}early-$group" "$suite"; then
                     tail -20 "${prefix}$group-early.log"
                     exit 1
                 fi
@@ -454,7 +452,7 @@ trap 'rm -rf -- "$stage"' EXIT
                     exit 1
                 fi
                 printf 'openssl-early' >"$group-early.bin"
-                timeout 30 "$compat" 0 "${driver}session-$group" "${suite_args[@]}" >"${prefix}$group-session-port" &
+                timeout 30 "$compat" 0 "${driver}session-$group" "$suite" >"${prefix}$group-session-port" &
                 listener=$!
                 for ((i=0; i<100; i++)); do
                     if [[ -s "${prefix}$group-session-port" ]]; then break; fi

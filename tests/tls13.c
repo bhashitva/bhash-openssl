@@ -832,7 +832,7 @@ static int reference_cert_result(X509 *anchor, X509 *leaf, const char *dns, time
 }
 
 static bhash_tls13_session resume_checked(SSL_CTX *ctx, bhash_tls13_session ticket,
-                                          X509 *client_leaf, int options)
+                                          X509 *client_leaf, int options, const char *suite)
 {
     SSL *server = SSL_new(ctx);
     BIO *server_in = BIO_new(BIO_s_mem());
@@ -909,7 +909,7 @@ static bhash_tls13_session resume_checked(SSL_CTX *ctx, bhash_tls13_session tick
         assert(!bhash_tls13_client_cert_sha256(client, (uintptr_t)observed));
     }
     assert(SSL_get_negotiated_group(server) == NID_X25519);
-    assert(strcmp(SSL_get_cipher_name(server), "TLS_CHACHA20_POLY1305_SHA256") == 0);
+    assert(strcmp(SSL_get_cipher_name(server), suite) == 0);
     assert(BIO_ctrl_pending(server_out) > 0);
     exchange_application_data(client, input, output, server, 1);
     bhash_tls13_session replacement = bhash_tls13_take_session(client);
@@ -923,7 +923,7 @@ static bhash_tls13_session resume_checked(SSL_CTX *ctx, bhash_tls13_session tick
 
 static bhash_tls13_session resume_confirmed(SSL_CTX *ctx, bhash_tls13_session ticket)
 {
-    return resume_checked(ctx, ticket, NULL, 0);
+    return resume_checked(ctx, ticket, NULL, 0, "TLS_CHACHA20_POLY1305_SHA256");
 }
 
 enum { TEST_EARLY_LIMIT = 20000 };
@@ -1232,7 +1232,6 @@ static void reject_unrecognized_session(bhash_tls13_session ticket, X509 *leaf, 
     assert(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
     assert(SSL_CTX_set1_groups_list(ctx, "X25519"));
-    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
     assert(SSL_CTX_use_certificate(ctx, leaf) == 1);
     assert(SSL_CTX_use_PrivateKey(ctx, key) == 1);
     SSL *server = SSL_new(ctx);
@@ -1697,7 +1696,7 @@ static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_
                 assert(memcmp(fingerprint, observed, sizeof(fingerprint)) == 0);
                 exchange_application_data(client, input, output, server, 0);
                 ticket = bhash_tls13_take_session(client);
-                assert((ticket != 0) == (mode != AUTH_ALPN && !strcmp(suite, "TLS_CHACHA20_POLY1305_SHA256")));
+                assert((ticket != 0) == (mode != AUTH_ALPN));
                 assert(!bhash_tls13_take_session(client));
             } else {
                 assert(!peer);
@@ -1714,9 +1713,9 @@ static void client_auth_cipher(X509 *root, X509 *issuer, X509 *server_leaf, EVP_
     bhash_bio_free(output);
     SSL_free(server);
     if (ticket && mode == AUTH_CHAIN) {
-        bhash_tls13_session replacement = resume_checked(ctx, ticket, client_leaf, 0);
+        bhash_tls13_session replacement = resume_checked(ctx, ticket, client_leaf, 0, suite);
         bhash_tls13_session renewed = resume_checked(ctx, replacement, client_leaf,
-                                                     BHASH_TLS13_CLIENT_DEFER_KEY_SHARE);
+                                                     BHASH_TLS13_CLIENT_DEFER_KEY_SHARE, suite);
         // Replacement tickets inherit the original client leaf's earlier deadline.
 #ifdef BHASH_TEST_WRAP_SYSCALL
         clock_offset = 901;

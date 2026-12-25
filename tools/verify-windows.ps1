@@ -1240,8 +1240,6 @@ try {
         foreach ($suite in 'TLS_CHACHA20_POLY1305_SHA256','TLS_AES_128_GCM_SHA256','TLS_AES_256_GCM_SHA384') {
             foreach ($driver in @("", "ssl-")) {
                 $prefix = "${driver}$suite-"
-                $suiteArgs = @()
-                if ($driver) { $suiteArgs += $suite }
                 $sessionOptions = @('-tls1_3','-groups',$group,'-ciphersuites',$suite)
                 # Wait-OpenSslListener uses a TCP probe before the three TLS connections.
                 $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert','tls-server.pem',
@@ -1249,7 +1247,7 @@ try {
                 $referenceServer = Start-Process @launch
                 try {
                     Wait-OpenSslListener $referenceServer $port
-                    Invoke-Checked $compat (@("$port","${driver}session-$group") + $suiteArgs)
+                    Invoke-Checked $compat @("$port","${driver}session-$group",$suite)
                 } finally {
                     if (!$referenceServer.HasExited) { $referenceServer.Kill() }
                     $referenceServer.WaitForExit()
@@ -1260,7 +1258,7 @@ try {
                 $referenceServer = Start-Process @launch
                 try {
                     Wait-OpenSslListener $referenceServer $port
-                    Invoke-Checked $compat (@("$port","${driver}early-$group") + $suiteArgs)
+                    Invoke-Checked $compat @("$port","${driver}early-$group",$suite)
                 } finally {
                     if (!$referenceServer.HasExited) { $referenceServer.Kill() }
                     $referenceServer.WaitForExit()
@@ -1269,7 +1267,7 @@ try {
                     "OpenSSL did not receive the $group early payload."
                 [IO.File]::WriteAllText((Join-Path $stage "$group-early.bin"), 'openssl-early')
                 $portPath = Join-Path $stage "${prefix}$group-session-port"
-                $native = Start-BhashListener $compat $stage $portPath "${driver}session-$group" $suiteArgs
+                $native = Start-BhashListener $compat $stage $portPath "${driver}session-$group" $suite
                 try {
                     foreach ($round in 0,1,2,3) {
                         $sessionInput = @()

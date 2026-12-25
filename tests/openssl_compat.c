@@ -1156,13 +1156,13 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strncmp(argv[2], "ssl-session-", 12)) {
         ssl_session_network(atoi(argv[1]), argv[2] + 12, 0, argv[3]);
 #endif
-    } else if (argc == 3 && !strncmp(argv[2], "early-", 6)) {
-        void kem_session_network(int, const char *, int);
+    } else if (argc == 4 && !strncmp(argv[2], "early-", 6)) {
+        void kem_session_network(int, const char *, int, const char *);
         CHECK(atoi(argv[1]) > 0);
-        kem_session_network(atoi(argv[1]), argv[2] + 6, 1);
-    } else if (argc == 3 && !strncmp(argv[2], "session-", 8)) {
-        void kem_session_network(int, const char *, int);
-        kem_session_network(atoi(argv[1]), argv[2] + 8, 0);
+        kem_session_network(atoi(argv[1]), argv[2] + 6, 1, argv[3]);
+    } else if (argc == 4 && !strncmp(argv[2], "session-", 8)) {
+        void kem_session_network(int, const char *, int, const char *);
+        kem_session_network(atoi(argv[1]), argv[2] + 8, 0, argv[3]);
     } else if (argc == 3 && !strncmp(argv[2], "multi-", 6)) {
         kem_network(atoi(argv[1]), argv[2] + 6, MULTIPLE_SHARES);
     } else if (argc == 3 && !strcmp(argv[2], "tuple")) {
