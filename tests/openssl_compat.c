@@ -261,7 +261,7 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
                            identity ? REQUIRED : SERVER_ONLY, "compat-ca.pem");
     SSL *server = endpoint(1, NULL, auth, expected == UNTRUSTED_CLIENT ? "compat-other.pem" : "compat-ca.pem");
     if (expected == X25519_FIRST) {
-        CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(client), "X25519:MLKEM768"));
+        CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(client), "MLKEM768:*X25519"));
     }
     if (expected == DEPTH_EXCEEDED) {
         SSL_set_verify_depth(server, 0);
@@ -762,20 +762,22 @@ static void group_list_checks(void) {
 }
 #endif
 
-static void kem_network(int port, const char *group, int retry) {
+enum kem_mode { SINGLE_GROUP, DEFERRED_SHARE, GROUP_LIST };
+
+static void kem_network(int port, const char *group, enum kem_mode mode) {
     SSL_CTX *ctx = make_context(!port, SERVER_ONLY, "compat-ca.pem");
     CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
     char groups[128];
-    if (retry == 2) {
+    if (mode == GROUP_LIST) {
         const char *other = !strcmp(group, "MLKEM512") ? "MLKEM1024" : "MLKEM512";
         if (!strcmp(group, "X25519")) {
-            strcpy(groups, port ? "MLKEM512:X25519" : "X25519:MLKEM512");
+            snprintf(groups, sizeof(groups), "%s", port ? "MLKEM512:X25519" : "X25519:MLKEM512");
         } else {
             snprintf(groups, sizeof(groups), port ? "%s:X25519:%s" : "%s:%s:X25519",
                      port ? other : group, port ? group : other);
         }
     } else {
-        snprintf(groups, sizeof(groups), "%s%s", port && retry ? "X25519:" : "", group);
+        snprintf(groups, sizeof(groups), "%s%s", port && mode == DEFERRED_SHARE ? "X25519:" : "", group);
     }
     CHECK(SSL_CTX_set1_groups_list(ctx, groups));
     SSL *ssl = SSL_new(ctx);
@@ -796,7 +798,7 @@ static void kem_network(int port, const char *group, int retry) {
     close_loopback(fd);
     if (!port) close_loopback(listener);
     printf("TLS 1.3 %s %s%s with OpenSSL passed\n", group, port ? "client" : "server",
-           retry == 2 ? " group list" : retry ? " HelloRetryRequest" : "");
+           mode == GROUP_LIST ? " group list" : mode == DEFERRED_SHARE ? " HelloRetryRequest" : "");
 }
 
 static SSL_CTX *mldsa_context(int server, const char *profile) {
@@ -897,18 +899,18 @@ int main(int argc, char **argv) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
     } else if (argc == 3 && !strncmp(argv[2], "prefs-", 6)) {
-        kem_network(atoi(argv[1]), argv[2] + 6, 2);
+        kem_network(atoi(argv[1]), argv[2] + 6, GROUP_LIST);
     } else if (argc == 3 && !strncmp(argv[2], "retry-", 6)) {
-        kem_network(atoi(argv[1]), argv[2] + 6, 1);
+        kem_network(atoi(argv[1]), argv[2] + 6, DEFERRED_SHARE);
     } else if (argc == 3 && (!strcmp(argv[2], "MLKEM512") || !strcmp(argv[2], "MLKEM768") ||
                              !strcmp(argv[2], "MLKEM1024"))) {
-        kem_network(atoi(argv[1]), argv[2], 0);
+        kem_network(atoi(argv[1]), argv[2], SINGLE_GROUP);
     } else if (argc == 3 && !strcmp(argv[2], "hybrid")) {
-        kem_network(atoi(argv[1]), "X25519MLKEM768", 0);
+        kem_network(atoi(argv[1]), "X25519MLKEM768", SINGLE_GROUP);
     } else if (argc == 3 && !strcmp(argv[2], "p256hybrid")) {
-        kem_network(atoi(argv[1]), "SecP256r1MLKEM768", 0);
+        kem_network(atoi(argv[1]), "SecP256r1MLKEM768", SINGLE_GROUP);
     } else if (argc == 3 && !strcmp(argv[2], "p384hybrid")) {
-        kem_network(atoi(argv[1]), "SecP384r1MLKEM1024", 0);
+        kem_network(atoi(argv[1]), "SecP384r1MLKEM1024", SINGLE_GROUP);
     } else if (argc == 3 && (!strcmp(argv[2], "mldsa44") || !strcmp(argv[2], "mldsa65") || !strcmp(argv[2], "mldsa87"))) {
         mldsa_network(atoi(argv[1]), argv[2]);
     } else if (argc == 3 && !strcmp(argv[2], "san")) {
