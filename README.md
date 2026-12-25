@@ -140,11 +140,18 @@ compares seeded keys and deterministic signatures byte for byte with OpenSSL
 For a certificate-authenticated connection, call
 `SSL_CTX_set1_groups_list(ctx, "SecP384r1MLKEM1024")` or select one of
 the other groups below on both endpoints before creating their `SSL` objects.
-The default is X25519. A single ML-KEM group sends its share immediately.
-A client can use `SSL_CTX_set1_groups_list(ctx, "X25519:MLKEM768")` to
-advertise both groups and send only the X25519 share. The same pattern
-works for all six groups. A server configured for the ML-KEM group
-requests its share with HelloRetryRequest.
+The default is X25519. Both endpoints accept an ordered, colon-separated
+list of distinct group names. For example, a server configured with
+`SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768:MLKEM768:X25519")`
+selects its first group also advertised by the client. If the client has
+no share for that group, the server sends HelloRetryRequest. With no
+common group the handshake fails.
+
+A client sends a share for the first group, or for the single group marked
+with `*` in a list such as `"MLKEM768:*X25519:MLKEM512"`. A retry replaces
+the initial share and preserves the advertised order. Use
+`SSL_get0_group_name(ssl)` after the handshake to read the negotiated group.
+This profile supports one initial share and strict server preference order.
 
 | Group | Client share | Server share | Shared secret order |
 | --- | ---: | ---: | --- |
@@ -170,6 +177,13 @@ handshake step. For X25519, use `bhash_tls13_new_x509_hybrid` and
 `bhash_tls13_server_use_x25519mlkem768`. All client constructors take a CA
 file or directory, expected host and BIOs. Check `bhash_tls13_get_group`
 after completion for the IANA group number.
+
+For native group lists, pass an array of one to seven distinct
+`BHASH_TLS13_*` group IDs and its element count to
+`bhash_tls13_new_x509_groups_ex` or `bhash_tls13_server_set_groups`.
+Both copy the array. Configure the server before its first handshake step.
+The client sends its first group's share with zero options or defers it
+with `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE`.
 
 Native clients can pass the group ID and `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE`
 to `bhash_tls13_new_x509_mlkem_ex` to advertise that group with an empty

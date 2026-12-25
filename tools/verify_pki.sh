@@ -412,24 +412,29 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$compat" "$port" san
     kill "$listener"
     wait "$listener" || true
-    # Pin the ML-KEM group on both sides so X25519 fallback cannot pass.
+    # Exercise single groups, deferred shares and conflicting group preferences.
     for profile in MLKEM512 MLKEM768 MLKEM1024 hybrid p256hybrid p384hybrid; do
         group=$profile
         if [[ $profile == hybrid ]]; then group=X25519MLKEM768; fi
         if [[ $profile == p256hybrid ]]; then group=SecP256r1MLKEM768; fi
         if [[ $profile == p384hybrid ]]; then group=SecP384r1MLKEM1024; fi
-        for mode in "$profile" "retry-$group"; do
+        modes=("$profile" "retry-$group" "prefs-$group")
+        if [[ $profile == MLKEM512 ]]; then modes+=("prefs-X25519"); fi
+        for mode in "${modes[@]}"; do
+            selected=$group
+            if [[ $mode == prefs-X25519 ]]; then selected=X25519; fi
             kem_options=(-tls1_3 -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256)
-            client_groups=$group
+            client_groups=$selected
             server_trace=()
             client_trace=()
-            if [[ $mode == retry-* ]]; then
-                client_groups="*X25519:$group"
+            if [[ $mode == retry-* || $mode == prefs-* ]]; then
+                client_groups="*X25519:$selected"
+                if [[ $selected == X25519 ]]; then client_groups="*MLKEM512:X25519"; fi
                 server_trace=(-msg -msgfile "$mode-server.msg")
                 client_trace=(-msg -msgfile "$mode-client.msg")
             fi
             port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-            timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 "${kem_options[@]}" -groups "$group" "${server_trace[@]}" \
+            timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 "${kem_options[@]}" -groups "$selected" "${server_trace[@]}" \
                 -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key >"$mode"-server.log 2>&1 &
             listener=$!
             for ((i=0; i<100; i++)); do
@@ -451,7 +456,7 @@ trap 'rm -rf -- "$stage"' EXIT
             wait "$listener"
             grep -q 'OpenSSL compatibility' "$mode"-reply
             cat "$mode"-port
-            if [[ $mode == retry-* ]]; then
+            if [[ $mode == retry-* || $mode == prefs-* ]]; then
                 # The fixed HelloRetryRequest random must appear on both OpenSSL peers.
                 grep -qi 'cf 21 ad 74 e5 9a 61 11' "$mode-server.msg"
                 grep -qi 'cf 21 ad 74 e5 9a 61 11' "$mode-client.msg"

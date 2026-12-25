@@ -1236,18 +1236,21 @@ try {
             'p384hybrid' { 'SecP384r1MLKEM1024' }
             default { $profile }
         }
-        foreach ($mode in $profile,"retry-$group") {
+        $modes = @($profile,"retry-$group","prefs-$group")
+        if ($profile -eq 'MLKEM512') { $modes += 'prefs-X25519' }
+        foreach ($mode in $modes) {
+            $selected = if ($mode -eq 'prefs-X25519') { 'X25519' } else { $group }
             $kemOptions = @('-tls1_3','-alpn','http/1.1','-ciphersuites','TLS_AES_128_GCM_SHA256')
-            $clientGroups = $group
+            $clientGroups = $selected
             $serverTrace = @()
             $clientTrace = @()
-            if ($mode -like 'retry-*') {
-                $clientGroups = "*X25519:$group"
+            if ($mode -like 'retry-*' -or $mode -like 'prefs-*') {
+                $clientGroups = if ($selected -eq 'X25519') { '*MLKEM512:X25519' } else { "*X25519:$selected" }
                 $serverTrace = @('-msg','-msgfile',"$mode-server.msg")
                 $clientTrace = @('-msg','-msgfile',"$mode-client.msg")
             }
             $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert','tls-server.pem',
-                '-key','server.key','-cert_chain','tls-chain.pem') + $kemOptions + @('-groups',$group) + $serverTrace
+                '-key','server.key','-cert_chain','tls-chain.pem') + $kemOptions + @('-groups',$selected) + $serverTrace
             $referenceServer = Start-Process @launch
             try {
                 Wait-OpenSslListener $referenceServer $port
@@ -1269,10 +1272,10 @@ try {
             } finally {
                 if (!$native.Process.HasExited) { $native.Process.Kill() }
             }
-            if ($mode -like 'retry-*') {
+            if ($mode -like 'retry-*' -or $mode -like 'prefs-*') {
                 foreach ($traceRole in 'server','client') {
                     Assert-Condition (Select-String -Quiet -Path "$mode-$traceRole.msg" -Pattern 'cf 21 ad 74 e5 9a 61 11') `
-                        "Missing HelloRetryRequest for $group on the OpenSSL $traceRole."
+                        "Missing HelloRetryRequest for $selected on the OpenSSL $traceRole."
                 }
             }
         }

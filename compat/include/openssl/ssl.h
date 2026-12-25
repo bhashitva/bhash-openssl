@@ -57,6 +57,7 @@ int SSL_CTX_get_max_proto_version(const SSL_CTX *ctx);
 int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *names);
 int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *suites);
 int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups);
+const char *SSL_get0_group_name(SSL *ssl);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
 int SSL_CTX_get_verify_mode(const SSL_CTX *ctx);
 void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth);
