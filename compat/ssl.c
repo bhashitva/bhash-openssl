@@ -35,7 +35,7 @@ struct ssl_ctx_st {
     const SSL_METHOD *method;
     int cipher, cipher12, minimum, maximum;
     uint16_t groups[7];
-    int group_count, first_share;
+    int group_count, share_mask, tuple_ends;
     struct verification verify;
     X509_VERIFY_PARAM param;
     X509_STORE store;
@@ -178,14 +178,14 @@ static const struct {
 int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
     if (!ctx || !groups) return compat_error(BAD_ARGUMENT);
     uint16_t ids[sizeof(tls_groups) / sizeof(tls_groups[0])];
-    int count = 0, first = -1;
+    int count = 0, shares = 0, share_mask = 0, tuple_ends = 0;
     for (;;) {
         if (*groups == '*') {
-            if (first >= 0) return compat_error(BAD_CONFIGURATION);
-            first = count;
+            if (++shares > 4 && ctx->method->role != SERVER) return compat_error(BAD_CONFIGURATION);
+            share_mask |= 1 << count;
             groups++;
         }
-        size_t length = strcspn(groups, ":");
+        size_t length = strcspn(groups, ":/");
         uint16_t id = 0;
         for (size_t i = 0; i < sizeof(tls_groups) / sizeof(tls_groups[0]); i++) {
             if (strlen(tls_groups[i].name) == length && !memcmp(groups, tls_groups[i].name, length)) {
@@ -198,11 +198,13 @@ int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
             if (ids[i] == id) return compat_error(BAD_CONFIGURATION);
         ids[count++] = id;
         if (!groups[length]) break;
+        if (groups[length] == '/') tuple_ends |= 1 << (count - 1);
         groups += length + 1;
     }
     memcpy(ctx->groups, ids, count * sizeof(ids[0]));
     ctx->group_count = count;
-    ctx->first_share = first < 0 ? 0 : first;
+    ctx->share_mask = share_mask ? share_mask : 1;
+    ctx->tuple_ends = tuple_ends;
     return 1;
 }
 
@@ -869,7 +871,7 @@ static int start(SSL *ssl) {
             (uintptr_t)param->ip, param->ip_length,
             param->flags & X509_CHECK_FLAG_NO_WILDCARDS,
             (uintptr_t)param->peername, (uintptr_t)&ssl->verify_error, (uintptr_t)ssl->status_mode,
-            (uintptr_t)ssl->version, ctx->groups[ctx->first_share],
+            (uintptr_t)ssl->version, (uintptr_t)ctx->share_mask,
             (uintptr_t)ctx->groups, (uintptr_t)ctx->group_count
         };
         uintptr_t presentation[] = {
@@ -890,7 +892,7 @@ static int start(SSL *ssl) {
         if (!ctx->servername && (!ctx->key || !ctx->count)) return 0;
         ssl->tls = bhash_compat_server(ssl->input->native, ssl->output->native, cipher,
             (uintptr_t)select_site, (uintptr_t)select_alpn, (uintptr_t)ssl, ssl->version,
-            (uintptr_t)ctx->groups, ctx->group_count);
+            (uintptr_t)ctx->groups, ctx->group_count, ctx->tuple_ends);
     }
     if (!ssl->tls) return 0;
     if (!ssl->capture) return !ctx->offline.count && !(param->verify_flags & X509_V_FLAG_CRL_CHECK);

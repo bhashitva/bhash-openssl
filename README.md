@@ -147,11 +147,20 @@ selects its first group also advertised by the client. If the client has
 no share for that group, the server sends HelloRetryRequest. With no
 common group the handshake fails.
 
-A client sends a share for the first group, or for the single group marked
-with `*` in a list such as `"MLKEM768:*X25519:MLKEM512"`. A retry replaces
-the initial share and preserves the advertised order. Use
-`SSL_get0_group_name(ssl)` after the handshake to read the negotiated group.
-This profile supports one initial share and strict server preference order.
+A client can mark up to four groups with `*`, for example
+`"*X25519:*X25519MLKEM768:MLKEM768"`. It sends those shares in list
+order, or a single share for the first group when no group is marked.
+Each share uses independent ephemeral keys. A group retry replaces the
+entire share list with the requested share. A cookie-only retry preserves
+the original shares. Use `SSL_get0_group_name(ssl)` after the handshake
+to read the negotiated group.
+
+Colon-only server lists keep strict server preference. To allow a choice
+among equally acceptable groups, separate preference tiers with `/`.
+For example, `"MLKEM768:X25519MLKEM768/X25519"` selects the first
+available share in the first tier with a common group, in server order.
+If that tier has no available share, the server requests its first
+mutually supported group. A lower tier cannot bypass that retry.
 
 | Group | Client share | Server share | Shared secret order |
 | --- | ---: | ---: | --- |
@@ -183,7 +192,10 @@ For native group lists, pass an array of one to seven distinct
 `bhash_tls13_new_x509_groups_ex` or `bhash_tls13_server_set_groups`.
 Both copy the array. Configure the server before its first handshake step.
 The client sends its first group's share with zero options or defers it
-with `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE`.
+with `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE`. To send multiple shares, use
+`bhash_tls13_new_x509_shares` with a mask containing one to four bits.
+Bit zero selects the first group, so a mask of `0x05` sends the first
+and third shares while advertising the complete list.
 
 Native clients can pass the group ID and `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE`
 to `bhash_tls13_new_x509_mlkem_ex` to advertise that group with an empty

@@ -1236,16 +1236,23 @@ try {
             'p384hybrid' { 'SecP384r1MLKEM1024' }
             default { $profile }
         }
-        $modes = @($profile,"retry-$group","prefs-$group")
-        if ($profile -eq 'MLKEM512') { $modes += 'prefs-X25519' }
+        $modes = @($profile,"retry-$group","prefs-$group","multi-$group")
+        if ($profile -eq 'MLKEM512') { $modes += @('prefs-X25519','multi-X25519') }
+        if ($profile -eq 'MLKEM768') { $modes += 'tuple' }
         foreach ($mode in $modes) {
-            $selected = if ($mode -eq 'prefs-X25519') { 'X25519' } else { $group }
+            $selected = if ($mode -like '*-X25519') { 'X25519' } else { $group }
             $kemOptions = @('-tls1_3','-alpn','http/1.1','-ciphersuites','TLS_AES_128_GCM_SHA256')
             $clientGroups = $selected
             $serverTrace = @()
             $clientTrace = @()
             if ($mode -like 'retry-*' -or $mode -like 'prefs-*') {
                 $clientGroups = if ($selected -eq 'X25519') { '*MLKEM512:X25519' } else { "*X25519:$selected" }
+            } elseif ($mode -like 'multi-*') {
+                $clientGroups = if ($selected -eq 'X25519') { '*MLKEM512:*X25519' } else { "*X25519:*$selected" }
+            } elseif ($mode -eq 'tuple') {
+                $clientGroups = 'MLKEM1024:*X25519:*MLKEM768'
+            }
+            if ($mode -ne $profile) {
                 $serverTrace = @('-msg','-msgfile',"$mode-server.msg")
                 $clientTrace = @('-msg','-msgfile',"$mode-client.msg")
             }
@@ -1272,10 +1279,13 @@ try {
             } finally {
                 if (!$native.Process.HasExited) { $native.Process.Kill() }
             }
-            if ($mode -like 'retry-*' -or $mode -like 'prefs-*') {
+            if ($mode -ne $profile) {
+                $expectRetry = $mode -like 'retry-*' -or $mode -like 'prefs-*'
                 foreach ($traceRole in 'server','client') {
-                    Assert-Condition (Select-String -Quiet -Path "$mode-$traceRole.msg" -Pattern 'cf 21 ad 74 e5 9a 61 11') `
-                        "Missing HelloRetryRequest for $selected on the OpenSSL $traceRole."
+                    $traceFile = "$mode-$traceRole.msg"
+                    Assert-Condition (Select-String -Quiet -Path $traceFile -Pattern 'ServerHello') "Missing ServerHello for $selected."
+                    $sawRetry = Select-String -Quiet -Path $traceFile -Pattern 'cf 21 ad 74 e5 9a 61 11'
+                    Assert-Condition ($sawRetry -eq $expectRetry) "Unexpected retry result for $selected on the OpenSSL $traceRole."
                 }
             }
         }

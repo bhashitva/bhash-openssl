@@ -732,9 +732,10 @@ static void memory12(int rsa, int wrong_host) {
 #ifdef BHASH_OPENSSL_SSL_H
 static void group_list_checks(void) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-    CHECK(ctx && SSL_CTX_set1_groups_list(ctx, "MLKEM512:*X25519:MLKEM768"));
+    CHECK(ctx && SSL_CTX_set1_groups_list(ctx, "*MLKEM512:*X25519/MLKEM768"));
     const char *invalid[] = {"", ":", "X25519:", ":X25519", "X25519::MLKEM512",
-        "X25519:X25519", "MLKEM512:unknown", "*X25519:*MLKEM512", "*", "MLKEM"};
+        "X25519:X25519", "MLKEM512:unknown", "*X25519:*MLKEM512:*MLKEM768:*MLKEM1024:*X25519MLKEM768",
+        "X25519/", "/X25519", "MLKEM512//X25519", "X25519:/MLKEM512", "*", "MLKEM"};
     for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
         CHECK(!SSL_CTX_set1_groups_list(ctx, invalid[i]));
         ERR_clear_error();
@@ -762,13 +763,26 @@ static void group_list_checks(void) {
 }
 #endif
 
-enum kem_mode { SINGLE_GROUP, DEFERRED_SHARE, GROUP_LIST };
+enum kem_mode { SINGLE_GROUP, DEFERRED_SHARE, GROUP_LIST, MULTIPLE_SHARES, TUPLE_SELECTION };
 
 static void kem_network(int port, const char *group, enum kem_mode mode) {
     SSL_CTX *ctx = make_context(!port, SERVER_ONLY, "compat-ca.pem");
     CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
     char groups[128];
-    if (mode == GROUP_LIST) {
+    if (mode == MULTIPLE_SHARES) {
+        const char *other = !strcmp(group, "MLKEM512") ? "MLKEM1024" : "MLKEM512";
+        if (!strcmp(group, "X25519")) {
+            snprintf(groups, sizeof(groups), "%s", port ? "*MLKEM512:*X25519" : "X25519:MLKEM512");
+        } else if (port && !strcmp(group, "MLKEM768")) {
+            snprintf(groups, sizeof(groups), "%s", "*X25519:*MLKEM512:*X25519MLKEM768:*MLKEM768");
+        } else if (port) {
+            snprintf(groups, sizeof(groups), "*X25519:*%s:*%s", other, group);
+        } else {
+            snprintf(groups, sizeof(groups), "%s:X25519:%s", group, other);
+        }
+    } else if (mode == TUPLE_SELECTION) {
+        snprintf(groups, sizeof(groups), "%s", port ? "*X25519:*MLKEM768" : "MLKEM1024:MLKEM768:X25519/MLKEM512");
+    } else if (mode == GROUP_LIST) {
         const char *other = !strcmp(group, "MLKEM512") ? "MLKEM1024" : "MLKEM512";
         if (!strcmp(group, "X25519")) {
             snprintf(groups, sizeof(groups), "%s", port ? "MLKEM512:X25519" : "X25519:MLKEM512");
@@ -797,8 +811,10 @@ static void kem_network(int port, const char *group, enum kem_mode mode) {
     SSL_free(ssl);
     close_loopback(fd);
     if (!port) close_loopback(listener);
-    printf("TLS 1.3 %s %s%s with OpenSSL passed\n", group, port ? "client" : "server",
-           mode == GROUP_LIST ? " group list" : mode == DEFERRED_SHARE ? " HelloRetryRequest" : "");
+    const char *description = mode == MULTIPLE_SHARES ? " multiple shares" :
+        mode == TUPLE_SELECTION ? " tuple selection" : mode == GROUP_LIST ? " group list" :
+        mode == DEFERRED_SHARE ? " HelloRetryRequest" : "";
+    printf("TLS 1.3 %s %s%s with OpenSSL passed\n", group, port ? "client" : "server", description);
 }
 
 static SSL_CTX *mldsa_context(int server, const char *profile) {
@@ -898,6 +914,10 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
+    } else if (argc == 3 && !strncmp(argv[2], "multi-", 6)) {
+        kem_network(atoi(argv[1]), argv[2] + 6, MULTIPLE_SHARES);
+    } else if (argc == 3 && !strcmp(argv[2], "tuple")) {
+        kem_network(atoi(argv[1]), "MLKEM768", TUPLE_SELECTION);
     } else if (argc == 3 && !strncmp(argv[2], "prefs-", 6)) {
         kem_network(atoi(argv[1]), argv[2] + 6, GROUP_LIST);
     } else if (argc == 3 && !strncmp(argv[2], "retry-", 6)) {
