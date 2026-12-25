@@ -56,3 +56,8 @@ src/epoll.bhash
 src/epoll_timeouts.bhash
 src/epoll_drain.bhash
 src/openssl_bridge.bhash
+src/tls12_record.bhash
+src/tls12_keys.bhash
+src/tls12_hello.bhash
+src/tls12_handshake.bhash
+src/tls12.bhash

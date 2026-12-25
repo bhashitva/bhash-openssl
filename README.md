@@ -1,7 +1,7 @@
 # Bhash OpenSSL milestone
 
 The Linux and Windows x86-64 static libraries provide memory and TCP socket BIOs, a generic
-PEM reader, and TLS 1.3 client and server handshakes with encrypted reads and
+PEM reader, and TLS 1.2 and 1.3 client and server handshakes with encrypted reads and
 writes. These features are implemented in Bhash. The C ABI is declared in
 [bhashopenssl.h](include/bhashopenssl.h).
 
@@ -33,7 +33,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 
 | Headers | Supported operations |
 | --- | --- |
-| `ssl.h` | TLS 1.3 client and server, mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
+| `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
 | `evp.h` | SHA-256, SHA-384 and SHA-512 digests and RSA, P-256 and Ed25519 private key handles |
@@ -46,6 +46,39 @@ Use `SSL_VERIFY_PEER` for explicit server certificate verification on a client.
 Verification callbacks cause the handshake to fail. Use one of the three supported
 TLS 1.3 suites or the default suite list. The client ALPN list is limited to
 1024 bytes. The server selects a protocol through `SSL_CTX_set_alpn_select_cb`.
+
+### TLS 1.2 client and server
+
+TLS 1.3 remains the default. Set both protocol bounds to TLS 1.2 before
+creating an `SSL` on either endpoint. The maximum selects the protocol
+for the connection. Each connection uses a single version.
+
+```c
+if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) ||
+    !SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION) ||
+    !SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256"))
+    return 0;
+```
+
+The TLS 1.2 profile requires X25519, extended master secrets and secure
+renegotiation signaling. It uses AES-128-GCM with SHA-256 and authenticates
+the server with a P-256 or RSA-2048 certificate. The client verifies the
+chain and DNS or IP SAN. SNI and ALPN use the same callbacks as TLS 1.3.
+Mutual authentication, OCSP, resumption, renegotiation and the CLI remain
+outside this profile.
+
+Native applications can use `bhash_tls12_client_new` with a CA file or
+directory and a host name, or `bhash_tls12_server_new` with a leaf-first
+`bhash_tls13_der_certificate` array and a DER private key. Both generate
+fresh randomness. Call `bhash_tls12_step` until it returns 1, transferring
+memory BIO data or retrying TCP readiness as for TLS 1.3. Use the matching
+`bhash_tls12_read`, `bhash_tls12_write`, `bhash_tls12_shutdown` and
+`bhash_tls12_free` functions. The caller owns the BIOs.
+
+[TLS 1.2](https://www.rfc-editor.org/rfc/rfc5246.html) ·
+[Extended master secret](https://www.rfc-editor.org/rfc/rfc7627.html) ·
+[AES-GCM](https://www.rfc-editor.org/rfc/rfc5288.html) ·
+[ECDHE](https://www.rfc-editor.org/rfc/rfc8422.html)
 
 ### DNS and IP SAN verification with the English API
 
