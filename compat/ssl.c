@@ -70,6 +70,8 @@ struct ssl_session_st {
     unsigned int trust_generation;
     uint16_t group;
     int cipher;
+    unsigned char selected[255];
+    unsigned int selected_size;
 };
 
 struct ssl_st {
@@ -920,6 +922,11 @@ int SSL_SESSION_get_protocol_version(const SSL_SESSION *session) {
 
 X509 *SSL_SESSION_get0_peer(SSL_SESSION *session) { return session ? session->peer : NULL; }
 
+void SSL_SESSION_get0_alpn_selected(const SSL_SESSION *session, const unsigned char **data, size_t *length) {
+    *length = session ? session->selected_size : 0;
+    *data = *length ? session->selected : NULL;
+}
+
 int SSL_session_reused(const SSL *ssl) { return SSL_is_init_finished(ssl) && ssl->reused; }
 
 int SSL_get_early_data_status(const SSL *ssl) {
@@ -945,7 +952,7 @@ int SSL_set_session(SSL *ssl, SSL_SESSION *session) {
 // policy can supply a session. Preserve the authenticated identity for PSK use.
 static int ticket_policy(const SSL *ssl) {
     const SSL_CTX *ctx = ssl->ctx;
-    return ssl->version == TLS1_3_VERSION && !ssl->alpn.length && !ctx->key &&
+    return ssl->version == TLS1_3_VERSION && !ctx->key &&
         !ssl->status_mode && !ctx->offline.count && !ssl->param.verify_flags &&
         !ssl->verify.callback && !ssl->param.ip_length;
 }
@@ -971,17 +978,30 @@ static int collect_ticket(SSL *ssl) {
     session->verify = ssl->verify;
     session->group = (uint16_t)bhash_tls13_get_group(ssl->tls);
     session->cipher = ssl->cipher->id;
+    session->selected_size = ssl->selected_size;
+    memcpy(session->selected, ssl->selected, ssl->selected_size);
     if (ssl->sni) memcpy(session->sni, ssl->sni, strlen(ssl->sni) + 1);
     SSL_SESSION_free(ssl->session);
     ssl->session = session;
     return 1;
 }
 
+static int permits_protocol(const SSL *ssl, const SSL_SESSION *session) {
+    if (!session->selected_size) return !ssl->alpn.length;
+    for (unsigned int pos = 0; pos < ssl->alpn.length;) {
+        unsigned int size = ssl->alpn.list[pos++];
+        if (size == session->selected_size && !memcmp(ssl->alpn.list + pos, session->selected, size))
+            return 1;
+        pos += size;
+    }
+    return 0;
+}
+
 static int resume_client(SSL *ssl) {
     SSL_SESSION *session = ssl->session;
     SSL_CTX *ctx = ssl->ctx;
     if (!ticket_policy(ssl) || !ssl->param.host[0] || session->ctx != ctx ||
-        (ctx->cipher && ctx->cipher != session->cipher) ||
+        (ctx->cipher && ctx->cipher != session->cipher) || !permits_protocol(ssl, session) ||
         session->trust_generation != ctx->trust_generation ||
         strcmp(session->param.host, ssl->param.host) || session->param.flags != ssl->param.flags ||
         strcmp(session->sni, ssl->sni ? ssl->sni : "") ||
@@ -1109,13 +1129,18 @@ static int receive_status(SSL *ssl, const unsigned char *extensions, size_t avai
     return 1;
 }
 
+static int read_protocol(SSL *ssl) {
+    int64_t length = bhash_tls13_get_alpn(ssl->tls, (uintptr_t)ssl->selected, sizeof(ssl->selected));
+    if (length < 0) return 0;
+    ssl->selected_size = (unsigned int)length;
+    return 1;
+}
+
 static int finish(SSL *ssl) {
     uint64_t info[3];
     if (!bhash_compat_tls_info(ssl->tls, (uintptr_t)info)) return 0;
     if (ssl->version == TLS1_2_VERSION) info[0] = (uint64_t)bhash_tls12_get_cipher(ssl->tls);
-    int64_t length = bhash_tls13_get_alpn(ssl->tls, (uintptr_t)ssl->selected, sizeof(ssl->selected));
-    if (length < 0) return 0;
-    ssl->selected_size = (unsigned int)length;
+    if (!read_protocol(ssl)) return 0;
     if (ssl->capture && ssl->capture->length) {
         const unsigned char *p = ssl->capture->data;
         size_t n = (size_t)p[0] << 16 | (size_t)p[1] << 8 | p[2];
@@ -1231,6 +1256,10 @@ int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
         return SSL_READ_EARLY_DATA_ERROR;
     }
     if (n) {
+        if (!read_protocol(ssl)) {
+            fail(ssl, BAD_HANDSHAKE);
+            return SSL_READ_EARLY_DATA_ERROR;
+        }
         *readbytes = (size_t)n;
         return SSL_READ_EARLY_DATA_SUCCESS;
     }

@@ -204,7 +204,7 @@ Both endpoints support one HelloRetryRequest, including stateless cookies.
 All six ML-KEM groups support session resumption and opt-in 0-RTT with
 all three TLS 1.3 cipher suites through the native and English APIs. The client
 retains the negotiated group and generates a fresh share on each resumption.
-The server binds both cached and stateless tickets to the selected group and suite.
+The server binds both cached and stateless tickets to the selected group, suite and ALPN protocol.
 The same byte limits, age checks and replay protections apply to all six
 groups. A HelloRetryRequest rejects the early flight and can still resume
 the session at 1-RTT. Early data uses the ticket PSK before the fresh
@@ -248,7 +248,9 @@ application decision about resending. Use only replay-safe operations.
 
 The English ticket profile uses DNS server authentication. The client must
 still allow the original suite when attaching a ticket.
-ALPN, mutual authentication and explicit revocation policies use full handshakes.
+For ALPN, the new connection must still offer the selected protocol. Use
+`SSL_SESSION_get0_alpn_selected` to inspect it. Mutual authentication and
+explicit revocation policies use full handshakes in the English API.
 [OpenSSL sessions](https://docs.openssl.org/3.5/man3/SSL_get_session/) ·
 [OpenSSL early data](https://docs.openssl.org/3.5/man3/SSL_read_early_data/)
 
@@ -574,7 +576,8 @@ bhash_tls13 client = bhash_tls13_new_x509_ex(
 ### Application protocol negotiation (ALPN)
 
 Pass a list of length-prefixed protocol names to `bhash_tls13_new_x509_alpn`,
-`bhash_tls13_new_x509_store_alpn`, or `bhash_tls13_new_alpn` for external PSK.
+`bhash_tls13_new_x509_store_alpn`, `bhash_tls13_new_x509_mlkem_alpn` for any
+of the six ML-KEM groups, or `bhash_tls13_new_alpn` for external PSK.
 These constructors take the usual options followed by the list address and
 byte count. The client sends the list in ClientHello. Configure the server
 before its first step. Both endpoints copy the list.
@@ -599,8 +602,12 @@ After a successful handshake, call `bhash_tls13_get_alpn(connection, 0, 0)`
 to query the length, or pass a destination address and capacity to copy the
 selected bytes. The return value is the length, zero for no selection, or
 `-1` for an incomplete handshake or invalid destination. The bytes have
-no trailing NUL. ALPN connections use a full handshake and skip session
-tickets and 0-RTT. [RFC 7301](https://www.rfc-editor.org/rfc/rfc7301.html)
+no trailing NUL. X.509 tickets retain the selected protocol. A resumed
+ClientHello offers that protocol alone. The server checks its selection
+against the ticket before accepting 0-RTT. If the selection changes, the
+server requires a full handshake and discards the early bytes. A native
+client whose PSK is declined needs a fresh connection.
+[RFC 7301](https://www.rfc-editor.org/rfc/rfc7301.html)
 
 ### Client trust stores
 

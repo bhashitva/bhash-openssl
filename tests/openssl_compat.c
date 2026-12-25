@@ -923,9 +923,13 @@ static void send_early(SSL *ssl, const char *data, size_t length) {
     CHECK(!SSL_SESSION_is_resumable(SSL_get_session(ssl)));
 }
 
-static void session_memory_test(const char *suite) {
+static void session_memory_test(const char *suite, int alpn) {
     SSL_CTX *clients = ticket_context(0, "MLKEM768", suite);
     SSL_CTX *servers = ticket_context(1, "MLKEM768", suite);
+    if (alpn) {
+        CHECK(!SSL_CTX_set_alpn_protos(clients, offers, sizeof(offers)-1));
+        SSL_CTX_set_alpn_select_cb(servers, select_protocol, NULL);
+    }
     SSL *client = ticket_client(clients, NULL);
     SSL *server = SSL_new(servers);
     CHECK(server);
@@ -942,6 +946,10 @@ static void session_memory_test(const char *suite) {
     char buffer[1024];
     CHECK(SSL_read(client, buffer, sizeof(buffer)) < 0 && wants_io(client, -1));
     SSL_SESSION *ticket = take_ticket(client, 1024);
+    const unsigned char *selected;
+    size_t selected_size;
+    SSL_SESSION_get0_alpn_selected(ticket, &selected, &selected_size);
+    CHECK(alpn ? selected_size == 8 && !memcmp(selected, "http/1.1", 8) : !selected && !selected_size);
     SSL_free(client);
     SSL_free(server);
 
@@ -967,6 +975,18 @@ static void session_memory_test(const char *suite) {
     SSL_free(client);
     CHECK(SSL_CTX_set_ciphersuites(clients, suite));
 
+    if (alpn) {
+        client = SSL_new(clients);
+        CHECK(client && SSL_set_session(client, ticket) && SSL_set1_host(client, host));
+        CHECK(SSL_set_tlsext_host_name(client, host));
+        CHECK(!SSL_set_alpn_protos(client, (const unsigned char *)"\x02h2", 3));
+        SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+        CHECK(!SSL_write_early_data(client, "bad", 3, &n) && n == 0);
+        CHECK(!BIO_ctrl_pending(SSL_get_wbio(client)) && SSL_SESSION_is_resumable(ticket));
+        ERR_clear_error();
+        SSL_free(client);
+    }
+
     CHECK(SSL_SESSION_up_ref(ticket));
     client = ticket_client(clients, ticket);
     server = SSL_new(servers);
@@ -988,6 +1008,9 @@ static void session_memory_test(const char *suite) {
     memset(buffer, 0, sizeof(buffer));
     CHECK(SSL_read_early_data(server, buffer, sizeof(buffer), &n) == SSL_READ_EARLY_DATA_SUCCESS);
     CHECK(n == sizeof(buffer) && !SSL_is_init_finished(server));
+    unsigned int early_protocol_size;
+    SSL_get0_alpn_selected(server, &selected, &early_protocol_size);
+    CHECK(alpn ? early_protocol_size == 8 && !memcmp(selected, "http/1.1", 8) : !early_protocol_size);
     for (size_t i = 0; i < n; i++) CHECK(buffer[i] == 42);
     copy_wire(server, client);
     CHECK(SSL_connect(client) == 1 && SSL_session_reused(client));
@@ -996,11 +1019,33 @@ static void session_memory_test(const char *suite) {
     CHECK(SSL_accept(server) == 1 && SSL_session_reused(server));
     CHECK(SSL_get_early_data_status(client) == SSL_EARLY_DATA_ACCEPTED);
     CHECK(SSL_get_early_data_status(server) == SSL_EARLY_DATA_ACCEPTED);
+    if (alpn) {
+        // The same ticket must not authorize early data after the listener
+        // stops selecting the original protocol.
+        copy_wire(server, client);
+        CHECK(SSL_read(client, buffer, sizeof(buffer)) < 0 && wants_io(client, -1));
+        ticket = take_ticket(client, 1024);
+        SSL_free(client);
+        SSL_free(server);
+        SSL_CTX_set_alpn_select_cb(servers, NULL, NULL);
+        client = ticket_client(clients, ticket);
+        server = SSL_new(servers);
+        CHECK(server);
+        SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+        SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+        send_early(client, "bad", 3);
+        copy_wire(client, server);
+        CHECK(SSL_read_early_data(server, buffer, sizeof(buffer), &n) == SSL_READ_EARLY_DATA_FINISH);
+        CHECK(n == 0);
+        copy_wire(server, client);
+        CHECK(SSL_connect(client) < 0 && SSL_get_error(client, -1) == SSL_ERROR_SSL);
+        ERR_clear_error();
+    }
     SSL_free(client);
     SSL_free(server);
     SSL_CTX_free(clients);
     SSL_CTX_free(servers);
-    printf("English SSL %s memory BIO ticket ownership, identity and cipher binding and 0-RTT passed\n", suite);
+    printf("English SSL %s %s memory BIO ticket binding and 0-RTT passed\n", suite, alpn ? "ALPN" : "default");
 }
 
 static void receive_early(SSL *ssl, const char *expected) {
@@ -1047,10 +1092,12 @@ static void ticket_http(SSL *ssl, int server, int reused) {
     }
 }
 
-static void ssl_session_network(int port, const char *group, int early, const char *suite) {
+static void ssl_session_network(int port, const char *group, int early, const char *suite, int alpn) {
     int server = !port, listener = server ? open_loopback(0) : -1;
     CHECK(!server || listener >= 0);
     SSL_CTX *ctx = ticket_context(server, group, suite);
+    if (alpn && server) SSL_CTX_set_alpn_select_cb(ctx, select_protocol, NULL);
+    if (alpn && !server) CHECK(!SSL_CTX_set_alpn_protos(ctx, offers, sizeof(offers)-1));
     SSL_SESSION *session = NULL;
     int rounds = server ? 4 : early ? 2 : 3;
     for (int round = 0; round < rounds; round++) {
@@ -1078,6 +1125,10 @@ static void ssl_session_network(int port, const char *group, int early, const ch
                     group, server ? "server" : "client", round, result, SSL_session_reused(ssl));
         CHECK(result == 1 && SSL_session_reused(ssl) == reused);
         CHECK(!strcmp(SSL_get_cipher_name(ssl), suite));
+        const unsigned char *protocol;
+        unsigned int protocol_size;
+        SSL_get0_alpn_selected(ssl, &protocol, &protocol_size);
+        CHECK(alpn ? protocol_size == 8 && !memcmp(protocol, "http/1.1", 8) : !protocol_size);
         CHECK(SSL_get_early_data_status(ssl) == expected);
         CHECK(!strcmp(SSL_get0_group_name(ssl), server && round == 3 ? "X25519" : group));
         if (!server) {
@@ -1101,7 +1152,7 @@ static void ssl_session_network(int port, const char *group, int early, const ch
     SSL_SESSION_free(session);
     SSL_CTX_free(ctx);
     if (server) close_loopback(listener);
-    printf("English SSL %s %s %s %s with OpenSSL passed\n", suite, group, server ? "server" : "client",
+    printf("English SSL %s %s %s %s %s with OpenSSL passed\n", suite, group, alpn ? "ALPN" : "default", server ? "server" : "client",
            server || early ? "0-RTT" : "session resumption");
 }
 #endif
@@ -1122,7 +1173,8 @@ int main(int argc, char **argv) {
         tls12_native_test();
         kem_native_test();
         for (size_t i = 0; i < sizeof(ticket_suites) / sizeof(ticket_suites[0]); i++)
-            session_memory_test(ticket_suites[i]);
+            for (int alpn = 0; alpn <= 1; ++alpn)
+                session_memory_test(ticket_suites[i], alpn);
         mldsa_native_test();
 #endif
         puts("TLS 1.2 memory BIO, hostname verification and shutdown tests passed");
@@ -1150,19 +1202,19 @@ int main(int argc, char **argv) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
 #ifdef BHASH_OPENSSL_SSL_H
-    } else if (argc == 4 && !strncmp(argv[2], "ssl-early-", 10)) {
+    } else if ((argc == 4 || argc == 5) && !strncmp(argv[2], "ssl-early-", 10)) {
         CHECK(atoi(argv[1]) > 0);
-        ssl_session_network(atoi(argv[1]), argv[2] + 10, 1, argv[3]);
-    } else if (argc == 4 && !strncmp(argv[2], "ssl-session-", 12)) {
-        ssl_session_network(atoi(argv[1]), argv[2] + 12, 0, argv[3]);
+        ssl_session_network(atoi(argv[1]), argv[2] + 10, 1, argv[3], argc == 5);
+    } else if ((argc == 4 || argc == 5) && !strncmp(argv[2], "ssl-session-", 12)) {
+        ssl_session_network(atoi(argv[1]), argv[2] + 12, 0, argv[3], argc == 5);
 #endif
-    } else if (argc == 4 && !strncmp(argv[2], "early-", 6)) {
-        void kem_session_network(int, const char *, int, const char *);
+    } else if ((argc == 4 || argc == 5) && !strncmp(argv[2], "early-", 6)) {
+        void kem_session_network(int, const char *, int, const char *, int);
         CHECK(atoi(argv[1]) > 0);
-        kem_session_network(atoi(argv[1]), argv[2] + 6, 1, argv[3]);
-    } else if (argc == 4 && !strncmp(argv[2], "session-", 8)) {
-        void kem_session_network(int, const char *, int, const char *);
-        kem_session_network(atoi(argv[1]), argv[2] + 8, 0, argv[3]);
+        kem_session_network(atoi(argv[1]), argv[2] + 6, 1, argv[3], argc == 5);
+    } else if ((argc == 4 || argc == 5) && !strncmp(argv[2], "session-", 8)) {
+        void kem_session_network(int, const char *, int, const char *, int);
+        kem_session_network(atoi(argv[1]), argv[2] + 8, 0, argv[3], argc == 5);
     } else if (argc == 3 && !strncmp(argv[2], "multi-", 6)) {
         kem_network(atoi(argv[1]), argv[2] + 6, MULTIPLE_SHARES);
     } else if (argc == 3 && !strcmp(argv[2], "tuple")) {

@@ -224,17 +224,19 @@ bhash_tls13 bhash_tls13_new_ex(uintptr_t psk, uintptr_t identity, int64_t identi
  * contain up to 1024 bytes. Clients may pass (0, 0) to omit the offer.
  * The server selects its first common protocol and sends alert 120 if the
  * lists have no overlap. A missing offer or an unconfigured server leaves
- * ALPN unset. ALPN connections use full handshakes without session tickets.
+ * ALPN unset. X.509 tickets bind the selected protocol and reoffer it
+ * on resumption. An unselected protocol is omitted from the resumed offer.
  */
 bhash_tls13 bhash_tls13_new_alpn(uintptr_t psk, uintptr_t identity, int64_t identity_length,
                                 uintptr_t entropy, bhash_bio input, bhash_bio output,
                                 int64_t options, uintptr_t protocols, int64_t length);
 /* Configure a server once before its first step. Returns 1 on success, 0
- * for invalid input, a wrong phase or a conflicting resumption setting. */
+ * for invalid input, a wrong phase or repeated configuration. */
 int64_t bhash_tls13_server_set_alpn(bhash_tls13 server, uintptr_t protocols, int64_t length);
-/* After the handshake, copy the selected name without a length byte or NUL.
+/* After the handshake or server acceptance of early data, copy the selected
+ * name without a length byte or NUL.
  * Pass (0, 0) to query the length. Returns zero if unset, or -1 for an
- * incomplete handshake, invalid handle or insufficient output space. */
+ * pending negotiation, invalid handle or insufficient output space. */
 int64_t bhash_tls13_get_alpn(bhash_tls13 connection, uintptr_t dest, int64_t capacity);
 /*
  * Starts a server waiting for ClientHello. Supply a 32-byte external PSK,
@@ -892,6 +894,10 @@ bhash_tls13 bhash_tls13_new_x509_shares(uintptr_t file, uintptr_t directory,
 bhash_tls13 bhash_tls13_new_x509_mlkem_ex(uintptr_t file, uintptr_t directory,
     uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output,
     int64_t group, int64_t options);
+/* As above, with a copied ALPN wire list. */
+bhash_tls13 bhash_tls13_new_x509_mlkem_alpn(uintptr_t file, uintptr_t directory,
+    uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output,
+    int64_t group, int64_t options, uintptr_t protocols, int64_t length);
 bhash_tls13 bhash_tls13_new_x509_mlkem512(uintptr_t file, uintptr_t directory,
     uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output);
 int64_t bhash_tls13_server_use_mlkem512(bhash_tls13 server);
