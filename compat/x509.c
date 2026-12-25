@@ -23,7 +23,7 @@ X509 *d2i_X509(X509 **out, const unsigned char **data, long length) {
     size_t contents;
     if (!field(&end, *data + length, 48, &contents)) goto invalid;
     size_t size = (size_t)(end - *data);
-    uint64_t view[20];
+    uint64_t view[20] = {0};
     if (!bhash_compat_cert((uintptr_t)view, (uintptr_t)*data, size)) goto invalid;
     X509 *cert = malloc(sizeof(*cert) + size);
     if (!cert) {
@@ -36,6 +36,8 @@ X509 *d2i_X509(X509 **out, const unsigned char **data, long length) {
     memcpy(cert->der, *data, size);
     cert->issuer = (X509_NAME){cert->der + (view[6] - view[0]), view[7]};
     cert->subject = (X509_NAME){cert->der + (view[8] - view[0]), view[9]};
+    cert->extensions = view[18] ? cert->der + (view[18] - view[0]) : NULL;
+    cert->extensions_end = view[19] ? cert->der + (view[19] - view[0]) : NULL;
     *data = end;
     if (out) {
         X509_free(*out);
@@ -127,6 +129,8 @@ int X509_check_private_key(const X509 *cert, const EVP_PKEY *key) {
 
 const char *X509_verify_cert_error_string(long error) {
     if (error == X509_V_OK) return "ok";
+    if (error == X509_V_ERR_HOSTNAME_MISMATCH) return "hostname mismatch";
+    if (error == X509_V_ERR_IP_ADDRESS_MISMATCH) return "IP address mismatch";
     if (error == X509_V_ERR_APPLICATION_VERIFICATION) return "application verification failure";
     return "unspecified certificate verification error";
 }

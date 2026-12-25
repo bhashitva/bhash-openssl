@@ -7,6 +7,7 @@ extern "C" {
 
 #include <openssl/crypto.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #include <openssl/err.h>
 
 #define TLS1_3_VERSION 0x0304
@@ -82,6 +83,9 @@ BIO *SSL_get_wbio(const SSL *ssl);
 int SSL_set_fd(SSL *ssl, int fd);
 int SSL_get_fd(const SSL *ssl);
 int SSL_set1_host(SSL *ssl, const char *name);
+X509_VERIFY_PARAM *SSL_get0_param(SSL *ssl);
+void SSL_set_hostflags(SSL *ssl, unsigned int flags);
+const char *SSL_get0_peername(SSL *ssl);
 int SSL_set_tlsext_host_name(SSL *ssl, const char *name);
 const char *SSL_get_servername(const SSL *ssl, int type);
 int SSL_get_servername_type(const SSL *ssl);

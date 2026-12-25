@@ -12,7 +12,7 @@
 int64_t bhash_compat_file(uintptr_t path, uintptr_t dest, int64_t capacity);
 uintptr_t bhash_compat_bio_data(bhash_bio bio);
 int64_t bhash_compat_trust(uintptr_t file, uintptr_t directory);
-bhash_tls13 bhash_compat_client(uintptr_t file, uintptr_t directory, uintptr_t host,
+bhash_tls13 bhash_compat_client(uintptr_t file, uintptr_t directory, uintptr_t reference,
     bhash_bio input, bhash_bio output, uintptr_t protocols, int64_t length, uintptr_t presentation);
 bhash_tls13 bhash_compat_server(bhash_bio input, bhash_bio output, int64_t cipher,
     uintptr_t sni, uintptr_t alpn, uintptr_t context);
@@ -20,6 +20,10 @@ int64_t bhash_compat_server_identity(bhash_tls13 tls, uintptr_t chain, int64_t c
     uintptr_t key, int64_t length);
 int64_t bhash_compat_tls_info(bhash_tls13 tls, uintptr_t dest);
 int64_t bhash_compat_cert(uintptr_t view, uintptr_t der, int64_t length);
+int64_t bhash_compat_ip(uintptr_t text, int64_t length, uintptr_t out);
+int64_t bhash_compat_dns(uintptr_t name, int64_t length);
+int64_t bhash_compat_san(uintptr_t extensions, uintptr_t end, uintptr_t name, int64_t length,
+    int64_t type, int64_t no_wildcards, uintptr_t matched);
 int64_t bhash_compat_key_type(uintptr_t der, int64_t length);
 int64_t bhash_compat_check_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
 int64_t bhash_compat_check_client_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
@@ -50,9 +54,19 @@ struct x509_st {
     atomic_uint refs;
     long version;
     X509_NAME subject, issuer;
+    const unsigned char *extensions, *extensions_end;
     size_t length;
     unsigned char der[];
 };
+struct X509_VERIFY_PARAM_st {
+    char host[254], peername[254];
+    unsigned char ip[16];
+    size_t ip_length;
+    unsigned int flags;
+    int locked, authenticated;
+};
+#define COMPAT_HOST_FLAGS (X509_CHECK_FLAG_NO_WILDCARDS | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | \
+                           X509_CHECK_FLAG_NEVER_CHECK_SUBJECT)
 struct evp_pkey_st {
     atomic_uint refs;
     int type;

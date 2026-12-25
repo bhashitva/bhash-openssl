@@ -1086,6 +1086,13 @@ try {
     Get-Content sni-server.pem,cms-sign-issuer.pem | Set-Content -Encoding ascii compat-site.pem
     Copy-Item cms-recipient.key compat-site.key
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-site.sha256','sni-server.der')
+    Get-Content server.ext | ForEach-Object {
+        $_ -replace 'DNS:server.example.test','DNS:*.api.example.test,DNS:192.0.2.7,IP:127.0.0.1,IP:2001:db8::1'
+    } | Set-Content -Encoding ascii compat-san.ext
+    Invoke-Checked $OpenSsl @('x509','-req','-in','tls.csr','-CA','cms-sign-issuer.pem','-CAkey','cms-sign-issuer.key',
+        '-set_serial','34','-extfile','compat-san.ext','-sha256','-days','1','-out','compat-san.pem')
+    Invoke-Checked $OpenSsl @('x509','-in','compat-san.pem','-outform','DER','-out','compat-san.der')
+    Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-san.sha256','compat-san.der')
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-client.sha256','tls-client.der')
     Copy-Item tls-server.der compat-leaf.der
     foreach ($digest in 'sha256','sha384','sha512') {
@@ -1098,6 +1105,14 @@ try {
     $referenceServer = Start-Process @launch
     Wait-OpenSslListener $referenceServer $port
     Invoke-Checked $compat @("$port")
+    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+    $referenceServer.WaitForExit()
+    $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
+        '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','compat-san.pem','-key','compat-site.key',
+        '-cert_chain','tls-chain.pem','-alpn','http/1.1')
+    $referenceServer = Start-Process @launch
+    Wait-OpenSslListener $referenceServer $port
+    Invoke-Checked $compat @("$port",'san')
     if (!$referenceServer.HasExited) { $referenceServer.Kill() }
     $referenceServer.WaitForExit()
     $compatPortPath = Join-Path $stage 'compat-port'
