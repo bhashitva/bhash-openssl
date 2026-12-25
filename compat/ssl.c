@@ -33,7 +33,7 @@ struct response_files {
 struct ssl_ctx_st {
     atomic_uint refs;
     const SSL_METHOD *method;
-    int cipher, cipher12, minimum, maximum;
+    int cipher, cipher12, minimum, maximum, group;
     struct verification verify;
     X509_VERIFY_PARAM param;
     X509_STORE store;
@@ -157,6 +157,14 @@ int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *names) {
     }
     if (!mask) return compat_error(BAD_CONFIGURATION);
     ctx->cipher12 = mask == 3 ? 0 : suites[mask + 2].id;
+    return 1;
+}
+
+int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
+    if (!ctx || !groups) return compat_error(BAD_ARGUMENT);
+    if (!strcmp(groups, "X25519")) ctx->group = 29;
+    else if (!strcmp(groups, "X25519MLKEM768")) ctx->group = 4588;
+    else return compat_error(BAD_CONFIGURATION);
     return 1;
 }
 
@@ -796,7 +804,7 @@ static int start(SSL *ssl) {
     ssl->version = ctx->maximum == TLS1_2_VERSION ? TLS1_2_VERSION : TLS1_3_VERSION;
     int cipher = ssl->version == TLS1_2_VERSION ? ctx->cipher12 : ctx->cipher;
     if (ssl->version == TLS1_2_VERSION &&
-        (ssl->status_mode || ctx->offline.count || ctx->staples.count || ctx->status_cb ||
+        (ctx->group == 4588 || ssl->status_mode || ctx->offline.count || ctx->staples.count || ctx->status_cb ||
          (ssl->role == SERVER && mode) || (ssl->role == CLIENT && ctx->key))) return 0;
     int flags = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT | SSL_VERIFY_CLIENT_ONCE;
     if (!ssl->input || !ssl->output || ssl->verify.callback || ssl->role == UNSET ||
@@ -814,7 +822,7 @@ static int start(SSL *ssl) {
             (uintptr_t)param->ip, param->ip_length,
             param->flags & X509_CHECK_FLAG_NO_WILDCARDS,
             (uintptr_t)param->peername, (uintptr_t)&ssl->verify_error, (uintptr_t)ssl->status_mode,
-            (uintptr_t)ssl->version
+            (uintptr_t)ssl->version, (uintptr_t)ctx->group
         };
         uintptr_t presentation[] = {
             ssl->sni ? (uintptr_t)ssl->sni : UINTPTR_MAX,
@@ -833,7 +841,7 @@ static int start(SSL *ssl) {
         if (param->host[0] || param->ip_length) return 0;
         if (!ctx->servername && (!ctx->key || !ctx->count)) return 0;
         ssl->tls = bhash_compat_server(ssl->input->native, ssl->output->native, cipher,
-            (uintptr_t)select_site, (uintptr_t)select_alpn, (uintptr_t)ssl, ssl->version);
+            (uintptr_t)select_site, (uintptr_t)select_alpn, (uintptr_t)ssl, ssl->version, ctx->group);
     }
     if (!ssl->tls) return 0;
     if (!ssl->capture) return !ctx->offline.count && !(param->verify_flags & X509_V_FLAG_CRL_CHECK);

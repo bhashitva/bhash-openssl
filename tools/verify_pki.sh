@@ -372,6 +372,31 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$compat" "$port" san
     kill "$listener"
     wait "$listener" || true
+    # Pin the hybrid group on both sides so X25519 fallback cannot pass.
+    hybrid=(-tls1_3 -groups X25519MLKEM768 -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256)
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+    timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 "${hybrid[@]}" \
+        -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key >hybrid-server.log 2>&1 &
+    listener=$!
+    for ((i=0; i<100; i++)); do
+        if grep -q ACCEPT hybrid-server.log; then break; fi
+        sleep .05
+    done
+    timeout 30 "$compat" "$port" hybrid
+    wait "$listener"
+    timeout 30 "$compat" 0 hybrid >hybrid-port &
+    listener=$!
+    for ((i=0; i<100; i++)); do
+        if [[ -s hybrid-port ]]; then break; fi
+        sleep .05
+    done
+    port=$(head -1 hybrid-port)
+    timeout 30 "$reference" s_client -connect "127.0.0.1:$port" "${hybrid[@]}" -verify_return_error \
+        -CAfile compat-ca.pem -servername server.example.test -verify_hostname server.example.test \
+        -quiet <cli-request >hybrid-reply
+    wait "$listener"
+    grep -q 'OpenSSL compatibility' hybrid-reply
+    cat hybrid-port
     for profile in ec rsa; do
         suite=ECDHE-ECDSA-AES128-GCM-SHA256
         site=server.example.test

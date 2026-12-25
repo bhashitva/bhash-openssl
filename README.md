@@ -47,6 +47,30 @@ Verification callbacks cause the handshake to fail. Use one of the three support
 TLS 1.3 suites or the default suite list. The client ALPN list is limited to
 1024 bytes. The server selects a protocol through `SSL_CTX_set_alpn_select_cb`.
 
+### TLS 1.3 hybrid key exchange
+
+For a certificate-authenticated connection, configure both endpoints with
+`SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768")` before creating their
+`SSL` objects. This selects only the hybrid group. The default is X25519.
+The first ClientHello must carry the full 1216-byte share. The server
+returns a 1120-byte share. Both endpoints feed the ML-KEM-768 secret
+followed by the X25519 secret into the TLS 1.3 key schedule.
+
+Native clients can use `bhash_tls13_new_x509_hybrid` with a CA file or
+directory, expected host and BIOs. For a native X.509 server, call
+`bhash_tls13_server_use_x25519mlkem768` before the first handshake step.
+Check `bhash_tls13_get_group` after completion for the IANA group number
+4588. The hybrid profile covers a full TLS 1.3 handshake with the initial
+key share. It excludes PSK, session resumption, HelloRetryRequest and QUIC.
+
+The ML-KEM and Keccak routines are adapted from
+[bhash-pqc at 9a276cf](https://github.com/bhashitva/bhash-pqc/tree/9a276cf609468c8be716cc066e3ae97de26683e7/src).
+The port uses explicit workspace buffers, OS randomness and secret cleanup.
+The upstream code is a reference implementation. The port has interoperability
+tests and still needs independent timing and secret-handling review before
+deployment. [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) ·
+[Hybrid TLS groups](https://datatracker.ietf.org/doc/html/draft-ietf-tls-ecdhe-mlkem)
+
 ### TLS 1.2 client and server
 
 TLS 1.3 remains the default. Set both protocol bounds to TLS 1.2 before

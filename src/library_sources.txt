@@ -72,3 +72,7 @@ src/quic_send.bhash
 src/quic_frames.bhash
 src/quic_receive.bhash
 src/quic.bhash
+src/mlkem_keccak.bhash
+src/mlkem_poly.bhash
+src/mlkem.bhash
+src/tls_hybrid.bhash
