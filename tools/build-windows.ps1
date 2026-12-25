@@ -61,6 +61,9 @@ try {
     ) + $libraries)
     if ($TestDrivers) {
         Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',
+            '-fuse-ld=lld','-Iinclude','tests/quic.c',"$directory/bhashopenssl.lib",'-o',"$directory/quic.exe",
+            '-Xlinker',"/libpath:$SdkLib",'-lkernel32','-lbcrypt','-lws2_32','-ladvapi32','-lcrypt32','-lshell32')
+        Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',
             '-fuse-ld=lld','-Iinclude','tests/dtls12.c',"$directory/bhashopenssl.lib",'-o',"$directory/dtls12.exe",
             '-Xlinker',"/libpath:$SdkLib",'-lkernel32','-lbcrypt','-lws2_32','-ladvapi32','-lcrypt32','-lshell32')
         Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',

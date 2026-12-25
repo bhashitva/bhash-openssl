@@ -20,6 +20,8 @@ bash tools/build_pki.sh
 pki=$PWD/build/bhash-openssl
 compat=$PWD/build/compat
 dtls=$PWD/build/dtls12
+quic=$PWD/build/quic
+quic_reference=$PWD/build/quic-reference
 compat_reference=$PWD/build/compat-reference
 gcm_fixture=$PWD/tests/enc_gcm.b64
 stage=$(mktemp -d)
@@ -290,6 +292,7 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$compat_reference" >compat-reference.log
     timeout 20 "$compat"
     timeout 20 "$dtls"
+    timeout 20 "$quic"
     # Keep stdin open until the UDP peer sends close_notify. A regular file
     # can signal EOF before OpenSSL reads the peer's application record.
     mkfifo dtls-input
@@ -433,6 +436,39 @@ trap 'rm -rf -- "$stage"' EXIT
         cat "$port_file"
     done
     exec 9>&-
+    for profile in ec rsa; do
+        site=server.example.test
+        cert=compat-chain.pem
+        key=compat-key.pem
+        if [[ $profile == rsa ]]; then
+            site=other.example.test
+            cert=compat-site.pem
+            key=compat-site.key
+        fi
+        port_file="quic-reference-$profile"
+        timeout 20 "$quic_reference" "$cert" "$key" >"$port_file" &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if [[ -s "$port_file" ]]; then break; fi
+            sleep .05
+        done
+        timeout 20 "$quic" "$(head -1 "$port_file")" "$profile"
+        wait "$listener"
+        port_file="quic-$profile"
+        timeout 20 "$quic" 0 "$profile" >"$port_file" &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if [[ -s "$port_file" ]]; then break; fi
+            sleep .05
+        done
+        port=$(head -1 "$port_file")
+        printf 'openssl-quic\n' | timeout 20 "$reference" s_client -quic -connect "127.0.0.1:$port" \
+            -alpn bhash-test -groups X25519 -ciphersuites TLS_AES_128_GCM_SHA256 -quiet -ign_eof \
+            -verify_return_error -CAfile compat-ca.pem -servername "$site" -verify_hostname "$site" >quic-reply
+        wait "$listener"
+        grep -q 'bhash-quic' quic-reply
+        cat "$port_file"
+    done
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     suite=TLS_AES_256_GCM_SHA384
     timeout 40 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 2 \

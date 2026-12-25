@@ -69,6 +69,21 @@ $pki = Join-Path $output 'bhash-openssl.exe'
 $peer = Join-Path $output 'peer.exe'
 $smoke = Join-Path $output 'smoke.exe'
 $reference = Join-Path $output 'reference.exe'
+$quic = Join-Path $output 'quic.exe'
+$quicReference = Join-Path $output 'quic-reference.exe'
+Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
+# Link the independent reference listener to the same OpenSSL DLL as the CLI.
+$quicImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
+    'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites',
+    'SSL_new_listener','SSL_set_fd','SSL_listen','SSL_accept_connection','SSL_read','SSL_write',
+    'SSL_stream_conclude','SSL_shutdown','SSL_free')
+$definition = Join-Path $output 'quic-reference.def'
+@("LIBRARY $($sslDll.Name)",'EXPORTS') + $quicImports | Set-Content -Encoding ascii $definition
+$importLibrary = Join-Path $output 'quic-reference.lib'
+Invoke-Checked (Join-Path $LlvmBin 'lld-link.exe') @('/lib','/machine:x64',"/def:$definition","/out:$importLibrary")
+Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
+    '-Wall','-Wextra','-Werror','-fuse-ld=lld',(Join-Path $PSScriptRoot '../tests/quic_reference.c'),
+    $importLibrary,'-lws2_32','-o',$quicReference)
 $referenceServer = $null
 $ocspServer = $null
 $nativeClient = $null
@@ -1126,6 +1141,7 @@ try {
     Invoke-Checked $compat @()
     $dtls = Join-Path $output 'dtls12.exe'
     Invoke-Checked $dtls @()
+    Invoke-Checked $quic @()
     [IO.File]::WriteAllText((Join-Path $stage 'dtls-input'), "openssl-dtls`n")
     $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
         '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','tls-server.pem','-key','server.key',
@@ -1223,6 +1239,43 @@ try {
             Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'bhash-dtls') `
                 "DTLS 1.2 $profile server failed. $(Get-Content dtls-client.err)"
             Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'DTLS 1.2 server failed.'
+            Get-Content $portPath
+        } finally {
+            if (!$native.Process.HasExited) { $native.Process.Kill() }
+        }
+    }
+    foreach ($profile in 'ec','rsa') {
+        $site = 'server.example.test'
+        $identity = @('compat-chain.pem','compat-key.pem')
+        if ($profile -eq 'rsa') {
+            $site = 'other.example.test'
+            $identity = @('compat-site.pem','compat-site.key')
+        }
+        $portPath = Join-Path $stage "quic-reference-$profile"
+        $referenceServer = Start-Process -FilePath $quicReference -WorkingDirectory $stage -WindowStyle Hidden `
+            -ArgumentList $identity -PassThru -RedirectStandardOutput $portPath `
+            -RedirectStandardError (Join-Path $stage 'quic-reference.err')
+        try {
+            $udpPort = 0
+            for ($i = 0; $i -lt 100 -and !$udpPort -and !$referenceServer.HasExited; $i++) {
+                if (Test-Path $portPath) { [void][int]::TryParse((Get-Content $portPath -Raw),[ref]$udpPort) }
+                if (!$udpPort) { Start-Sleep -Milliseconds 25 }
+            }
+            Assert-Condition ($udpPort -gt 0) "OpenSSL QUIC listener failed. $(Get-Content quic-reference.err)"
+            Invoke-Checked $quic @("$udpPort",$profile)
+            Assert-Condition ($referenceServer.WaitForExit(10000) -and $referenceServer.ExitCode -eq 0) 'OpenSSL QUIC server failure'
+        } finally {
+            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+        }
+        $portPath = Join-Path $stage "quic-$profile"
+        $native = Start-BhashListener $quic $stage $portPath $profile
+        try {
+            $reply = 'openssl-quic' | & $OpenSsl s_client -quic -connect "127.0.0.1:$($native.Port)" `
+                -alpn bhash-test -groups X25519 -ciphersuites TLS_AES_128_GCM_SHA256 -quiet -ign_eof `
+                -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site 2>quic-client.err
+            Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'bhash-quic') `
+                "QUIC $profile server failed. $(Get-Content quic-client.err)"
+            Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'QUIC server failure'
             Get-Content $portPath
         } finally {
             if (!$native.Process.HasExited) { $native.Process.Kill() }

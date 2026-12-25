@@ -110,6 +110,36 @@ up to 2048 bytes. It covers full server-authenticated handshakes through
 the native API. See the [UDP driver](tests/dtls12.c) and
 [DTLS 1.2 specification](https://www.rfc-editor.org/rfc/rfc6347.html).
 
+## QUIC v1 client and server
+
+The native `bhash_quic_*` API uses TLS 1.3 with X25519 and
+`TLS_AES_128_GCM_SHA256`. Both endpoints require the same application
+protocol name for ALPN. The client verifies the certificate chain and DNS
+name or IP SAN. The server accepts the same DER credentials as TLS 1.2.
+
+1. Create a client or server with `bhash_quic_client_new` or
+   `bhash_quic_server_new`. Supply a single ALPN name as raw bytes.
+2. Route UDP datagrams for one peer to `bhash_quic_receive`. Drain
+   `bhash_quic_next` into a 1200-byte buffer after creation, input, writes
+   and timer updates. Send each positive result as one datagram. Supply
+   elapsed monotonic milliseconds to `bhash_quic_timeout`.
+3. When `bhash_quic_status` returns 1, the client can open stream 0 with
+   `bhash_quic_write`. The server can reply after receiving stream data.
+   Use `bhash_quic_read` for ordered bytes and `bhash_quic_finish` to send
+   FIN. A read result of -2 indicates the peer's FIN.
+4. Queue `bhash_quic_close`, drain the final datagram and release the
+   association with `bhash_quic_free`. The application owns the UDP socket.
+
+This profile targets a single fixed path and one client-initiated
+bidirectional stream with 32 KiB per direction. It supports full handshakes,
+bounded reassembly, retransmission and client-side Retry. Migration, key updates, 0-RTT,
+multiple streams and general-purpose congestion control are outside the
+current scope. See the [UDP driver](tests/quic.c) and
+[OpenSSL server test](tests/quic_reference.c).
+
+[QUIC transport](https://www.rfc-editor.org/rfc/rfc9000.html) ·
+[TLS for QUIC](https://www.rfc-editor.org/rfc/rfc9001.html)
+
 ### DNS and IP SAN verification with the English API
 
 Use `SSL_set1_host(ssl, "api.example.test")` for a DNS name or pass an IPv4
