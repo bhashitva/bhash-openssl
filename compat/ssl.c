@@ -165,6 +165,7 @@ int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
     if (!strcmp(groups, "X25519")) ctx->group = 29;
     else if (!strcmp(groups, "X25519MLKEM768")) ctx->group = BHASH_TLS13_X25519MLKEM768;
     else if (!strcmp(groups, "SecP256r1MLKEM768")) ctx->group = BHASH_TLS13_SECP256R1MLKEM768;
+    else if (!strcmp(groups, "SecP384r1MLKEM1024")) ctx->group = BHASH_TLS13_SECP384R1MLKEM1024;
     else return compat_error(BAD_CONFIGURATION);
     return 1;
 }
@@ -806,6 +807,7 @@ static int start(SSL *ssl) {
     int cipher = ssl->version == TLS1_2_VERSION ? ctx->cipher12 : ctx->cipher;
     if (ssl->version == TLS1_2_VERSION &&
         (ctx->group == BHASH_TLS13_X25519MLKEM768 || ctx->group == BHASH_TLS13_SECP256R1MLKEM768 ||
+         ctx->group == BHASH_TLS13_SECP384R1MLKEM1024 ||
          ssl->status_mode || ctx->offline.count || ctx->staples.count || ctx->status_cb ||
          (ssl->role == SERVER && mode) || (ssl->role == CLIENT && ctx->key))) return 0;
     int flags = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT | SSL_VERIFY_CLIENT_ONCE;

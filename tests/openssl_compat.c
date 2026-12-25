@@ -842,8 +842,12 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
-    } else if (argc == 3 && (!strcmp(argv[2], "hybrid") || !strcmp(argv[2], "p256hybrid"))) {
-        hybrid_network(atoi(argv[1]), !strcmp(argv[2], "hybrid") ? "X25519MLKEM768" : "SecP256r1MLKEM768");
+    } else if (argc == 3 && !strcmp(argv[2], "hybrid")) {
+        hybrid_network(atoi(argv[1]), "X25519MLKEM768");
+    } else if (argc == 3 && !strcmp(argv[2], "p256hybrid")) {
+        hybrid_network(atoi(argv[1]), "SecP256r1MLKEM768");
+    } else if (argc == 3 && !strcmp(argv[2], "p384hybrid")) {
+        hybrid_network(atoi(argv[1]), "SecP384r1MLKEM1024");
     } else if (argc == 3 && (!strcmp(argv[2], "mldsa44") || !strcmp(argv[2], "mldsa65") || !strcmp(argv[2], "mldsa87"))) {
         mldsa_network(atoi(argv[1]), argv[2]);
     } else if (argc == 3 && !strcmp(argv[2], "san")) {

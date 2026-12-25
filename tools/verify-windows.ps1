@@ -1189,8 +1189,12 @@ try {
         if (!$referenceServer.HasExited) { $referenceServer.Kill() }
         $referenceServer.WaitForExit()
     }
-    foreach ($profile in 'hybrid','p256hybrid') {
-        $group = if ($profile -eq 'p256hybrid') { 'SecP256r1MLKEM768' } else { 'X25519MLKEM768' }
+    foreach ($profile in 'hybrid','p256hybrid','p384hybrid') {
+        $group = switch ($profile) {
+            'hybrid' { 'X25519MLKEM768' }
+            'p256hybrid' { 'SecP256r1MLKEM768' }
+            'p384hybrid' { 'SecP384r1MLKEM1024' }
+        }
         $hybrid = @('-tls1_3','-groups',$group,'-alpn','http/1.1','-ciphersuites','TLS_AES_128_GCM_SHA256')
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert','tls-server.pem',
             '-key','server.key','-cert_chain','tls-chain.pem') + $hybrid

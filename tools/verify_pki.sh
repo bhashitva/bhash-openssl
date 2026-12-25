@@ -393,9 +393,10 @@ trap 'rm -rf -- "$stage"' EXIT
     kill "$listener"
     wait "$listener" || true
     # Pin the hybrid group on both sides so X25519 fallback cannot pass.
-    for profile in hybrid p256hybrid; do
+    for profile in hybrid p256hybrid p384hybrid; do
         group=X25519MLKEM768
         if [[ $profile == p256hybrid ]]; then group=SecP256r1MLKEM768; fi
+        if [[ $profile == p384hybrid ]]; then group=SecP384r1MLKEM1024; fi
         hybrid=(-tls1_3 -groups "$group" -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256)
         port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 "${hybrid[@]}" \
