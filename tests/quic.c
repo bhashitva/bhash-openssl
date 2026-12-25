@@ -76,8 +76,8 @@ static int next(bhash_quic peer, struct packet *packet) {
 
 static int64_t feed(bhash_quic peer, const struct packet *packet) {
     int64_t result = bhash_quic_receive(peer, (uintptr_t)packet->bytes, packet->size);
-    if (result < 0) fprintf(stderr, "QUIC packet 0x%02x length %lld rejected\n",
-                            packet->bytes[0], (long long)packet->size);
+    if (result != 1) fprintf(stderr, "QUIC packet 0x%02x length %lld result %lld\n",
+                             packet->bytes[0], (long long)packet->size, (long long)result);
     return result;
 }
 
@@ -93,9 +93,10 @@ static void memory_test(void) {
     assert(next(client, &packet) && packet.size == 1200);
     assert(!bhash_quic_receive(server, (uintptr_t)packet.bytes, 1199));
     packet.bytes[1199] ^= 1;
-    assert(!feed(server, &packet));
+    assert(!bhash_quic_receive(server, (uintptr_t)packet.bytes, packet.size));
     assert(bhash_quic_timeout(client, 1000) == 1);
-    assert(next(client, &packet) && feed(server, &packet) == 1);
+    assert(next(client, &packet));
+    assert(feed(server, &packet) == 1);
     assert(next(server, &packet) && feed(client, &packet) == 1);
     assert(next(server, &first) && next(server, &second));
     assert(feed(client, &second) == 1 && !bhash_quic_status(client));
