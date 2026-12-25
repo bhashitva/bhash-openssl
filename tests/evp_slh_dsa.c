@@ -4,16 +4,16 @@ struct variant {
     const char *name;
     const char *mixed_case;
     int id;
-    size_t signature_size;
+    size_t seed_size, public_size, private_size, signature_size;
 };
 
-enum { SEED_SIZE = 48, PUBLIC_SIZE = 32, PRIVATE_SIZE = 64, MAX_SIGNATURE_SIZE = 17088 };
+enum { MAX_SEED_SIZE = 72, MAX_PUBLIC_SIZE = 48, MAX_PRIVATE_SIZE = 96, MAX_SIGNATURE_SIZE = 17088 };
 static unsigned char message[16387], context[255];
 
 static EVP_PKEY *seeded_key(const struct variant *v) {
-    unsigned char seed[SEED_SIZE];
-    for (size_t i = 0; i < sizeof(seed); i++) seed[i] = (unsigned char)i;
-    OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_SLH_DSA_SEED, seed, sizeof(seed)),
+    unsigned char seed[MAX_SEED_SIZE];
+    for (size_t i = 0; i < v->seed_size; i++) seed[i] = (unsigned char)i;
+    OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_SLH_DSA_SEED, seed, v->seed_size),
                            OSSL_PARAM_construct_end()};
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, v->name, NULL);
     EVP_PKEY *key = NULL;
@@ -82,12 +82,12 @@ static void rejection_tests(const struct variant *v, EVP_PKEY *public_key, unsig
     EVP_PKEY_CTX_free(ctx);
     ctx = EVP_PKEY_CTX_new_id(v->id, NULL);
     CHECK(ctx && EVP_PKEY_keygen_init(ctx) > 0);
-    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_SLH_DSA_SEED, priv, SEED_SIZE - 1);
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_SLH_DSA_SEED, priv, v->seed_size - 1);
     CHECK(EVP_PKEY_CTX_set_params(ctx, params) <= 0);
     CHECK(EVP_PKEY_fromdata_init(ctx) > 0);
     EVP_PKEY *invalid = NULL;
-    priv[PRIVATE_SIZE - 1] ^= 1;
-    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, priv, PRIVATE_SIZE);
+    priv[v->private_size - 1] ^= 1;
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, priv, v->private_size);
     CHECK(EVP_PKEY_fromdata(ctx, &invalid, EVP_PKEY_KEYPAIR, params) <= 0 && !invalid);
     EVP_PKEY_CTX_free(ctx);
     ERR_clear_error();
@@ -95,14 +95,14 @@ static void rejection_tests(const struct variant *v, EVP_PKEY *public_key, unsig
 #endif
 
 static void generate(const struct variant *v, const char *prefix) {
-    unsigned char pub[PUBLIC_SIZE], priv[PRIVATE_SIZE], sig[MAX_SIGNATURE_SIZE];
+    unsigned char pub[MAX_PUBLIC_SIZE], priv[MAX_PRIVATE_SIZE], sig[MAX_SIGNATURE_SIZE];
     fprintf(stderr, "%s %s seeded key generation\n", prefix, v->name);
     EVP_PKEY *key = seeded_key(v);
-    extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub));
-    extract(key, OSSL_PKEY_PARAM_PRIV_KEY, priv, sizeof(priv));
-    CHECK(!memcmp(priv + PUBLIC_SIZE, pub, sizeof(pub)));
-    fixture(prefix, v->name, "pub", pub, sizeof(pub), 1);
-    fixture(prefix, v->name, "priv", priv, sizeof(priv), 1);
+    extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, v->public_size);
+    extract(key, OSSL_PKEY_PARAM_PRIV_KEY, priv, v->private_size);
+    CHECK(!memcmp(priv + v->public_size, pub, v->public_size));
+    fixture(prefix, v->name, "pub", pub, v->public_size, 1);
+    fixture(prefix, v->name, "priv", priv, v->private_size, 1);
     fprintf(stderr, "%s %s deterministic signing\n", prefix, v->name);
     sign_message(v, key, sig);
     fixture(prefix, v->name, "sig", sig, v->signature_size, 1);
@@ -111,7 +111,7 @@ static void generate(const struct variant *v, const char *prefix) {
     fprintf(stderr, "%s %s random key generation\n", prefix, v->name);
     key = EVP_PKEY_Q_keygen(NULL, NULL, v->name);
     CHECK(key && EVP_PKEY_is_a(key, v->name));
-    extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub));
+    extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, v->public_size);
     EVP_MD_CTX *md = EVP_MD_CTX_new();
     CHECK(md && EVP_DigestSignInit(md, NULL, NULL, NULL, key) > 0);
     size_t n = v->signature_size;
@@ -119,34 +119,34 @@ static void generate(const struct variant *v, const char *prefix) {
     CHECK(EVP_DigestSign(md, sig, &n, message, 0) > 0 && n == v->signature_size);
     EVP_MD_CTX_free(md);
     EVP_PKEY_free(key);
-    fixture(prefix, v->name, "random-pub", pub, sizeof(pub), 1);
+    fixture(prefix, v->name, "random-pub", pub, v->public_size, 1);
     fixture(prefix, v->name, "empty", sig, v->signature_size, 1);
 }
 
 static void verify(const struct variant *v, const char *peer, const char *local) {
-    unsigned char pub[PUBLIC_SIZE], priv[PRIVATE_SIZE], sig[MAX_SIGNATURE_SIZE], actual[MAX_SIGNATURE_SIZE];
-    fixture(peer, v->name, "pub", pub, sizeof(pub), 0);
-    fixture(peer, v->name, "priv", priv, sizeof(priv), 0);
+    unsigned char pub[MAX_PUBLIC_SIZE], priv[MAX_PRIVATE_SIZE], sig[MAX_SIGNATURE_SIZE], actual[MAX_SIGNATURE_SIZE];
+    fixture(peer, v->name, "pub", pub, v->public_size, 0);
+    fixture(peer, v->name, "priv", priv, v->private_size, 0);
     fixture(peer, v->name, "sig", sig, v->signature_size, 0);
-    fixture(local, v->name, "priv", actual, sizeof(priv), 0);
-    CHECK(!memcmp(priv, actual, sizeof(priv)));
-    fixture(local, v->name, "pub", actual, sizeof(pub), 0);
-    CHECK(!memcmp(pub, actual, sizeof(pub)));
+    fixture(local, v->name, "priv", actual, v->private_size, 0);
+    CHECK(!memcmp(priv, actual, v->private_size));
+    fixture(local, v->name, "pub", actual, v->public_size, 0);
+    CHECK(!memcmp(pub, actual, v->public_size));
     fixture(local, v->name, "sig", actual, v->signature_size, 0);
     CHECK(!memcmp(sig, actual, v->signature_size));
-    EVP_PKEY *key = import_key(v->name, EVP_PKEY_KEYPAIR, OSSL_PKEY_PARAM_PRIV_KEY, priv, sizeof(priv));
-    extract(key, OSSL_PKEY_PARAM_PUB_KEY, actual, sizeof(pub));
-    CHECK(!memcmp(pub, actual, sizeof(pub)));
+    EVP_PKEY *key = import_key(v->name, EVP_PKEY_KEYPAIR, OSSL_PKEY_PARAM_PRIV_KEY, priv, v->private_size);
+    extract(key, OSSL_PKEY_PARAM_PUB_KEY, actual, v->public_size);
+    CHECK(!memcmp(pub, actual, v->public_size));
     EVP_PKEY_free(key);
-    key = import_key(v->name, EVP_PKEY_PUBLIC_KEY, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub));
+    key = import_key(v->name, EVP_PKEY_PUBLIC_KEY, OSSL_PKEY_PARAM_PUB_KEY, pub, v->public_size);
     verify_message(v, key, sig);
 #if defined(BHASH_OPENSSL_EVP_H) && !defined(BHASH_REFERENCE)
     rejection_tests(v, key, priv);
 #endif
     EVP_PKEY_free(key);
-    fixture(peer, v->name, "random-pub", pub, sizeof(pub), 0);
+    fixture(peer, v->name, "random-pub", pub, v->public_size, 0);
     fixture(peer, v->name, "empty", sig, v->signature_size, 0);
-    key = import_key(v->name, EVP_PKEY_PUBLIC_KEY, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub));
+    key = import_key(v->name, EVP_PKEY_PUBLIC_KEY, OSSL_PKEY_PARAM_PUB_KEY, pub, v->public_size);
     EVP_MD_CTX *md = EVP_MD_CTX_new();
     CHECK(md && EVP_DigestVerifyInit(md, NULL, NULL, NULL, key) > 0);
     CHECK(EVP_DigestVerify(md, sig, v->signature_size, message, 0) == 1);
@@ -159,8 +159,9 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof(message); i++) message[i] = (unsigned char)i;
     for (size_t i = 0; i < sizeof(context); i++) context[i] = (unsigned char)(255 - i);
     static const struct variant variants[] = {
-        {"SLH-DSA-SHA2-128s", "slh-dsa-sha2-128S", EVP_PKEY_SLH_DSA_SHA2_128S, 7856},
-        {"SLH-DSA-SHA2-128f", "slh-dsa-sha2-128F", EVP_PKEY_SLH_DSA_SHA2_128F, 17088}
+        {"SLH-DSA-SHA2-128s", "slh-dsa-sha2-128S", EVP_PKEY_SLH_DSA_SHA2_128S, 48, 32, 64, 7856},
+        {"SLH-DSA-SHA2-128f", "slh-dsa-sha2-128F", EVP_PKEY_SLH_DSA_SHA2_128F, 48, 32, 64, 17088},
+        {"SLH-DSA-SHA2-192s", "slh-dsa-sha2-192S", EVP_PKEY_SLH_DSA_SHA2_192S, 72, 48, 96, 16224}
     };
     for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
         if (argc == 3 && !strcmp(argv[1], "generate")) generate(&variants[i], argv[2]);
