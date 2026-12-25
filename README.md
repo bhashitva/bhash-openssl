@@ -140,8 +140,11 @@ compares seeded keys and deterministic signatures byte for byte with OpenSSL
 For a certificate-authenticated connection, call
 `SSL_CTX_set1_groups_list(ctx, "SecP384r1MLKEM1024")` or select one of
 the other groups below on both endpoints before creating their `SSL` objects.
-The default is X25519. The selected ML-KEM group must appear in the first
-ClientHello with a complete key share.
+The default is X25519. A single ML-KEM group sends its share immediately.
+A client can use `SSL_CTX_set1_groups_list(ctx, "X25519:MLKEM768")` to
+advertise both groups and send only the X25519 share. The same pattern
+works for all six groups. A server configured for the ML-KEM group
+requests its share with HelloRetryRequest.
 
 | Group | Client share | Server share | Shared secret order |
 | --- | ---: | ---: | --- |
@@ -168,8 +171,11 @@ handshake step. For X25519, use `bhash_tls13_new_x509_hybrid` and
 file or directory, expected host and BIOs. Check `bhash_tls13_get_group`
 after completion for the IANA group number.
 
-The ML-KEM profiles cover full TLS 1.3 handshakes with the initial
-key share. They exclude PSK, session resumption, HelloRetryRequest and QUIC.
+Native clients can pass the group ID and `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE`
+to `bhash_tls13_new_x509_mlkem_ex` to advertise that group with an empty
+first key share list. With zero options the client sends its share immediately.
+Both endpoints support one HelloRetryRequest, including stateless cookies.
+The ML-KEM profiles exclude PSK, session resumption and QUIC.
 
 The ML-KEM-768 and Keccak routines are adapted from
 [bhash-pqc at 9a276cf](https://github.com/bhashitva/bhash-pqc/tree/9a276cf609468c8be716cc066e3ae97de26683e7/src).
@@ -841,11 +847,12 @@ resumption state without the private key.
 ### Client HelloRetryRequest
 
 The client handles one retry, including a server cookie, with its existing
-TLS 1.3 cipher suite and X25519 group. The default constructors send an
+TLS 1.3 cipher suite and configured group. The default constructors send an
 X25519 share immediately. To defer it, pass
 `BHASH_TLS13_CLIENT_DEFER_KEY_SHARE` to `bhash_tls13_new_ex`,
-`bhash_tls13_new_x509_ex`, or `bhash_tls13_resume_ex`. An empty first
-`key_share` lets the server request X25519 in its retry. The client echoes
+`bhash_tls13_new_x509_ex`, or `bhash_tls13_resume_ex`. For ML-KEM, use
+`bhash_tls13_new_x509_mlkem_ex` with the group ID and the same flag. An empty first
+`key_share` lets the server request the advertised group in its retry. The client echoes
 the cookie, updates the transcript and any PSK binder, and sends the second
 ClientHello in one TLS record.
 
@@ -980,8 +987,8 @@ for single-site servers.
 
 ### Server HelloRetryRequest
 
-If the client supports X25519 and offers a `key_share` extension without an
-X25519 share, the server sends one HelloRetryRequest asking for that share.
+If the client advertises the configured group but omits its share from
+`key_share`, the server sends one HelloRetryRequest asking for that share.
 Continue to drain the output BIO and feed the second ClientHello through
 `bhash_tls13_step` using the same connection. The retry uses the TLS 1.3
 synthetic `message_hash` transcript for certificate authentication,

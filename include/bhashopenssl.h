@@ -871,6 +871,11 @@ void bhash_tls13_free(bhash_tls13 connection);
  * before its first step. Both endpoints require the selected group in the
  * first hello. The group getter returns the IANA code after the handshake
  * or zero until completion. */
+/* Select any of the six ML-KEM groups. Options are zero or
+ * BHASH_TLS13_CLIENT_DEFER_KEY_SHARE for an empty first key_share. */
+bhash_tls13 bhash_tls13_new_x509_mlkem_ex(uintptr_t file, uintptr_t directory,
+    uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output,
+    int64_t group, int64_t options);
 bhash_tls13 bhash_tls13_new_x509_mlkem512(uintptr_t file, uintptr_t directory,
     uintptr_t host, int64_t host_length, bhash_bio input, bhash_bio output);
 int64_t bhash_tls13_server_use_mlkem512(bhash_tls13 server);
