@@ -873,6 +873,152 @@ static void mldsa_test(const char *profile) {
     BIO_free(view);
 #endif
 }
+#ifdef BHASH_OPENSSL_SSL_H
+static SSL_CTX *ticket_context(int server, const char *group) {
+    SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+    CHECK(ctx && SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
+    CHECK(SSL_CTX_set_ciphersuites(ctx, "TLS_CHACHA20_POLY1305_SHA256"));
+    CHECK(SSL_CTX_set1_groups_list(ctx, group));
+    if (server) {
+        CHECK(SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
+        CHECK(SSL_CTX_use_PrivateKey_file(ctx, "compat-key.pem", SSL_FILETYPE_PEM));
+        CHECK(!SSL_CTX_set_max_early_data(ctx, 65537));
+        ERR_clear_error();
+        CHECK(SSL_CTX_set_max_early_data(ctx, 1024) && SSL_CTX_get_max_early_data(ctx) == 1024);
+    } else {
+        CHECK(SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    }
+    return ctx;
+}
+
+static SSL *ticket_client(SSL_CTX *ctx, SSL_SESSION *session) {
+    SSL *ssl = SSL_new(ctx);
+    CHECK(ssl && SSL_set1_host(ssl, host) && SSL_set_tlsext_host_name(ssl, host));
+    if (session) {
+        CHECK(SSL_set_session(ssl, session) && SSL_get0_session(ssl) == session);
+        SSL_SESSION_free(session);
+    }
+    return ssl;
+}
+
+static SSL_SESSION *take_ticket(SSL *ssl, uint32_t limit) {
+    SSL_SESSION *session = SSL_get1_session(ssl);
+    CHECK(session && SSL_SESSION_is_resumable(session));
+    CHECK(SSL_SESSION_get_protocol_version(session) == TLS1_3_VERSION);
+    CHECK(SSL_SESSION_get_max_early_data(session) == limit);
+    CHECK(SSL_SESSION_get0_peer(session) == SSL_get0_peer_certificate(ssl));
+    return session;
+}
+
+static void send_early(SSL *ssl, const char *data, size_t length) {
+    size_t written;
+    int result;
+    do { result = SSL_write_early_data(ssl, data, length, &written); } while (wants_io(ssl, result));
+    CHECK(result && written == length);
+    CHECK(!SSL_SESSION_is_resumable(SSL_get_session(ssl)));
+}
+
+static void receive_early(SSL *ssl, const char *expected) {
+    char buffer[1024];
+    size_t used = 0, n;
+    for (;;) {
+        int result = SSL_read_early_data(ssl, buffer + used, 3, &n);
+        if (result == SSL_READ_EARLY_DATA_ERROR && wants_io(ssl, result)) continue;
+        if (result == SSL_READ_EARLY_DATA_FINISH) {
+            CHECK(n == 0);
+            break;
+        }
+        CHECK(result == SSL_READ_EARLY_DATA_SUCCESS && n && used + n <= strlen(expected));
+        used += n;
+    }
+    CHECK(used == strlen(expected) && !memcmp(buffer, expected, used));
+}
+
+static void ticket_http(SSL *ssl, int server, int reused) {
+    const char *request = "GET / HTTP/1.0\r\n\r\n";
+    const char *reply = "HTTP/1.0 200 OK\r\n\r\nBhash ML-KEM session\n";
+    char buffer[32768];
+    size_t used = 0;
+    int result;
+    if (!server) {
+        do { result = SSL_write(ssl, request, (int)strlen(request)); } while (wants_io(ssl, result));
+        CHECK(result == (int)strlen(request));
+    }
+    for (;;) {
+        CHECK(used < sizeof(buffer)-1);
+        result = SSL_read(ssl, buffer + used, (int)(sizeof(buffer)-1-used));
+        if (wants_io(ssl, result)) continue;
+        CHECK(result > 0);
+        used += (size_t)result;
+        buffer[used] = 0;
+        if (strstr(buffer, server ? "\r\n\r\n" : "</pre></BODY></HTML>")) break;
+    }
+    if (server) {
+        CHECK(!memcmp(buffer, "GET /", 5));
+        do { result = SSL_write(ssl, reply, (int)strlen(reply)); } while (wants_io(ssl, result));
+        CHECK(result == (int)strlen(reply));
+    } else {
+        CHECK(strstr(buffer, reused ? "Reused, TLSv1.3" : "New, TLSv1.3"));
+    }
+}
+
+static void ssl_session_network(int port, const char *group, int early) {
+    int server = !port, listener = server ? open_loopback(0) : -1;
+    CHECK(!server || listener >= 0);
+    SSL_CTX *ctx = ticket_context(server, group);
+    SSL_SESSION *session = NULL;
+    int rounds = server ? 4 : early ? 2 : 3;
+    for (int round = 0; round < rounds; round++) {
+        int fd = server ? accept_loopback(listener) : open_loopback(port);
+        if (server && round == 3) CHECK(SSL_CTX_set1_groups_list(ctx, "X25519"));
+        SSL *ssl = server ? SSL_new(ctx) : ticket_client(ctx, session);
+        session = NULL;
+        CHECK(fd >= 0 && ssl && SSL_set_fd(ssl, fd));
+        int expected = SSL_EARLY_DATA_NOT_SENT;
+        if (server) {
+            CHECK(SSL_get_max_early_data(ssl) == 1024);
+            if (round >= 2) CHECK(SSL_set_max_early_data(ssl, 0));
+            receive_early(ssl, round == 1 ? "openssl-early" : "");
+            if (round == 1) expected = SSL_EARLY_DATA_ACCEPTED;
+            if (round == 2) expected = SSL_EARLY_DATA_REJECTED;
+        } else if (early && round) {
+            send_early(ssl, "bhash-", 6);
+            send_early(ssl, "early", 5);
+            expected = SSL_EARLY_DATA_ACCEPTED;
+        }
+        int result;
+        do { result = server ? SSL_accept(ssl) : SSL_connect(ssl); } while (wants_io(ssl, result));
+        int reused = round != 0 && !(server && round == 3);
+        CHECK(result == 1 && SSL_session_reused(ssl) == reused);
+        CHECK(SSL_get_early_data_status(ssl) == expected);
+        CHECK(!strcmp(SSL_get0_group_name(ssl), server && round == 3 ? "X25519" : group));
+        if (!server) {
+            CHECK(SSL_get_verify_result(ssl) == X509_V_OK && SSL_get0_peer_certificate(ssl));
+            CHECK(!strcmp(SSL_get0_peername(ssl), host));
+        }
+        if (!early) ticket_http(ssl, server, reused);
+        if (!server) {
+            while (!SSL_SESSION_is_resumable(SSL_get_session(ssl))) {
+                char byte;
+                result = SSL_read(ssl, &byte, 1);
+                CHECK(wants_io(ssl, result));
+            }
+            session = take_ticket(ssl, early ? 1024 : 0);
+        }
+        do { result = SSL_shutdown(ssl); } while (wants_io(ssl, result));
+        CHECK(result >= 0);
+        SSL_free(ssl);
+        close_loopback(fd);
+    }
+    SSL_SESSION_free(session);
+    SSL_CTX_free(ctx);
+    if (server) close_loopback(listener);
+    printf("English SSL %s %s %s with OpenSSL passed\n", group, server ? "server" : "client",
+           server || early ? "0-RTT" : "session resumption");
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc == 1) {
         crypto_test();
@@ -914,6 +1060,13 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
+#ifdef BHASH_OPENSSL_SSL_H
+    } else if (argc == 3 && !strncmp(argv[2], "ssl-early-", 10)) {
+        CHECK(atoi(argv[1]) > 0);
+        ssl_session_network(atoi(argv[1]), argv[2] + 10, 1);
+    } else if (argc == 3 && !strncmp(argv[2], "ssl-session-", 12)) {
+        ssl_session_network(atoi(argv[1]), argv[2] + 12, 0);
+#endif
     } else if (argc == 3 && !strncmp(argv[2], "early-", 6)) {
         void kem_session_network(int, const char *, int);
         CHECK(atoi(argv[1]) > 0);

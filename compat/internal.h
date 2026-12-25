@@ -20,6 +20,10 @@ bhash_tls13 bhash_compat_server(bhash_bio input, bhash_bio output, int64_t ciphe
 int64_t bhash_compat_server_identity(bhash_tls13 tls, uintptr_t chain, int64_t count,
     uintptr_t key, int64_t length);
 int64_t bhash_compat_tls_info(bhash_tls13 tls, uintptr_t dest);
+int64_t bhash_compat_session_valid(bhash_tls13_session session);
+bhash_tls13 bhash_compat_resume(bhash_tls13_session session, bhash_bio input, bhash_bio output, int64_t options);
+int64_t bhash_compat_early_pending(bhash_tls13 tls);
+int64_t bhash_compat_reused(bhash_tls13 tls);
 int64_t bhash_compat_cert(uintptr_t view, uintptr_t der, int64_t length);
 int64_t bhash_compat_ip(uintptr_t text, int64_t length, uintptr_t out);
 int64_t bhash_compat_dns(uintptr_t name, int64_t length);

@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 
+#include <stdint.h>
 #include <openssl/crypto.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -24,6 +25,12 @@ extern "C" {
 #define SSL_ERROR_WANT_WRITE 3
 #define SSL_ERROR_SYSCALL 5
 #define SSL_ERROR_ZERO_RETURN 6
+#define SSL_READ_EARLY_DATA_ERROR 0
+#define SSL_READ_EARLY_DATA_SUCCESS 1
+#define SSL_READ_EARLY_DATA_FINISH 2
+#define SSL_EARLY_DATA_NOT_SENT 0
+#define SSL_EARLY_DATA_REJECTED 1
+#define SSL_EARLY_DATA_ACCEPTED 2
 #define SSL_SENT_SHUTDOWN 1
 #define SSL_RECEIVED_SHUTDOWN 2
 #define SSL_TLSEXT_ERR_OK 0
@@ -58,6 +65,24 @@ int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *names);
 int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *suites);
 int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups);
 const char *SSL_get0_group_name(SSL *ssl);
+int SSL_CTX_set_max_early_data(SSL_CTX *ctx, uint32_t limit);
+uint32_t SSL_CTX_get_max_early_data(const SSL_CTX *ctx);
+int SSL_set_max_early_data(SSL *ssl, uint32_t limit);
+uint32_t SSL_get_max_early_data(const SSL *ssl);
+int SSL_write_early_data(SSL *ssl, const void *buf, size_t length, size_t *written);
+int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes);
+int SSL_get_early_data_status(const SSL *ssl);
+SSL_SESSION *SSL_get_session(const SSL *ssl);
+#define SSL_get0_session SSL_get_session
+SSL_SESSION *SSL_get1_session(SSL *ssl);
+int SSL_set_session(SSL *ssl, SSL_SESSION *session);
+int SSL_session_reused(const SSL *ssl);
+int SSL_SESSION_up_ref(SSL_SESSION *session);
+void SSL_SESSION_free(SSL_SESSION *session);
+int SSL_SESSION_is_resumable(const SSL_SESSION *session);
+uint32_t SSL_SESSION_get_max_early_data(const SSL_SESSION *session);
+int SSL_SESSION_get_protocol_version(const SSL_SESSION *session);
+X509 *SSL_SESSION_get0_peer(SSL_SESSION *session);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
 int SSL_CTX_get_verify_mode(const SSL_CTX *ctx);
 void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth);
