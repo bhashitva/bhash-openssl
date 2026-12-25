@@ -1095,6 +1095,7 @@ try {
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-san.sha256','compat-san.der')
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-client.sha256','tls-client.der')
     Copy-Item tls-server.der compat-leaf.der
+    Copy-Item sni-server.der compat-site.der
     Invoke-Checked $OpenSsl @('x509','-in','cms-sign-issuer.pem','-outform','DER','-out','compat-issuer.der')
     Copy-Item sni-ocsp-good.der compat-site.der.ocsp
     Copy-Item cms-ocsp-root.der compat-issuer.der.ocsp
@@ -1123,6 +1124,9 @@ try {
         Invoke-Checked $OpenSsl @('dgst',"-$digest",'-binary','-out',"compat.$digest",'compat-leaf.der')
     }
     Invoke-Checked $compat @()
+    $dtls = Join-Path $output 'dtls12.exe'
+    Invoke-Checked $dtls @()
+    [IO.File]::WriteAllText((Join-Path $stage 'dtls-input'), "openssl-dtls`n")
     $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
         '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','tls-server.pem','-key','server.key',
         '-cert_chain','tls-chain.pem','-alpn','http/1.1','-Verify','2','-verify_return_error','-CAfile','compat-ca.pem')
@@ -1180,6 +1184,45 @@ try {
             Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
                 "TLS 1.2 $profile server failed. $(Get-Content tls12.err)"
             Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'TLS 1.2 server failed.'
+            Get-Content $portPath
+        } finally {
+            if (!$native.Process.HasExited) { $native.Process.Kill() }
+        }
+    }
+    foreach ($profile in 'ec','rsa') {
+        $suite = 'ECDHE-ECDSA-AES128-GCM-SHA256'
+        $site = 'server.example.test'
+        $identity = @('-cert','tls-server.pem','-key','server.key')
+        if ($profile -eq 'rsa') {
+            $suite = 'ECDHE-RSA-AES128-GCM-SHA256'
+            $site = 'other.example.test'
+            $identity = @('-cert','sni-server.pem','-key','cms-recipient.key')
+        }
+        $options = @('-dtls1_2','-cipher',$suite,'-groups','X25519:P-256','-quiet','-ign_eof','-mtu','1200')
+        $udp = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
+        $udpPort = $udp.Client.LocalEndPoint.Port
+        $udp.Dispose()
+        $argsServer = @('s_server','-accept',"127.0.0.1:$udpPort",'-listen','-naccept','1','-cert_chain','tls-chain.pem') +
+            $options + $identity
+        $referenceServer = Start-Process -FilePath $OpenSsl -ArgumentList $argsServer -WorkingDirectory $stage `
+            -WindowStyle Hidden -PassThru -RedirectStandardInput (Join-Path $stage 'dtls-input') `
+            -RedirectStandardOutput (Join-Path $stage 'dtls-server.log') -RedirectStandardError (Join-Path $stage 'dtls-server.err')
+        try {
+            Start-Sleep -Milliseconds 300
+            Invoke-Checked $dtls @("$udpPort",$profile)
+            Assert-Condition ($referenceServer.WaitForExit(10000) -and $referenceServer.ExitCode -eq 0) 'DTLS OpenSSL server failure'
+            Assert-Condition ((Get-Content dtls-server.log -Raw) -match 'bhash-dtls') 'DTLS OpenSSL server payload missing'
+        } finally {
+            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+        }
+        $portPath = Join-Path $stage "dtls-$profile-port"
+        $native = Start-BhashListener $dtls $stage $portPath $profile
+        try {
+            $reply = 'openssl-dtls' | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options `
+                -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site 2>dtls-client.err
+            Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'bhash-dtls') `
+                "DTLS 1.2 $profile server failed. $(Get-Content dtls-client.err)"
+            Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'DTLS 1.2 server failed.'
             Get-Content $portPath
         } finally {
             if (!$native.Process.HasExited) { $native.Process.Kill() }

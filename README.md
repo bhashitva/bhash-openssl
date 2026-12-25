@@ -1,7 +1,7 @@
 # Bhash OpenSSL milestone
 
 The Linux and Windows x86-64 static libraries provide memory and TCP socket BIOs, a generic
-PEM reader, and TLS 1.2 and 1.3 client and server handshakes with encrypted reads and
+PEM reader, and TLS 1.2, TLS 1.3 and DTLS 1.2 client and server handshakes with encrypted reads and
 writes. These features are implemented in Bhash. The C ABI is declared in
 [bhashopenssl.h](include/bhashopenssl.h).
 
@@ -79,6 +79,36 @@ memory BIO data or retrying TCP readiness as for TLS 1.3. Use the matching
 [Extended master secret](https://www.rfc-editor.org/rfc/rfc7627.html) ·
 [AES-GCM](https://www.rfc-editor.org/rfc/rfc5288.html) ·
 [ECDHE](https://www.rfc-editor.org/rfc/rfc8422.html)
+
+## DTLS 1.2 client and server
+
+The native `bhash_dtls12_*` API uses one association per UDP peer. The
+application owns the socket and routes packets from the same peer to that
+handle. The client validates the server chain and DNS or IP SAN. Both roles
+use the TLS 1.2 profile with X25519, AES-128-GCM, extended master secrets
+and RSA-2048 or P-256 server authentication. The server issues a random
+cookie challenge before sending its certificate flight.
+
+1. Create a client with `bhash_dtls12_client_new` or a server with
+   `bhash_dtls12_server_new` using the same credentials as TLS 1.2.
+2. Drain `bhash_dtls12_next` into a 1200-byte buffer until it returns zero.
+   Send each result as one UDP datagram. Start immediately for a client.
+3. Pass each complete packet to `bhash_dtls12_receive` and call
+   `bhash_dtls12_timeout` with elapsed monotonic milliseconds. Drain
+   output again after either call. Lost handshake flights use exponential
+   backoff. The receiver reassembles up to four messages and tracks the
+   last 64 authenticated record numbers.
+4. A positive `bhash_dtls12_status` is the negotiated cipher suite. Use
+   `bhash_dtls12_write` for one application datagram of 1 to 1163 bytes.
+   Drain `bhash_dtls12_read` before feeding another packet. Application
+   delivery follows UDP semantics.
+5. Queue `bhash_dtls12_shutdown`, drain the alert and free the handle with
+   `bhash_dtls12_free`. Release the socket separately.
+
+The profile uses a fixed 1200-byte outbound limit and accepts records of
+up to 2048 bytes. It covers full server-authenticated handshakes through
+the native API. See the [UDP driver](tests/dtls12.c) and
+[DTLS 1.2 specification](https://www.rfc-editor.org/rfc/rfc6347.html).
 
 ### DNS and IP SAN verification with the English API
 

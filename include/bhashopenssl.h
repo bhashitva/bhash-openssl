@@ -12,6 +12,7 @@ typedef uintptr_t bhash_bio;
 typedef uintptr_t bhash_pem;
 typedef uintptr_t bhash_tls13;
 typedef uintptr_t bhash_tls12;
+typedef uintptr_t bhash_dtls12;
 typedef uintptr_t bhash_tls13_session;
 typedef uintptr_t bhash_tls13_server_sessions;
 typedef uintptr_t bhash_tls13_sni_config;
@@ -256,6 +257,35 @@ int64_t bhash_tls12_shutdown(bhash_tls12 connection);
 /* IANA suite number after a successful handshake, zero otherwise. */
 int64_t bhash_tls12_get_cipher(bhash_tls12 connection);
 void bhash_tls12_free(bhash_tls12 connection);
+
+/* DTLS 1.2, one association per UDP peer. The caller owns the socket and
+ * routes only packets from that peer to the handle. Credentials and name
+ * verification use the TLS 1.2 conventions above. */
+bhash_dtls12 bhash_dtls12_client_new(uintptr_t file, uintptr_t directory,
+    uintptr_t host, int64_t host_length);
+bhash_dtls12 bhash_dtls12_server_new(uintptr_t chain, int64_t count,
+    uintptr_t key, int64_t key_length);
+/* Feed one complete datagram. Returns 1 for progress, 0 for discarded
+ * packets (including replays and invalid tags), -1 for failure. */
+int64_t bhash_dtls12_receive(bhash_dtls12 connection, uintptr_t packet, int64_t length);
+/* Drain one outgoing datagram at a time, including immediately after creating
+ * a client. Returns byte count, 0 when drained, -2 for insufficient capacity,
+ * or -1 on failure. A 1200-byte output buffer suffices. */
+int64_t bhash_dtls12_next(bhash_dtls12 connection, uintptr_t dest, int64_t capacity);
+/* Supply elapsed monotonic milliseconds since the previous call. Returns
+ * 1 when a flight is queued for retransmission, 0 otherwise, -1 on failure. */
+int64_t bhash_dtls12_timeout(bhash_dtls12 connection, int64_t elapsed_ms);
+/* 0 during handshake, negotiated IANA cipher suite on success, -1 on failure. */
+int64_t bhash_dtls12_status(bhash_dtls12 connection);
+/* One application datagram per call. Read returns the complete size, 0 if
+ * empty, -2 if the buffer is too small, -3 after peer close_notify, -1 on error.
+ * Drain each received datagram before feeding another. Write queues 1..1163
+ * bytes and returns their count, 0 if busy, -1 for invalid input or state. */
+int64_t bhash_dtls12_read(bhash_dtls12 connection, uintptr_t dest, int64_t capacity);
+int64_t bhash_dtls12_write(bhash_dtls12 connection, uintptr_t source, int64_t count);
+/* Queue close_notify. Returns 1 if queued or already sent, 0 if busy, -1 on error. */
+int64_t bhash_dtls12_shutdown(bhash_dtls12 connection);
+void bhash_dtls12_free(bhash_dtls12 connection);
 
 enum {
     BHASH_TLS13_SNI_ED25519 = 1,
