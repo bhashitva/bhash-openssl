@@ -1095,6 +1095,29 @@ try {
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-san.sha256','compat-san.der')
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-client.sha256','tls-client.der')
     Copy-Item tls-server.der compat-leaf.der
+    Copy-Item sni-ocsp-good.der compat-site.der.ocsp
+    Copy-Item cms-ocsp-root.der compat-issuer.der.ocsp
+    Copy-Item cms-sign-ca-openssl.crl compat-root.crl
+    Copy-Item cms-sign-issuer-openssl.crl compat-issuer.crl
+    foreach ($side in 'server','client') {
+        $serial = (Invoke-Checked $OpenSsl @('x509','-in',"tls-$side.pem",'-noout','-serial')).Trim().Split('=')[1]
+        ("V",$ocspEnd,"",$serial,"unknown","/CN=Windows P-256 $side" -join [char]9) |
+            Set-Content -Encoding ascii cms-ocsp-compat-good.txt
+        ("R",$ocspEnd,$ocspNow,$serial,"unknown","/CN=Windows P-256 $side" -join [char]9) |
+            Set-Content -Encoding ascii cms-ocsp-compat-revoked.txt
+        foreach ($state in 'good','revoked') {
+            $outputName = if ($state -eq 'good') { "compat-$side" } else { "compat-$side-revoked" }
+            Write-OcspResponse "compat-$state" cms-sign-issuer "tls-$side" cms-sign-issuer cms-sign-issuer $outputName @('-ndays','1')
+            Copy-Item "$outputName.der" "$outputName.der.ocsp"
+        }
+        [IO.File]::WriteAllText((Join-Path $stage 'compat-index.txt'), '')
+        @('[ca]','default_ca = issuer','[issuer]','database = compat-index.txt',
+            'certificate = cms-sign-issuer.pem','private_key = cms-sign-issuer.key',
+            'default_md = sha256','default_crl_days = 1') | Set-Content -Encoding ascii compat-crl.cnf
+        Invoke-Checked $OpenSsl @('ca','-config','compat-crl.cnf','-revoke',"tls-$side.pem")
+        $crl = if ($side -eq 'server') { 'compat-server-revoked.crl' } else { 'compat-revoked.crl' }
+        Invoke-Checked $OpenSsl @('ca','-config','compat-crl.cnf','-gencrl','-out',$crl)
+    }
     foreach ($digest in 'sha256','sha384','sha512') {
         Invoke-Checked $OpenSsl @('dgst',"-$digest",'-binary','-out',"compat.$digest",'compat-leaf.der')
     }
@@ -1115,6 +1138,19 @@ try {
     Invoke-Checked $compat @("$port",'san')
     if (!$referenceServer.HasExited) { $referenceServer.Kill() }
     $referenceServer.WaitForExit()
+    foreach ($mode in 'good','absent','revoked','wrong') {
+        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
+            '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','tls-server.pem','-key','server.key',
+            '-cert_chain','tls-chain.pem','-alpn','http/1.1')
+        if ($mode -eq 'good') { $launch.ArgumentList += @('-status_file','compat-server.der.ocsp') }
+        if ($mode -eq 'revoked') { $launch.ArgumentList += @('-status_file','compat-server-revoked.der.ocsp') }
+        if ($mode -eq 'wrong') { $launch.ArgumentList += @('-status_file','compat-site.der.ocsp') }
+        $referenceServer = Start-Process @launch
+        Wait-OpenSslListener $referenceServer $port
+        Invoke-Checked $compat @("$port",'ocsp',$mode)
+        if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+        $referenceServer.WaitForExit()
+    }
     $compatPortPath = Join-Path $stage 'compat-port'
     $nativeServer = Start-Process -FilePath $compat -ArgumentList '0' -WorkingDirectory $stage -PassThru `
         -WindowStyle Hidden -RedirectStandardOutput $compatPortPath -RedirectStandardError (Join-Path $stage 'compat.err')
@@ -1129,16 +1165,23 @@ try {
     Assert-Condition ($compatPort -gt 0) "OpenSSL compatibility server did not start. $(Get-Content compat.err)"
     $compatClient = @('s_client','-connect',"127.0.0.1:$compatPort",'-tls1_3','-verify_return_error',
         '-CAfile','compat-ca.pem','-alpn','h2,http/1.1','-cert','tls-client.pem','-key','client.key',
-        '-cert_chain','tls-chain.pem','-ciphersuites','TLS_AES_128_GCM_SHA256','-quiet')
+        '-cert_chain','tls-chain.pem','-ciphersuites','TLS_AES_128_GCM_SHA256','-ign_eof')
     foreach ($site in 'server.example.test','other.example.test','none') {
-        $name = @('-servername',$site,'-verify_hostname',$site)
+        $name = @('-servername',$site,'-verify_hostname',$site,'-status')
         if ($site -eq 'none') { $name = @('-noservername','-verify_hostname','server.example.test') }
         $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl @compatClient @name 2>compat-client.err
         Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
             "OpenSSL compatibility server failed for $site. $(Get-Content compat.err,compat-client.err)"
+        if ($site -ne 'none') {
+            $certificate = if ($site -eq 'other.example.test') { 'sni-server.pem' } else { 'tls-server.pem' }
+            $serial = (Invoke-Checked $OpenSsl @('x509','-in',$certificate,'-noout','-serial')).Trim().Split('=')[1]
+            $page = $reply -join "`n"
+            Assert-Condition ($page -match 'Cert Status: good' -and $page -match "Serial Number: $serial") `
+                "Wrong OCSP response for $site."
+        }
     }
     $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl @compatClient -servername unknown.example.test 2>compat-alert
-    Assert-Condition ($LASTEXITCODE -ne 0 -and !$reply -and (Get-Content compat-alert -Raw) -match 'unrecognized name') `
+    Assert-Condition ($LASTEXITCODE -ne 0 -and ($reply -join "`n") -notmatch 'OpenSSL compatibility' -and (Get-Content compat-alert -Raw) -match 'unrecognized name') `
         "OpenSSL did not receive the expected unrecognized_name alert. $(Get-Content compat.err,compat-alert)"
     Wait-Success $nativeServer
     Get-Content $compatPortPath

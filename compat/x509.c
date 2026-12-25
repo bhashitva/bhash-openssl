@@ -74,6 +74,64 @@ void X509_free(X509 *cert) {
     if (cert && atomic_fetch_sub(&cert->refs, 1) == 1) free(cert);
 }
 
+X509_CRL *d2i_X509_CRL(X509_CRL **out, const unsigned char **data, long length) {
+    if (!data || !*data || length <= 0) goto invalid;
+    const unsigned char *end = *data;
+    size_t size;
+    const unsigned char *p = field(&end, *data + length, 48, &size);
+    if (!p || end - *data > 120000) goto invalid;
+    if (!field(&p, end, 48, &size) || !field(&p, end, 48, &size)) goto invalid;
+    const unsigned char *signature = field(&p, end, 3, &size);
+    if (!signature || size < 2 || *signature || p != end) goto invalid;
+    size = (size_t)(end - *data);
+    X509_CRL *crl = malloc(sizeof(*crl) + size);
+    if (!crl) {
+        compat_error(NO_MEMORY);
+        return NULL;
+    }
+    atomic_init(&crl->refs, 1);
+    crl->length = size;
+    memcpy(crl->der, *data, size);
+    *data = end;
+    if (out) {
+        X509_CRL_free(*out);
+        *out = crl;
+    }
+    return crl;
+invalid:
+    compat_error(BAD_REVOCATION);
+    return NULL;
+}
+
+void X509_CRL_free(X509_CRL *crl) {
+    if (crl && atomic_fetch_sub(&crl->refs, 1) == 1) free(crl);
+}
+
+X509_CRL *PEM_read_bio_X509_CRL(BIO *bio, X509_CRL **out, pem_password_cb *callback, void *userdata) {
+    (void)callback;
+    (void)userdata;
+    bhash_pem pem = bio ? bhash_pem_read(bio->native) : 0;
+    X509_CRL *crl = NULL;
+    if (pem) {
+        const unsigned char *data = (const unsigned char *)bhash_pem_data(pem);
+        const unsigned char *cursor = data;
+        long length = (long)bhash_pem_length(pem);
+        if (!strcmp((const char *)bhash_pem_name(pem), "X509 CRL"))
+            crl = d2i_X509_CRL(NULL, &cursor, length);
+        if (cursor != data + length) {
+            X509_CRL_free(crl);
+            crl = NULL;
+        }
+        bhash_pem_free(pem);
+    }
+    if (!crl) compat_error(BAD_REVOCATION);
+    else if (out) {
+        X509_CRL_free(*out);
+        *out = crl;
+    }
+    return crl;
+}
+
 long X509_get_version(const X509 *cert) { return cert ? cert->version : -1; }
 X509_NAME *X509_get_subject_name(const X509 *cert) { return cert ? (X509_NAME *)&cert->subject : NULL; }
 X509_NAME *X509_get_issuer_name(const X509 *cert) { return cert ? (X509_NAME *)&cert->issuer : NULL; }
@@ -129,6 +187,10 @@ int X509_check_private_key(const X509 *cert, const EVP_PKEY *key) {
 
 const char *X509_verify_cert_error_string(long error) {
     if (error == X509_V_OK) return "ok";
+    if (error == X509_V_ERR_UNABLE_TO_GET_CRL) return "unable to get certificate CRL";
+    if (error == X509_V_ERR_CERT_REVOKED) return "certificate revoked";
+    if (error == X509_V_ERR_OCSP_VERIFY_NEEDED) return "OCSP response required";
+    if (error == X509_V_ERR_OCSP_VERIFY_FAILED) return "OCSP verification failed";
     if (error == X509_V_ERR_HOSTNAME_MISMATCH) return "hostname mismatch";
     if (error == X509_V_ERR_IP_ADDRESS_MISMATCH) return "IP address mismatch";
     if (error == X509_V_ERR_APPLICATION_VERIFICATION) return "application verification failure";

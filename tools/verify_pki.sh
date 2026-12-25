@@ -219,7 +219,6 @@ trap 'rm -rf -- "$stage"' EXIT
         if "$pki" s_client $invalid; then exit 1; fi
     done
     printf 'GET / HTTP/1.0\r\n\r\n' >cli-request
-    cp cli-server.pem compat-chain.pem
     cp cli-server.key compat-key.pem
     cp cli-ca.pem compat-ca.pem
     cp cli-client.key compat-client.key
@@ -228,7 +227,7 @@ trap 'rm -rf -- "$stage"' EXIT
         -keyout compat-other.key -out compat-other.pem
     "$reference" req -new -newkey rsa:2048 -noenc -subj /CN=Client-Issuer \
         -keyout compat-issuer.key -out compat-issuer.csr
-    printf 'basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign\n' >compat-issuer.ext
+    printf 'basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n' >compat-issuer.ext
     "$reference" x509 -req -in compat-issuer.csr -CA cli-ca.pem -CAkey cli-ca.key -days 1 -sha256 \
         -extfile compat-issuer.ext -out compat-issuer.pem
     "$reference" x509 -req -in cli-client.csr -CA compat-issuer.pem -CAkey compat-issuer.key -days 1 -sha256 \
@@ -249,7 +248,40 @@ trap 'rm -rf -- "$stage"' EXIT
         -extfile compat-san.ext -out compat-san.pem
     "$reference" x509 -in compat-san.pem -outform DER -out compat-san.der
     "$reference" dgst -sha256 -binary -out compat-san.sha256 compat-san.der
-    "$reference" x509 -in cli-server.pem -outform DER -out compat-leaf.der
+    sed 's/clientAuth/serverAuth/' cli.ext >compat-server.ext
+    "$reference" x509 -req -in cli-server.csr -CA compat-issuer.pem -CAkey compat-issuer.key -days 1 -sha256 \
+        -extfile compat-server.ext -out compat-server.pem
+    cat compat-server.pem compat-issuer.pem >compat-chain.pem
+    "$reference" x509 -in compat-server.pem -outform DER -out compat-leaf.der
+    # Issue independent signed responses for both sites and the mTLS client.
+    compat_ocsp() {
+        local ca=$1 cert=$2 output=$3 state=$4 serial revoked=''
+        serial=$("$reference" x509 -in "$cert.pem" -noout -serial)
+        if [[ $state == R ]]; then revoked=$(date -u +%y%m%d%H%M%SZ); fi
+        printf '%s\t%s\t%s\t%s\tunknown\t/CN=TLS\n' "$state" "$(date -u -d '+1 day' +%y%m%d%H%M%SZ)" \
+            "$revoked" "${serial#*=}" >compat-index
+        "$reference" ocsp -index compat-index -CA "$ca.pem" -issuer "$ca.pem" -rsigner "$ca.pem" \
+            -rkey "$ca.key" -rmd sha256 -ndays 1 -no_nonce -cert "$cert.pem" -respout "$output.der.ocsp"
+    }
+    compat_ocsp compat-issuer compat-server compat-server V
+    compat_ocsp compat-issuer compat-server compat-server-revoked R
+    compat_ocsp cli-ca compat-site compat-site V
+    compat_ocsp cli-ca compat-issuer compat-issuer V
+    compat_ocsp compat-issuer compat-client-leaf compat-client V
+    compat_ocsp compat-issuer compat-client-leaf compat-client-revoked R
+    for ca in cli-ca compat-issuer; do
+        : >compat-index
+        printf '%s\n' '[ca]' 'default_ca = issuer' '[issuer]' 'database = compat-index' \
+            "certificate = $ca.pem" "private_key = $ca.key" 'default_md = sha256' 'default_crl_days = 1' >compat-crl.cnf
+        "$reference" ca -config compat-crl.cnf -gencrl -crl_lastupdate "$(date -u -d '1 minute ago' +%y%m%d%H%M%SZ)" \
+            -out "$ca.crl"
+    done
+    cp cli-ca.crl compat-root.crl
+    "$reference" ca -config compat-crl.cnf -revoke compat-client-leaf.pem
+    "$reference" ca -config compat-crl.cnf -gencrl -out compat-revoked.crl
+    : >compat-index
+    "$reference" ca -config compat-crl.cnf -revoke compat-server.pem
+    "$reference" ca -config compat-crl.cnf -gencrl -out compat-server-revoked.crl
     for digest in sha256 sha384 sha512; do
         "$reference" dgst "-$digest" -binary -out "compat.$digest" compat-leaf.der
     done
@@ -262,25 +294,34 @@ trap 'rm -rf -- "$stage"' EXIT
         sleep .05
     done
     port=$(head -1 compat-port)
-    compat_client=(-connect "127.0.0.1:$port" -tls1_3 -quiet -verify_return_error -CAfile compat-ca.pem \
+    compat_client=(-connect "127.0.0.1:$port" -tls1_3 -ign_eof -verify_return_error -CAfile compat-ca.pem \
         -alpn h2,http/1.1 -cert compat-client-leaf.pem -key compat-client.key -cert_chain compat-issuer.pem \
         -ciphersuites TLS_AES_128_GCM_SHA256)
     for site in server.example.test other.example.test none; do
         name=(-servername "$site" -verify_hostname "$site")
+        status=(-status)
         if [[ $site == none ]]; then name=(-noservername -verify_hostname server.example.test); fi
-        timeout 20 "$reference" s_client "${compat_client[@]}" "${name[@]}" <cli-request >compat-response
+        if [[ $site == none ]]; then status=(); fi
+        timeout 20 "$reference" s_client "${compat_client[@]}" "${name[@]}" "${status[@]}" <cli-request >compat-response
         grep -q 'OpenSSL compatibility' compat-response
+        if [[ $site != none ]]; then
+            grep -q 'Cert Status: good' compat-response
+            cert=compat-server.pem
+            if [[ $site == other.example.test ]]; then cert=compat-site.pem; fi
+            serial=$("$reference" x509 -in "$cert" -noout -serial)
+            grep -qi "Serial Number: ${serial#*=}" compat-response
+        fi
     done
     if timeout 20 "$reference" s_client "${compat_client[@]}" -servername unknown.example.test \
         <cli-request >compat-rejected 2>compat-alert; then exit 1; fi
     grep -qi 'unrecognized name' compat-alert
-    test ! -s compat-rejected
+    if grep -q 'OpenSSL compatibility' compat-rejected; then exit 1; fi
     wait "$listener"
     cat compat-port
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 1 \
         -Verify 2 -verify_return_error -CAfile compat-ca.pem \
-        -cert cli-server.pem -key cli-server.key -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256 \
+        -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256 \
         >compat-server.log 2>&1 &
     listener=$!
     for ((i=0; i<100; i++)); do
@@ -289,6 +330,25 @@ trap 'rm -rf -- "$stage"' EXIT
     done
     timeout 20 "$compat" "$port"
     wait "$listener"
+    for mode in good absent revoked wrong; do
+        status=()
+        case $mode in
+            good) status=(-status_file compat-server.der.ocsp) ;;
+            revoked) status=(-status_file compat-server-revoked.der.ocsp) ;;
+            wrong) status=(-status_file compat-site.der.ocsp) ;;
+        esac
+        port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+        timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 1 \
+            -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key -alpn http/1.1 \
+            -ciphersuites TLS_AES_128_GCM_SHA256 "${status[@]}" >compat-ocsp.log 2>&1 &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if grep -q ACCEPT compat-ocsp.log; then break; fi
+            sleep .05
+        done
+        timeout 20 "$compat" "$port" ocsp "$mode"
+        wait "$listener"
+    done
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     timeout 45 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www \
         -cert compat-san.pem -key compat-site.key -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256 \
