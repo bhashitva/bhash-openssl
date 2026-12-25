@@ -167,7 +167,8 @@ int main(int argc, char **argv) {
         {"SLH-DSA-SHA2-256f", "slh-dsa-sha2-256F", EVP_PKEY_SLH_DSA_SHA2_256F, 96, 64, 128, 49856},
         {"SLH-DSA-SHAKE-128s", "slh-dsa-shake-128S", EVP_PKEY_SLH_DSA_SHAKE_128S, 48, 32, 64, 7856},
         {"SLH-DSA-SHAKE-128f", "slh-dsa-shake-128F", EVP_PKEY_SLH_DSA_SHAKE_128F, 48, 32, 64, 17088},
-        {"SLH-DSA-SHAKE-192s", "slh-dsa-shake-192S", EVP_PKEY_SLH_DSA_SHAKE_192S, 72, 48, 96, 16224}
+        {"SLH-DSA-SHAKE-192s", "slh-dsa-shake-192S", EVP_PKEY_SLH_DSA_SHAKE_192S, 72, 48, 96, 16224},
+        {"SLH-DSA-SHAKE-192f", "slh-dsa-shake-192F", EVP_PKEY_SLH_DSA_SHAKE_192F, 72, 48, 96, 35664}
     };
     for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
         if (argc == 3 && !strcmp(argv[1], "generate")) generate(&variants[i], argv[2]);
