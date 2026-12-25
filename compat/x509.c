@@ -170,12 +170,12 @@ int X509_digest(const X509 *cert, const EVP_MD *md, unsigned char *out, unsigned
 
 int compat_check_identity(X509 *const *certs, size_t count, const EVP_PKEY *key, enum role role) {
     bhash_tls13_der_certificate chain[32];
-    if (!key || compat_mlkem_key(key) || !count || count > 32) return compat_error(BAD_KEY);
+    if (!key || !key->der || !count || count > 32) return compat_error(BAD_KEY);
     for (size_t i = 0; i < count; i++)
         chain[i] = (bhash_tls13_der_certificate){(uintptr_t)certs[i]->der, certs[i]->length};
-    if (role != CLIENT && bhash_compat_check_key((uintptr_t)chain, count, (uintptr_t)key->der, key->length))
+    if (role != CLIENT && bhash_compat_check_key((uintptr_t)chain, count, (uintptr_t)key->der, key->der_length))
         return 1;
-    if (role != SERVER && bhash_compat_check_client_key((uintptr_t)chain, count, (uintptr_t)key->der, key->length))
+    if (role != SERVER && bhash_compat_check_client_key((uintptr_t)chain, count, (uintptr_t)key->der, key->der_length))
         return 1;
     return compat_error(BAD_KEY);
 }

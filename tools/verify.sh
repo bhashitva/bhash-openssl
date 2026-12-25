@@ -13,10 +13,12 @@ cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/openssl_compa
 cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" -Iinclude \
     tests/openssl_compat.c tests/openssl_compat_tcp.c build/libbhashopenssl.a \
     "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o build/compat-reference
-cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/evp_mlkem.c \
-    build/libbhashopenssl_compat.a -o build/evp-mlkem
-cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" tests/evp_mlkem.c \
-    "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o build/evp-mlkem-reference
+for algorithm in mlkem mldsa; do
+    cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude "tests/evp_$algorithm.c" \
+        build/libbhashopenssl_compat.a -o "build/evp-$algorithm"
+    cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" "tests/evp_$algorithm.c" \
+        "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o "build/evp-$algorithm-reference"
+done
 
 cc -std=c17 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -fno-pie \
     -nostdlib -static -no-pie -Iinclude tests/smoke.c tests/smoke_start.S build/libbhashopenssl.a \

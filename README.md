@@ -36,7 +36,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256 and Ed25519 private key handles, and standalone ML-KEM |
+| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256 and Ed25519 private key handles, standalone ML-KEM and ML-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -77,6 +77,32 @@ implicit rejection returns a replacement secret.
 
 The [EVP interoperability driver](tests/evp_mlkem.c) exchanges keys and
 ciphertexts with OpenSSL 3.5 and checks the shared secrets in both directions.
+
+### Standalone ML-DSA
+
+Generate a key pair with `EVP_PKEY_Q_keygen(NULL, NULL, "ML-DSA-44")` or use
+`EVP_PKEY_CTX_new_from_name`, `EVP_PKEY_keygen_init` and `EVP_PKEY_generate`.
+The same import and export functions as ML-KEM accept `pub`, `priv` and a
+32-byte `seed`. A private-key import reconstructs and checks the public key.
+Seed-backed keys can also be used with `SSL_CTX_use_PrivateKey`.
+
+| Algorithm | Public key (bytes) | Expanded private key (bytes) | Signature (bytes) |
+| --- | ---: | ---: | ---: |
+| ML-DSA-44 | 1312 | 2560 | 2420 |
+| ML-DSA-65 | 1952 | 4032 | 3309 |
+| ML-DSA-87 | 2592 | 4896 | 4627 |
+
+For pure ML-DSA, create a context with `EVP_PKEY_CTX_new_from_pkey` and fetch
+the matching algorithm with `EVP_SIGNATURE_fetch`. Initialize signing with
+`EVP_PKEY_sign_message_init` and call `EVP_PKEY_sign` on the complete message.
+Pass a null signature buffer to query the required size. Use the public key
+with `EVP_PKEY_verify_message_init` and `EVP_PKEY_verify`. A return of 1
+indicates a valid signature. The optional `context-string` octet parameter
+must match on both sides and can contain up to 255 bytes.
+
+The one-shot `EVP_DigestSign` and `EVP_DigestVerify` interfaces use a null
+digest at initialization. The [ML-DSA interoperability driver](tests/evp_mldsa.c)
+checks keys and signatures in both directions with OpenSSL 3.5.
 
 ### TLS 1.3 hybrid key exchange
 

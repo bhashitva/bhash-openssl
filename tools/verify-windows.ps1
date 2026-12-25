@@ -85,22 +85,28 @@ Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-ms
     '-Wall','-Wextra','-Werror','-fuse-ld=lld',(Join-Path $PSScriptRoot '../tests/quic_reference.c'),
     $importLibrary,'-lws2_32','-o',$quicReference)
 
-# Use the OpenSSL CLI's libcrypto for the independent ML-KEM peer.
+# Use the OpenSSL CLI's libcrypto for the independent EVP peers.
 $kem = Join-Path $output 'evp-mlkem.exe'
 $kemReference = Join-Path $output 'evp-mlkem-reference.exe'
-$kemImports = @('EVP_PKEY_CTX_new_from_name','EVP_PKEY_CTX_new_from_pkey','EVP_PKEY_CTX_free',
+$dsa = Join-Path $output 'evp-mldsa.exe'
+$dsaReference = Join-Path $output 'evp-mldsa-reference.exe'
+$evpImports = @('EVP_PKEY_CTX_new_from_name','EVP_PKEY_CTX_new_from_pkey','EVP_PKEY_CTX_free',
     'EVP_PKEY_CTX_set_params','EVP_PKEY_fromdata_init','EVP_PKEY_fromdata','EVP_PKEY_keygen_init',
     'EVP_PKEY_generate','EVP_PKEY_Q_keygen','EVP_PKEY_is_a','EVP_PKEY_get_size',
     'EVP_PKEY_get_octet_string_param','EVP_PKEY_encapsulate_init','EVP_PKEY_encapsulate',
     'EVP_PKEY_decapsulate_init','EVP_PKEY_decapsulate','EVP_PKEY_free',
-    'OSSL_PARAM_construct_octet_string','OSSL_PARAM_construct_end')
-$kemDefinition = Join-Path $output 'evp-mlkem-reference.def'
-@("LIBRARY $([IO.Path]::GetFileName($cryptoDll))",'EXPORTS') + $kemImports | Set-Content -Encoding ascii $kemDefinition
-$kemLibrary = Join-Path $output 'evp-mlkem-reference.lib'
-Invoke-Checked (Join-Path $LlvmBin 'lld-link.exe') @('/lib','/machine:x64',"/def:$kemDefinition","/out:$kemLibrary")
-Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
-    '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
-    (Join-Path $PSScriptRoot '../tests/evp_mlkem.c'),$kemLibrary,'-o',$kemReference)
+    'OSSL_PARAM_construct_octet_string','OSSL_PARAM_construct_end','EVP_SIGNATURE_fetch','EVP_SIGNATURE_free',
+    'EVP_PKEY_sign_message_init','EVP_PKEY_verify_message_init','EVP_PKEY_sign','EVP_PKEY_verify',
+    'EVP_MD_CTX_new','EVP_MD_CTX_free','EVP_DigestSignInit','EVP_DigestSign','EVP_DigestVerifyInit_ex','EVP_DigestVerify')
+$evpDefinition = Join-Path $output 'evp-reference.def'
+@("LIBRARY $([IO.Path]::GetFileName($cryptoDll))",'EXPORTS') + $evpImports | Set-Content -Encoding ascii $evpDefinition
+$evpLibrary = Join-Path $output 'evp-reference.lib'
+Invoke-Checked (Join-Path $LlvmBin 'lld-link.exe') @('/lib','/machine:x64',"/def:$evpDefinition","/out:$evpLibrary")
+foreach ($algorithm in @('mlkem','mldsa')) {
+    Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
+        '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
+        (Join-Path $PSScriptRoot "../tests/evp_$algorithm.c"),$evpLibrary,'-o',(Join-Path $output "evp-$algorithm-reference.exe"))
+}
 $referenceServer = $null
 $ocspServer = $null
 $nativeClient = $null
@@ -120,6 +126,10 @@ try {
     Invoke-Checked $kemReference @('exchange','openssl','bhash')
     Invoke-Checked $kem @('verify','bhash','openssl')
     Invoke-Checked $kemReference @('verify','openssl','bhash')
+    Invoke-Checked $dsa @('generate','bhash')
+    Invoke-Checked $dsaReference @('generate','openssl')
+    Invoke-Checked $dsa @('verify','openssl')
+    Invoke-Checked $dsaReference @('verify','bhash')
     $readobj = Join-Path $LlvmBin 'llvm-readobj.exe'
     $systemDlls = @('bcrypt.dll','kernel32.dll','ws2_32.dll','advapi32.dll','crypt32.dll','shell32.dll')
     foreach ($exe in @($pki,$smoke,$peer,$reference)) {

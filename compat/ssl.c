@@ -393,7 +393,7 @@ int SSL_CTX_use_certificate(SSL_CTX *ctx, X509 *cert) {
 }
 
 int SSL_CTX_use_PrivateKey(SSL_CTX *ctx, EVP_PKEY *key) {
-    if (!ctx || compat_mlkem_key(key) || !EVP_PKEY_up_ref(key)) return compat_error(BAD_KEY);
+    if (!ctx || !key || !key->der || !EVP_PKEY_up_ref(key)) return compat_error(BAD_KEY);
     EVP_PKEY_free(ctx->key);
     ctx->key = key;
     return 1;
@@ -614,7 +614,7 @@ static int64_t select_site(uintptr_t context, const unsigned char *name, int64_t
     bhash_tls13_der_certificate chain[32];
     certificate_chain(ctx, chain);
     if (!bhash_compat_server_identity(ssl->tls, (uintptr_t)chain, ctx->count,
-                                      (uintptr_t)ctx->key->der, ctx->key->length))
+                                      (uintptr_t)ctx->key->der, ctx->key->der_length))
         return -SSL_AD_INTERNAL_ERROR;
     if (!staple_site(ssl)) return -SSL_AD_BAD_CERTIFICATE_STATUS_RESPONSE;
     return result == SSL_TLSEXT_ERR_OK;
@@ -839,7 +839,7 @@ static int start(SSL *ssl) {
             bhash_tls13_der_certificate chain[32];
             certificate_chain(ctx, chain);
             if (!bhash_tls13_client_set_certificate(ssl->tls, (uintptr_t)chain, ctx->count,
-                                                    (uintptr_t)ctx->key->der, ctx->key->length)) return 0;
+                                                    (uintptr_t)ctx->key->der, ctx->key->der_length)) return 0;
         }
     } else {
         if (param->host[0] || param->ip_length) return 0;
