@@ -207,7 +207,11 @@ static void network_test(int port, int rsa) {
             }
         }
     }
-    assert(sent && received);
+    if (!sent || !received) {
+        fprintf(stderr, "QUIC %s timed out, status %lld, sent %d, received %d\n",
+                port ? "client" : "server", (long long)bhash_quic_status(peer), sent, received);
+        exit(1);
+    }
     printf("QUIC v1 %s with OpenSSL %s passed\n", port ? "client" : "server", rsa ? "RSA" : "P-256");
     bhash_quic_free(peer);
     closesocket(fd);
