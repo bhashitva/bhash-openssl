@@ -49,19 +49,26 @@ TLS 1.3 suites or the default suite list. The client ALPN list is limited to
 
 ### TLS 1.3 hybrid key exchange
 
-For a certificate-authenticated connection, configure both endpoints with
-`SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768")` before creating their
-`SSL` objects. This selects only the hybrid group. The default is X25519.
-The first ClientHello must carry the full 1216-byte share. The server
-returns a 1120-byte share. Both endpoints feed the ML-KEM-768 secret
-followed by the X25519 secret into the TLS 1.3 key schedule.
+For a certificate-authenticated connection, call
+`SSL_CTX_set1_groups_list(ctx, "SecP256r1MLKEM768")` or select
+`"X25519MLKEM768"` on both endpoints before creating their `SSL` objects.
+The default is X25519. The selected hybrid group must appear in the first
+ClientHello with a complete key share.
 
-Native clients can use `bhash_tls13_new_x509_hybrid` with a CA file or
-directory, expected host and BIOs. For a native X.509 server, call
-`bhash_tls13_server_use_x25519mlkem768` before the first handshake step.
-Check `bhash_tls13_get_group` after completion for the IANA group number
-4588. The hybrid profile covers a full TLS 1.3 handshake with the initial
-key share. It excludes PSK, session resumption, HelloRetryRequest and QUIC.
+| Group | Client share | Server share | Shared secret order |
+| --- | ---: | ---: | --- |
+| SecP256r1MLKEM768 (4587) | 1249 bytes | 1153 bytes | P-256 ECDH, ML-KEM-768 |
+| X25519MLKEM768 (4588) | 1216 bytes | 1120 bytes | ML-KEM-768, X25519 |
+
+For P-256, native clients use `bhash_tls13_new_x509_secp256r1mlkem768` and
+servers call `bhash_tls13_server_use_secp256r1mlkem768` before their first
+handshake step. For X25519, use `bhash_tls13_new_x509_hybrid` and
+`bhash_tls13_server_use_x25519mlkem768`. Both client constructors take a CA
+file or directory, expected host and BIOs. Check `bhash_tls13_get_group`
+after completion for the IANA group number.
+
+The hybrid profiles cover full TLS 1.3 handshakes with the initial
+key share. They exclude PSK, session resumption, HelloRetryRequest and QUIC.
 
 The ML-KEM and Keccak routines are adapted from
 [bhash-pqc at 9a276cf](https://github.com/bhashitva/bhash-pqc/tree/9a276cf609468c8be716cc066e3ae97de26683e7/src).
