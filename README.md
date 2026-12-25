@@ -36,7 +36,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256 and Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA-SHA2-128s and 128f |
+| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256 and Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA-SHA2 |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -104,19 +104,22 @@ The one-shot `EVP_DigestSign` and `EVP_DigestVerify` interfaces use a null
 digest at initialization. The [ML-DSA interoperability driver](tests/evp_mldsa.c)
 checks keys and signatures in both directions with OpenSSL 3.5.
 
-### Standalone SLH-DSA-SHA2-128s and SLH-DSA-SHA2-128f
+### Standalone SLH-DSA-SHA2
 
-Use `EVP_PKEY_Q_keygen(NULL, NULL, "SLH-DSA-SHA2-128f")` for a random key pair.
-Use `SLH-DSA-SHA2-128s` for the smaller signature. Both variants use the same key sizes.
-The public key is 32 bytes and the private key is 64 bytes, including the public
-key. Import or export them through `EVP_PKEY_fromdata` and
+Use `EVP_PKEY_Q_keygen(NULL, NULL, "SLH-DSA-SHA2-192s")` for a random key pair.
+The private key includes the public key. Import or export keys through `EVP_PKEY_fromdata` and
 `EVP_PKEY_get_octet_string_param` with `pub` and `priv`. Private-key import
-checks the embedded root. For reproducible tests, set the 48-byte
+checks the embedded root. For reproducible tests, set
 `OSSL_PKEY_PARAM_SLH_DSA_SEED` during key generation.
 
+| Algorithm | Seed (bytes) | Public key (bytes) | Private key (bytes) | Signature (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| SLH-DSA-SHA2-128s | 48 | 32 | 64 | 7856 |
+| SLH-DSA-SHA2-128f | 48 | 32 | 64 | 17088 |
+| SLH-DSA-SHA2-192s | 72 | 48 | 96 | 16224 |
+
 Use the same one-shot message operations as ML-DSA, with a null digest and
-an optional context of up to 255 bytes. Signatures are 7,856 bytes for 128s
-and 17,088 bytes for 128f. Signing uses fresh randomness by default.
+an optional context of up to 255 bytes. Signing uses fresh randomness by default.
 Set the integer `deterministic` parameter
 to 1 for deterministic signing. The [interoperability driver](tests/evp_slh_dsa.c)
 compares seeded keys and deterministic signatures byte for byte with OpenSSL
