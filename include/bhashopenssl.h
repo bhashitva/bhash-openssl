@@ -13,6 +13,7 @@ typedef uintptr_t bhash_pem;
 typedef uintptr_t bhash_tls13;
 typedef uintptr_t bhash_tls12;
 typedef uintptr_t bhash_dtls12;
+typedef uintptr_t bhash_quic;
 typedef uintptr_t bhash_tls13_session;
 typedef uintptr_t bhash_tls13_server_sessions;
 typedef uintptr_t bhash_tls13_sni_config;
@@ -286,6 +287,33 @@ int64_t bhash_dtls12_write(bhash_dtls12 connection, uintptr_t source, int64_t co
 /* Queue close_notify. Returns 1 if queued or already sent, 0 if busy, -1 on error. */
 int64_t bhash_dtls12_shutdown(bhash_dtls12 connection);
 void bhash_dtls12_free(bhash_dtls12 connection);
+
+/* QUIC v1 over a caller-owned UDP path. One association per peer, TLS 1.3
+ * server authentication and a mandatory single ALPN name (raw bytes).
+ * Credentials use the TLS 1.2 conventions above. */
+bhash_quic bhash_quic_client_new(uintptr_t file, uintptr_t directory,
+    uintptr_t host, int64_t host_length, uintptr_t alpn, int64_t alpn_length);
+bhash_quic bhash_quic_server_new(uintptr_t chain, int64_t count,
+    uintptr_t key, int64_t key_length, uintptr_t alpn, int64_t alpn_length);
+/* Receive one datagram. Returns 1 when processed, 0 when discarded, -1 on
+ * failure. Drain next after construction, receive, timeout and writes.
+ * Next returns one datagram size, 0 when drained, -2 if capacity < 1200,
+ * or -1 on failure. Timeout takes elapsed monotonic milliseconds and
+ * returns 1 when retransmission is queued, 0 otherwise, -1 on failure. */
+int64_t bhash_quic_receive(bhash_quic connection, uintptr_t packet, int64_t length);
+int64_t bhash_quic_next(bhash_quic connection, uintptr_t dest, int64_t capacity);
+int64_t bhash_quic_timeout(bhash_quic connection, int64_t elapsed_ms);
+/* Status returns 0 during handshake, 1 ready, 2 closed, -1 on failure.
+ * Stream 0 supports up to 32768 bytes in each direction. The client opens
+ * it first. Read and write return the byte count, 0 when waiting or -1 on
+ * failure. Read returns -2 when the peer's FIN has been consumed. */
+int64_t bhash_quic_status(bhash_quic connection);
+int64_t bhash_quic_read(bhash_quic connection, uintptr_t dest, int64_t capacity);
+int64_t bhash_quic_write(bhash_quic connection, uintptr_t source, int64_t count);
+/* Queue stream FIN or connection close, returning 1 on success, -1 on error. */
+int64_t bhash_quic_finish(bhash_quic connection);
+int64_t bhash_quic_close(bhash_quic connection);
+void bhash_quic_free(bhash_quic connection);
 
 enum {
     BHASH_TLS13_SNI_ED25519 = 1,

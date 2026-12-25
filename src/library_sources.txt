@@ -65,3 +65,10 @@ src/dtls12_record.bhash
 src/dtls12_handshake.bhash
 src/dtls12_receive.bhash
 src/dtls12.bhash
+src/quic_keys.bhash
+src/quic_params.bhash
+src/quic_tls.bhash
+src/quic_send.bhash
+src/quic_frames.bhash
+src/quic_receive.bhash
+src/quic.bhash
