@@ -96,22 +96,26 @@ static void rejection_tests(const struct variant *v, EVP_PKEY *public_key, unsig
 
 static void generate(const struct variant *v, const char *prefix) {
     unsigned char pub[PUBLIC_SIZE], priv[PRIVATE_SIZE], sig[MAX_SIGNATURE_SIZE];
+    fprintf(stderr, "%s %s seeded key generation\n", prefix, v->name);
     EVP_PKEY *key = seeded_key(v);
     extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub));
     extract(key, OSSL_PKEY_PARAM_PRIV_KEY, priv, sizeof(priv));
     CHECK(!memcmp(priv + PUBLIC_SIZE, pub, sizeof(pub)));
     fixture(prefix, v->name, "pub", pub, sizeof(pub), 1);
     fixture(prefix, v->name, "priv", priv, sizeof(priv), 1);
+    fprintf(stderr, "%s %s deterministic signing\n", prefix, v->name);
     sign_message(v, key, sig);
     fixture(prefix, v->name, "sig", sig, v->signature_size, 1);
     EVP_PKEY_free(key);
 
+    fprintf(stderr, "%s %s random key generation\n", prefix, v->name);
     key = EVP_PKEY_Q_keygen(NULL, NULL, v->name);
     CHECK(key && EVP_PKEY_is_a(key, v->name));
     extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub));
     EVP_MD_CTX *md = EVP_MD_CTX_new();
     CHECK(md && EVP_DigestSignInit(md, NULL, NULL, NULL, key) > 0);
     size_t n = v->signature_size;
+    fprintf(stderr, "%s %s randomized signing\n", prefix, v->name);
     CHECK(EVP_DigestSign(md, sig, &n, message, 0) > 0 && n == v->signature_size);
     EVP_MD_CTX_free(md);
     EVP_PKEY_free(key);
