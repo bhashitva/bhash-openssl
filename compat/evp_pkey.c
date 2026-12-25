@@ -19,7 +19,8 @@ static const struct variant variants[] = {
     {"ML-DSA-44", EVP_PKEY_ML_DSA_44, 5, 1312, 2560, 2420, 32, 2560, ML_DSA, 17},
     {"ML-DSA-65", EVP_PKEY_ML_DSA_65, 4, 1952, 4032, 3309, 32, 4032, ML_DSA, 18},
     {"ML-DSA-87", EVP_PKEY_ML_DSA_87, 6, 2592, 4896, 4627, 32, 4896, ML_DSA, 19},
-    {"SLH-DSA-SHA2-128s", EVP_PKEY_SLH_DSA_SHA2_128S, 0, 32, 64, 7856, 48, 32, SLH_DSA, 0}
+    {"SLH-DSA-SHA2-128s", EVP_PKEY_SLH_DSA_SHA2_128S, 0, 32, 64, 7856, 48, 32, SLH_DSA, 0},
+    {"SLH-DSA-SHA2-128f", EVP_PKEY_SLH_DSA_SHA2_128F, 1, 32, 64, 17088, 48, 32, SLH_DSA, 0}
 };
 
 enum operation { NONE, KEYGEN, IMPORT, ENCAPSULATE, DECAPSULATE, SIGN, VERIFY };
@@ -217,7 +218,7 @@ static EVP_PKEY *generate(const struct variant *v, const unsigned char *seed) {
         EVP_PKEY *key = allocate_key(v, v->private_size);
         if (!key) return NULL;
         if (seed) memcpy(key->data, seed, v->seed_size);
-        if (bhash_compat_slh_dsa_key((uintptr_t)key->data, !seed)) return key;
+        if (bhash_compat_slh_dsa_key(v->profile, (uintptr_t)key->data, !seed)) return key;
         EVP_PKEY_free(key);
         compat_error(BAD_KEY);
         return NULL;
@@ -312,7 +313,7 @@ int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PAR
         next = allocate_key(v, public_only ? v->public_size : seed_offset(v));
         if (!next) return 0;
         memcpy(next->data, encoded, public_only ? v->public_size : v->private_size);
-        if (v->family == SLH_DSA && !public_only && !bhash_compat_slh_dsa_key((uintptr_t)next->data, 2)) {
+        if (v->family == SLH_DSA && !public_only && !bhash_compat_slh_dsa_key(v->profile, (uintptr_t)next->data, 2)) {
             EVP_PKEY_free(next);
             return compat_error(BAD_KEY);
         }
@@ -441,8 +442,8 @@ int EVP_PKEY_verify_init(EVP_PKEY_CTX *ctx) { return signature_init(ctx, NULL, N
 static int signature_operation(EVP_PKEY_CTX *ctx, const unsigned char *key, const unsigned char *msg,
                                size_t msglen, const unsigned char *sig) {
     if (ctx->variant->family == SLH_DSA)
-        return (int)bhash_compat_slh_dsa_operation((uintptr_t)key, (uintptr_t)msg, msglen,
-                                                  (uintptr_t)sig, (uintptr_t)ctx->context);
+        return (int)bhash_compat_slh_dsa_operation(ctx->variant->profile, (uintptr_t)key, (uintptr_t)msg,
+                                                   msglen, (uintptr_t)sig, (uintptr_t)ctx->context);
     return (int)bhash_compat_mldsa_operation(ctx->variant->profile, (uintptr_t)key, (uintptr_t)msg, msglen,
                                             (uintptr_t)sig, (uintptr_t)ctx->context);
 }

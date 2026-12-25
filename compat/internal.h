@@ -35,8 +35,9 @@ int64_t bhash_compat_mldsa_import(int64_t profile, uintptr_t priv, uintptr_t pub
 int64_t bhash_compat_mldsa_operation(int64_t profile, uintptr_t key, uintptr_t msg, int64_t length,
                                     uintptr_t sig, uintptr_t context);
 uintptr_t bhash_compat_mldsa_seed(uintptr_t der, int64_t length);
-int64_t bhash_compat_slh_dsa_key(uintptr_t key, int64_t mode);
-int64_t bhash_compat_slh_dsa_operation(uintptr_t key, uintptr_t msg, int64_t length, uintptr_t sig, uintptr_t context);
+int64_t bhash_compat_slh_dsa_key(int64_t profile, uintptr_t key, int64_t mode);
+int64_t bhash_compat_slh_dsa_operation(int64_t profile, uintptr_t key, uintptr_t msg, int64_t length,
+                                      uintptr_t sig, uintptr_t context);
 int64_t bhash_compat_check_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
 int64_t bhash_compat_check_client_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
 int64_t bhash_compat_verify_peer(bhash_tls13 tls, uintptr_t file, uintptr_t directory,
