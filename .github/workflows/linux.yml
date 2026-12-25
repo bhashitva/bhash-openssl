@@ -36,3 +36,5 @@ jobs:
         run: bash tools/verify.sh
       - name: Verify PKI CLI
         run: bash tools/verify_pki.sh
+      - name: Verify P-384 certificate chains
+        run: python3 tools/verify_p384.py build/bhash-openssl "$OPENSSL_CLI"
