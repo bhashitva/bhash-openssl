@@ -132,7 +132,7 @@ name or IP SAN. The server accepts the same DER credentials as TLS 1.2.
 
 This profile targets a single fixed path and one client-initiated
 bidirectional stream with 32 KiB per direction. It supports full handshakes,
-bounded reassembly and retransmission. Retry, migration, key updates, 0-RTT,
+bounded reassembly, retransmission and client-side Retry. Migration, key updates, 0-RTT,
 multiple streams and general-purpose congestion control are outside the
 current scope. See the [UDP driver](tests/quic.c) and
 [OpenSSL server test](tests/quic_reference.c).

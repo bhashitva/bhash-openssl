@@ -165,6 +165,7 @@ static void network_test(int port, int rsa) {
     }
     int64_t start = now_ms(), last = start;
     int sent = 0, received = 0;
+    int64_t response_time = 0;
     unsigned int tx = 0, rx = 0;
     while (now_ms() - start < 15000) {
         int64_t now = now_ms();
@@ -176,6 +177,13 @@ static void network_test(int port, int rsa) {
             assert(bhash_quic_write(peer, (uintptr_t)"bhash-quic\n", 11) == 11);
             assert(bhash_quic_finish(peer) == 1);
             sent = 1;
+            response_time = now;
+        }
+        // Give the peer time to consume the response and send its ACK.
+        // The CLI keeps stdin open with -ign_eof until the server closes.
+        if (!port && sent && status == 1 && now - response_time >= 250) {
+            assert(bhash_quic_close(peer) == 1);
+            status = 2;
         }
         struct packet packet;
         while (next(peer, &packet)) {
