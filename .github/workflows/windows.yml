@@ -41,3 +41,5 @@ jobs:
           $openssl = Join-Path $git 'mingw64/bin/openssl.exe'
           $env:PATH = (Join-Path $env:JAVA_HOME_25_X64 'bin') + ';' + $env:PATH
           ./tools/verify-windows.ps1 -CompilerJar $compiler -OpenSsl $openssl -LlvmBin 'C:/Program Files/LLVM/bin'
+          python tools/verify_p384.py build/windows/bhash-openssl.exe $openssl
+          if ($LASTEXITCODE -ne 0) { throw 'P-384 certificate checks failed.' }

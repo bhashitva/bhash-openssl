@@ -541,7 +541,11 @@ when applicable, and the reference identity against the leaf's SAN. The CA must 
 critical CA basic constraints and the certificate-signing key usage. The
 client rejects unsupported critical extensions. It checks TLS
 `CertificateVerify` with `ed25519` for Ed25519 leaves,
-`ecdsa_secp256r1_sha256` for P-256 leaves and `rsa_pss_rsae_sha256` for RSA leaves. RSA keys use exponent 65537 and
+`ecdsa_secp256r1_sha256` for P-256 leaves and `rsa_pss_rsae_sha256` for RSA leaves.
+The verifier accepts ECDSA with SHA-384 from P-384 issuers, including intermediates
+and trust anchors. A P-256 leaf can therefore authenticate the handshake with a
+P-384 issuer. TLS 1.3 advertises this combination in `signature_algorithms_cert`.
+RSA keys use exponent 65537 and
 2048, 3072 or 4096 bits. The client accepts Ed25519 leaves issued by RSA
 or Ed25519 CAs and verifies Ed25519 signatures across the chain. RSA
 certificate signatures use SHA-256 with PKCS #1 v1.5.
@@ -1105,7 +1109,7 @@ ClientHello binder verifies. A retry discards in-flight early data.
    present an RSA, P-256 or Ed25519 leaf followed by its issuing intermediates.
    The server builds a path to the configured CA and checks signatures, validity,
    CA constraints, path length, key usage and extended key usage. Issuers can use
-   Ed25519, ECDSA P-256 with SHA-256 or SHA-256 with RSA PKCS #1 v1.5. The leaf must have
+   Ed25519, ECDSA P-256 with SHA-256, ECDSA P-384 with SHA-384 or SHA-256 with RSA PKCS #1 v1.5. The leaf must have
    `digitalSignature` key usage and `clientAuth` extended key usage.
    The TLS handshake uses `ed25519`, `ecdsa_secp256r1_sha256` or `rsa_pss_rsae_sha256` according to
    the leaf key. The client may include a copy of the configured CA at the end.
