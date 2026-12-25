@@ -27,6 +27,7 @@ extern "C" {
 #define EVP_PKEY_SLH_DSA_SHA2_256S 1464
 #define EVP_PKEY_SLH_DSA_SHA2_256F 1465
 #define EVP_PKEY_SLH_DSA_SHAKE_128S 1466
+#define EVP_PKEY_SLH_DSA_SHAKE_128F 1467
 
 const EVP_MD *EVP_sha256(void);
 const EVP_MD *EVP_sha384(void);
