@@ -36,7 +36,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256 and Ed25519 private key handles, standalone ML-KEM and ML-DSA |
+| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256 and Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA-SHA2-128s |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -103,6 +103,23 @@ must match on both sides and can contain up to 255 bytes.
 The one-shot `EVP_DigestSign` and `EVP_DigestVerify` interfaces use a null
 digest at initialization. The [ML-DSA interoperability driver](tests/evp_mldsa.c)
 checks keys and signatures in both directions with OpenSSL 3.5.
+
+### Standalone SLH-DSA-SHA2-128s
+
+Use `EVP_PKEY_Q_keygen(NULL, NULL, "SLH-DSA-SHA2-128s")` for a random key pair.
+The public key is 32 bytes and the private key is 64 bytes, including the public
+key. Import or export them through `EVP_PKEY_fromdata` and
+`EVP_PKEY_get_octet_string_param` with `pub` and `priv`. Private-key import
+checks the embedded root. For reproducible tests, set the 48-byte
+`OSSL_PKEY_PARAM_SLH_DSA_SEED` during key generation.
+
+Use the same one-shot message operations as ML-DSA, with a null digest and
+an optional context of up to 255 bytes. Signatures are 7,856 bytes. Signing
+uses fresh randomness by default. Set the integer `deterministic` parameter
+to 1 for deterministic signing. The [interoperability driver](tests/evp_slh_dsa.c)
+compares seeded keys and deterministic signatures byte for byte with OpenSSL
+3.5 and verifies randomized signatures in both directions.
+[FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)
 
 ### TLS 1.3 hybrid key exchange
 

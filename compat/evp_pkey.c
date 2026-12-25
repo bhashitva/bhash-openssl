@@ -1,21 +1,25 @@
 #include "internal.h"
 #include <openssl/core_names.h>
 
+enum family { ML_KEM, ML_DSA, SLH_DSA };
+
 struct variant {
     const char *name;
     int id, profile;
     size_t public_size, private_size, output_size;
     size_t seed_size, public_offset;
-    unsigned char dsa_oid;
+    enum family family;
+    unsigned char tls_oid;
 };
 
 static const struct variant variants[] = {
-    {"ML-KEM-512", EVP_PKEY_ML_KEM_512, 2, 800, 1632, 768, 64, 768, 0},
-    {"ML-KEM-768", EVP_PKEY_ML_KEM_768, 3, 1184, 2400, 1088, 64, 1152, 0},
-    {"ML-KEM-1024", EVP_PKEY_ML_KEM_1024, 4, 1568, 3168, 1568, 64, 1536, 0},
-    {"ML-DSA-44", EVP_PKEY_ML_DSA_44, 5, 1312, 2560, 2420, 32, 2560, 17},
-    {"ML-DSA-65", EVP_PKEY_ML_DSA_65, 4, 1952, 4032, 3309, 32, 4032, 18},
-    {"ML-DSA-87", EVP_PKEY_ML_DSA_87, 6, 2592, 4896, 4627, 32, 4896, 19}
+    {"ML-KEM-512", EVP_PKEY_ML_KEM_512, 2, 800, 1632, 768, 64, 768, ML_KEM, 0},
+    {"ML-KEM-768", EVP_PKEY_ML_KEM_768, 3, 1184, 2400, 1088, 64, 1152, ML_KEM, 0},
+    {"ML-KEM-1024", EVP_PKEY_ML_KEM_1024, 4, 1568, 3168, 1568, 64, 1536, ML_KEM, 0},
+    {"ML-DSA-44", EVP_PKEY_ML_DSA_44, 5, 1312, 2560, 2420, 32, 2560, ML_DSA, 17},
+    {"ML-DSA-65", EVP_PKEY_ML_DSA_65, 4, 1952, 4032, 3309, 32, 4032, ML_DSA, 18},
+    {"ML-DSA-87", EVP_PKEY_ML_DSA_87, 6, 2592, 4896, 4627, 32, 4896, ML_DSA, 19},
+    {"SLH-DSA-SHA2-128s", EVP_PKEY_SLH_DSA_SHA2_128S, 0, 32, 64, 7856, 48, 32, SLH_DSA, 0}
 };
 
 enum operation { NONE, KEYGEN, IMPORT, ENCAPSULATE, DECAPSULATE, SIGN, VERIFY };
@@ -25,11 +29,16 @@ struct evp_pkey_ctx_st {
     enum operation operation;
     unsigned char seed[64];
     int seeded;
-    unsigned char context[257];
+    // Length, up to 255 context bytes, signing flag and deterministic flag.
+    unsigned char context[258];
 };
 
 OSSL_PARAM OSSL_PARAM_construct_octet_string(const char *key, void *data, size_t length) {
     return (OSSL_PARAM)OSSL_PARAM_octet_string(key, data, length);
+}
+
+OSSL_PARAM OSSL_PARAM_construct_int(const char *key, int *data) {
+    return (OSSL_PARAM)OSSL_PARAM_int(key, data);
 }
 
 OSSL_PARAM OSSL_PARAM_construct_end(void) {
@@ -142,18 +151,34 @@ static int init(EVP_PKEY_CTX *ctx, enum operation op) {
 int EVP_PKEY_keygen_init(EVP_PKEY_CTX *ctx) { return init(ctx, KEYGEN); }
 int EVP_PKEY_fromdata_init(EVP_PKEY_CTX *ctx) { return init(ctx, IMPORT); }
 
+static int signature_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
+    const OSSL_PARAM *context = NULL;
+    int deterministic = ctx->context[257];
+    for (const OSSL_PARAM *p = params; p->key; p++) {
+        if (!strcmp(p->key, OSSL_SIGNATURE_PARAM_CONTEXT_STRING)) {
+            if (context || p->data_type != OSSL_PARAM_OCTET_STRING || p->data_size > 255 ||
+                (!p->data && p->data_size)) return compat_error(BAD_ARGUMENT);
+            context = p;
+        } else if (ctx->variant->family == SLH_DSA && ctx->operation == SIGN &&
+                   !strcmp(p->key, OSSL_SIGNATURE_PARAM_DETERMINISTIC)) {
+            if (p->data_type != OSSL_PARAM_INTEGER || !p->data || p->data_size != sizeof(int))
+                return compat_error(BAD_ARGUMENT);
+            memcpy(&deterministic, p->data, sizeof(deterministic));
+            if (deterministic != 0 && deterministic != 1) return compat_error(BAD_ARGUMENT);
+        } else return compat_error(BAD_ARGUMENT);
+    }
+    if (context) {
+        ctx->context[0] = (unsigned char)context->data_size;
+        if (context->data_size) memcpy(ctx->context + 1, context->data, context->data_size);
+    }
+    ctx->context[257] = (unsigned char)deterministic;
+    return 1;
+}
+
 int EVP_PKEY_CTX_set_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
     if (!ctx || !params) return compat_error(BAD_ARGUMENT);
     if (!params->key) return 1;
-    if (ctx->operation == SIGN || ctx->operation == VERIFY) {
-        if (strcmp(params->key, OSSL_SIGNATURE_PARAM_CONTEXT_STRING) ||
-            params->data_type != OSSL_PARAM_OCTET_STRING || params->data_size > 255 ||
-            (!params->data && params->data_size) || params[1].key)
-            return compat_error(BAD_ARGUMENT);
-        ctx->context[0] = (unsigned char)params->data_size;
-        if (params->data_size) memcpy(ctx->context + 1, params->data, params->data_size);
-        return 1;
-    }
+    if (ctx->operation == SIGN || ctx->operation == VERIFY) return signature_params(ctx, params);
     if (ctx->operation != KEYGEN || strcmp(params->key, OSSL_PKEY_PARAM_ML_DSA_SEED) ||
         params->data_type != OSSL_PARAM_OCTET_STRING || !params->data ||
         params->data_size != ctx->variant->seed_size || params[1].key)
@@ -164,9 +189,9 @@ int EVP_PKEY_CTX_set_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
 }
 
 // A private object stores the expanded key and, for ML-DSA, its public key.
-// ML-KEM embeds the public key in the expanded key. A retained seed follows.
+// ML-KEM and SLH-DSA embed the public key in the private key.
 static size_t seed_offset(const struct variant *v) {
-    return v->private_size + (v->dsa_oid ? v->public_size : 0);
+    return v->private_size + (v->family == ML_DSA ? v->public_size : 0);
 }
 
 static EVP_PKEY *allocate_key(const struct variant *v, size_t length) {
@@ -186,26 +211,35 @@ static const unsigned char *public_key(const struct variant *v, const EVP_PKEY *
 }
 
 static EVP_PKEY *generate(const struct variant *v, const unsigned char *seed) {
+    if (v->family == SLH_DSA) {
+        EVP_PKEY *key = allocate_key(v, v->private_size);
+        if (!key) return NULL;
+        if (seed) memcpy(key->data, seed, v->seed_size);
+        if (bhash_compat_slh_dsa_key((uintptr_t)key->data, !seed)) return key;
+        EVP_PKEY_free(key);
+        compat_error(BAD_KEY);
+        return NULL;
+    }
     // RFC 9881 seed-only PrivateKeyInfo for the existing TLS identity loader.
     static const unsigned char prefix[] = {
         0x30, 0x34, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48,
         0x01, 0x65, 0x03, 0x04, 0x03, 0x00, 0x04, 0x22, 0x80, 0x20
     };
     size_t length = seed_offset(v) + v->seed_size;
-    size_t der_length = v->dsa_oid ? sizeof(prefix) + v->seed_size : 0;
+    size_t der_length = v->tls_oid ? sizeof(prefix) + v->seed_size : 0;
     EVP_PKEY *key = allocate_key(v, length + der_length);
     if (!key) return NULL;
     key->length = length;
     unsigned char *stored = key->data + seed_offset(v);
     if (seed) memcpy(stored, seed, v->seed_size);
     int ok;
-    if (v->dsa_oid) {
+    if (v->tls_oid) {
         ok = (int)bhash_compat_mldsa_generate(v->profile, (uintptr_t)stored, (uintptr_t)key->data,
                                             (uintptr_t)(key->data + v->public_offset), !seed);
         key->der = key->data + length;
         key->der_length = der_length;
         memcpy(key->der, prefix, sizeof(prefix));
-        key->der[17] = v->dsa_oid;
+        key->der[17] = v->tls_oid;
         memcpy(key->der + sizeof(prefix), stored, v->seed_size);
     } else {
         ok = (int)bhash_compat_mlkem_generate(v->profile, (uintptr_t)stored, (uintptr_t)key->data, !seed);
@@ -260,7 +294,7 @@ int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PAR
             if (priv || p->data_size != v->private_size) return compat_error(BAD_KEY);
             priv = p->data;
         } else if (!strcmp(p->key, OSSL_PKEY_PARAM_ML_DSA_SEED)) {
-            if (seed || p->data_size != v->seed_size) return compat_error(BAD_KEY);
+            if (v->family == SLH_DSA || seed || p->data_size != v->seed_size) return compat_error(BAD_KEY);
             seed = p->data;
         } else return compat_error(BAD_ARGUMENT);
     }
@@ -271,12 +305,16 @@ int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PAR
         next = generate(v, seed);
     } else {
         const unsigned char *encoded = public_only ? pub : priv;
-        if (!v->dsa_oid && !bhash_compat_mlkem_validate(v->profile, (uintptr_t)encoded, !public_only))
+        if (v->family == ML_KEM && !bhash_compat_mlkem_validate(v->profile, (uintptr_t)encoded, !public_only))
             return compat_error(BAD_KEY);
         next = allocate_key(v, public_only ? v->public_size : seed_offset(v));
         if (!next) return 0;
         memcpy(next->data, encoded, public_only ? v->public_size : v->private_size);
-        if (v->dsa_oid && !public_only &&
+        if (v->family == SLH_DSA && !public_only && !bhash_compat_slh_dsa_key((uintptr_t)next->data, 2)) {
+            EVP_PKEY_free(next);
+            return compat_error(BAD_KEY);
+        }
+        if (v->family == ML_DSA && !public_only &&
             !bhash_compat_mldsa_import(v->profile, (uintptr_t)next->data, (uintptr_t)(next->data + v->public_offset))) {
             EVP_PKEY_free(next);
             return compat_error(BAD_KEY);
@@ -304,7 +342,7 @@ int EVP_PKEY_get_octet_string_param(const EVP_PKEY *key, const char *name,
     } else if (!strcmp(name, OSSL_PKEY_PARAM_PRIV_KEY) && key->length >= v->private_size) {
         value = key->data;
         size = v->private_size;
-    } else if (!strcmp(name, OSSL_PKEY_PARAM_ML_DSA_SEED) && key->length == seed_offset(v) + v->seed_size) {
+    } else if (v->family != SLH_DSA && !strcmp(name, OSSL_PKEY_PARAM_ML_DSA_SEED) && key->length == seed_offset(v) + v->seed_size) {
         value = key->data + seed_offset(v);
         size = v->seed_size;
     } else return compat_error(BAD_KEY);
@@ -316,12 +354,12 @@ int EVP_PKEY_get_octet_string_param(const EVP_PKEY *key, const char *name,
 }
 
 int EVP_PKEY_encapsulate_init(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
-    if (!ctx || !ctx->key || ctx->variant->dsa_oid || (params && params->key)) return compat_error(BAD_ARGUMENT);
+    if (!ctx || !ctx->key || ctx->variant->family != ML_KEM || (params && params->key)) return compat_error(BAD_ARGUMENT);
     return init(ctx, ENCAPSULATE);
 }
 
 int EVP_PKEY_decapsulate_init(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
-    if (!ctx || !ctx->key || ctx->variant->dsa_oid || ctx->key->length < ctx->variant->private_size || (params && params->key))
+    if (!ctx || !ctx->key || ctx->variant->family != ML_KEM || ctx->key->length < ctx->variant->private_size || (params && params->key))
         return compat_error(BAD_ARGUMENT);
     return init(ctx, DECAPSULATE);
 }
@@ -367,7 +405,7 @@ struct evp_signature_st {
 EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *propq) {
     if (!libctx && (!propq || !*propq)) {
         for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
-            if (variants[i].dsa_oid && same_name(name, variants[i].name)) {
+            if (variants[i].family != ML_KEM && same_name(name, variants[i].name)) {
                 EVP_SIGNATURE *sig = malloc(sizeof(*sig));
                 if (sig) sig->variant = &variants[i];
                 else compat_error(NO_MEMORY);
@@ -382,7 +420,7 @@ EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const
 void EVP_SIGNATURE_free(EVP_SIGNATURE *sig) { free(sig); }
 
 static int signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARAM params[], enum operation op) {
-    if (!ctx || !ctx->key || !ctx->variant->dsa_oid || (sig && sig->variant != ctx->variant) ||
+    if (!ctx || !ctx->key || ctx->variant->family == ML_KEM || (sig && sig->variant != ctx->variant) ||
         (op == SIGN && ctx->key->length < ctx->variant->private_size))
         return compat_error(BAD_KEY);
     init(ctx, op);
@@ -398,6 +436,15 @@ static int signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARA
 int EVP_PKEY_sign_init(EVP_PKEY_CTX *ctx) { return signature_init(ctx, NULL, NULL, SIGN); }
 int EVP_PKEY_verify_init(EVP_PKEY_CTX *ctx) { return signature_init(ctx, NULL, NULL, VERIFY); }
 
+static int signature_operation(EVP_PKEY_CTX *ctx, const unsigned char *key, const unsigned char *msg,
+                               size_t msglen, const unsigned char *sig) {
+    if (ctx->variant->family == SLH_DSA)
+        return (int)bhash_compat_slh_dsa_operation((uintptr_t)key, (uintptr_t)msg, msglen,
+                                                  (uintptr_t)sig, (uintptr_t)ctx->context);
+    return (int)bhash_compat_mldsa_operation(ctx->variant->profile, (uintptr_t)key, (uintptr_t)msg, msglen,
+                                            (uintptr_t)sig, (uintptr_t)ctx->context);
+}
+
 int EVP_PKEY_sign_message_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARAM params[]) {
     return signature_init(ctx, sig, params, SIGN);
 }
@@ -412,8 +459,7 @@ int EVP_PKEY_sign(EVP_PKEY_CTX *ctx, unsigned char *sig, size_t *siglen, const u
     const struct variant *v = ctx->variant;
     if (sig) {
         if (*siglen < v->output_size) return compat_error(BAD_ARGUMENT);
-        if (!bhash_compat_mldsa_operation(v->profile, (uintptr_t)ctx->key->data, (uintptr_t)msg,
-                                         msglen, (uintptr_t)sig, (uintptr_t)ctx->context))
+        if (!signature_operation(ctx, ctx->key->data, msg, msglen, sig))
             return compat_error(BAD_KEY);
     }
     *siglen = v->output_size;
@@ -428,6 +474,5 @@ int EVP_PKEY_verify(EVP_PKEY_CTX *ctx, const unsigned char *sig, size_t siglen,
     }
     const struct variant *v = ctx->variant;
     if (siglen != v->output_size) return 0;
-    return (int)bhash_compat_mldsa_operation(v->profile, (uintptr_t)public_key(v, ctx->key),
-                                            (uintptr_t)msg, msglen, (uintptr_t)sig, (uintptr_t)ctx->context);
+    return signature_operation(ctx, public_key(v, ctx->key), msg, msglen, sig);
 }

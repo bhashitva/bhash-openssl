@@ -27,6 +27,8 @@ kem=$PWD/build/evp-mlkem
 kem_reference=$PWD/build/evp-mlkem-reference
 dsa=$PWD/build/evp-mldsa
 dsa_reference=$PWD/build/evp-mldsa-reference
+slh=$PWD/build/evp-slh_dsa
+slh_reference=$PWD/build/evp-slh_dsa-reference
 gcm_fixture=$PWD/tests/enc_gcm.b64
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
@@ -323,6 +325,10 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$dsa_reference" generate openssl
     timeout 20 "$dsa" verify openssl
     timeout 20 "$dsa_reference" verify bhash
+    timeout 120 "$slh" generate bhash
+    timeout 120 "$slh_reference" generate openssl
+    timeout 120 "$slh" verify openssl bhash
+    timeout 120 "$slh_reference" verify bhash openssl
     timeout 20 "$compat_reference" >compat-reference.log
     timeout 20 "$compat"
     timeout 20 "$dtls"

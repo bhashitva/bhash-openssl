@@ -20,6 +20,7 @@ extern "C" {
 #define EVP_PKEY_ML_DSA_44 1457
 #define EVP_PKEY_ML_DSA_65 1458
 #define EVP_PKEY_ML_DSA_87 1459
+#define EVP_PKEY_SLH_DSA_SHA2_128S 1460
 
 const EVP_MD *EVP_sha256(void);
 const EVP_MD *EVP_sha384(void);
@@ -41,7 +42,7 @@ void EVP_PKEY_free(EVP_PKEY *key);
 int EVP_PKEY_get_id(const EVP_PKEY *key);
 #define EVP_PKEY_id EVP_PKEY_get_id
 
-/* Standalone ML-KEM and ML-DSA with the default library context and empty property query. */
+/* Standalone post-quantum keys with the default library context and empty property query. */
 EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_name(OSSL_LIB_CTX *libctx, const char *name, const char *propq);
 EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_pkey(OSSL_LIB_CTX *libctx, EVP_PKEY *key, const char *propq);
 EVP_PKEY_CTX *EVP_PKEY_CTX_new(EVP_PKEY *key, ENGINE *engine);
@@ -67,7 +68,7 @@ int EVP_PKEY_decapsulate_init(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);
 int EVP_PKEY_decapsulate(EVP_PKEY_CTX *ctx, unsigned char *secret, size_t *secretlen,
                          const unsigned char *wrapped, size_t wrappedlen);
 
-/* Pure ML-DSA one-shot message operations. */
+/* Pure ML-DSA and SLH-DSA one-shot message operations. */
 EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *propq);
 void EVP_SIGNATURE_free(EVP_SIGNATURE *sig);
 int EVP_PKEY_sign_init(EVP_PKEY_CTX *ctx);
