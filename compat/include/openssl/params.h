@@ -15,13 +15,16 @@ struct ossl_param_st {
     size_t return_size;
 };
 
+#define OSSL_PARAM_INTEGER 1
 #define OSSL_PARAM_OCTET_STRING 5
 #define OSSL_PARAM_UNMODIFIED ((size_t)-1)
+#define OSSL_PARAM_int(key, ptr) { (key), OSSL_PARAM_INTEGER, (ptr), sizeof(int), OSSL_PARAM_UNMODIFIED }
 #define OSSL_PARAM_octet_string(key, ptr, size) \
     { (key), OSSL_PARAM_OCTET_STRING, (ptr), (size), OSSL_PARAM_UNMODIFIED }
 #define OSSL_PARAM_END { NULL, 0, NULL, 0, 0 }
 
 OSSL_PARAM OSSL_PARAM_construct_octet_string(const char *key, void *data, size_t length);
+OSSL_PARAM OSSL_PARAM_construct_int(const char *key, int *data);
 OSSL_PARAM OSSL_PARAM_construct_end(void);
 
 #ifdef __cplusplus

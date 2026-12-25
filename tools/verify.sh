@@ -13,7 +13,7 @@ cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/openssl_compa
 cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" -Iinclude \
     tests/openssl_compat.c tests/openssl_compat_tcp.c build/libbhashopenssl.a \
     "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o build/compat-reference
-for algorithm in mlkem mldsa; do
+for algorithm in mlkem mldsa slh_dsa; do
     cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude "tests/evp_$algorithm.c" \
         build/libbhashopenssl_compat.a -o "build/evp-$algorithm"
     cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" "tests/evp_$algorithm.c" \
