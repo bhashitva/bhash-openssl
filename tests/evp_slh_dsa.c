@@ -15,6 +15,7 @@ static EVP_PKEY *seeded_key(void) {
     CHECK(EVP_PKEY_CTX_set_params(ctx, params) > 0 && EVP_PKEY_generate(ctx, &key) > 0);
     EVP_PKEY_CTX_free(ctx);
     CHECK(key && EVP_PKEY_is_a(key, name) && EVP_PKEY_get_size(key) == SIGNATURE_SIZE);
+    CHECK(EVP_PKEY_is_a(key, "slh-dsa-sha2-128S"));
     return key;
 }
 

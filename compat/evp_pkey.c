@@ -55,8 +55,10 @@ static int same_name(const char *a, const char *b) {
     if (!a || !b) return 0;
     while (*a && *b) {
         char c = *a++;
+        char d = *b++;
         if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-        if (c != *b++) return 0;
+        if (d >= 'a' && d <= 'z') d -= 'a' - 'A';
+        if (c != d) return 0;
     }
     return *a == *b;
 }
