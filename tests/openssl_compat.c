@@ -960,7 +960,8 @@ static void session_memory_test(void) {
     CHECK(SSL_read_early_data(server, buffer, sizeof(buffer), &n) == SSL_READ_EARLY_DATA_ERROR);
     CHECK(wants_io(server, 0) && n == 0);
     memset(buffer, 42, sizeof(buffer));
-    send_early(client, buffer, sizeof(buffer));
+    send_early(client, buffer, 512);
+    send_early(client, buffer + 512, 512);
     CHECK(!SSL_SESSION_is_resumable(ticket));
     SSL *duplicate = SSL_new(clients);
     CHECK(duplicate && !SSL_set_session(duplicate, ticket));
@@ -1050,8 +1051,7 @@ static void ssl_session_network(int port, const char *group, int early) {
             if (round == 1) expected = SSL_EARLY_DATA_ACCEPTED;
             if (round == 2) expected = SSL_EARLY_DATA_REJECTED;
         } else if (early && round) {
-            send_early(ssl, "bhash-", 6);
-            send_early(ssl, "early", 5);
+            send_early(ssl, "bhash-early", 11);
             expected = SSL_EARLY_DATA_ACCEPTED;
         }
         int result;

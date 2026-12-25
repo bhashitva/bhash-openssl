@@ -445,7 +445,10 @@ trap 'rm -rf -- "$stage"' EXIT
                 exit 1
             fi
             wait "$listener"
-            grep -q 'bhash-early' "$group-early.log"
+            if ! grep -q 'bhash-early' "$group-early.log"; then
+                tail -20 "$group-early.log"
+                exit 1
+            fi
             printf 'openssl-early' >"$group-early.bin"
             timeout 30 "$compat" 0 "${prefix}session-$group" >"$group-session-port" &
             listener=$!
