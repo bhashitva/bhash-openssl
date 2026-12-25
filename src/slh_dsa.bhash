@@ -1,6 +1,7 @@
 // FIPS 205 SHA2 profiles. The SHA-256 and SHA-512 workspaces are separate
 // so their cached prefix states and round constants remain available.
-निजी स्थिर एसदीर्घ: पूर्णांक = 0x500;
+// SHA-512 needs 0x640 bytes, including 80 round constants.
+निजी स्थिर एसदीर्घ: पूर्णांक = 0x1800;
 निजी स्थिर एसपता: पूर्णांक = 0xA00;
 निजी स्थिर एससार: पूर्णांक = 0xA80;
 निजी स्थिर एसस्थिति: पूर्णांक = 0xAC0;
@@ -19,7 +20,7 @@
 निजी स्थिर एसजड़: पूर्णांक = 0x1540;
 निजी स्थिर एससंदेशसार: पूर्णांक = 0x1580;
 निजी स्थिर एसउपसर्ग: पूर्णांक = 0x1600;
-निजी स्थिर एसकार्यआकार: पूर्णांक = 0x1800;
+निजी स्थिर एसकार्यआकार: पूर्णांक = एसदीर्घ + 0x640;
 
 फलन एसआरंभ(कार्य: पूर्णांक, प्रकट: पूर्णांक, बीज: पूर्णांक, किस्म: पूर्णांक) -> शून्य {
     // FIPS 205 Table 2. The two small-signature profiles share the hypertree.
