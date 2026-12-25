@@ -1,6 +1,5 @@
 // Console entry point. CommandLineToArgvW preserves Windows quoting and the
 // shared CLI receives UTF-8 arguments and the two supported trust overrides.
-निजी स्थिर विंडोजयूटीएफआठमान: पूर्णांक = 65001;
 
 फलन विंडोजयूटीएफआठ(पाठमान: पूर्णांक) -> पूर्णांक {
     // विंडोज़ के यूटीएफआठ के लिए निर्धारित मान चुनें।
