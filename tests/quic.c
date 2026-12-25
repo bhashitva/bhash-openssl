@@ -40,7 +40,8 @@ static const struct quic_group {
 } groups[] = {
     {BHASH_TLS13_X25519, "X25519"},
     {BHASH_TLS13_X25519MLKEM768, "X25519MLKEM768"},
-    {BHASH_TLS13_SECP256R1MLKEM768, "SecP256r1MLKEM768"}
+    {BHASH_TLS13_SECP256R1MLKEM768, "SecP256r1MLKEM768"},
+    {BHASH_TLS13_SECP384R1MLKEM1024, "SecP384r1MLKEM1024"}
 };
 
 static const size_t group_count = sizeof(groups) / sizeof(groups[0]);
@@ -66,7 +67,6 @@ static bhash_quic server_new(int rsa, int group) {
                                (uintptr_t)"bhash-test", 10);
     bhash_pem_free(pem);
     bhash_bio_free(view);
-    assert(peer);
     return peer;
 }
 
@@ -103,6 +103,7 @@ static void transfer(bhash_quic from, bhash_quic to) {
 static void memory_test(const struct quic_group *selected) {
     int group = selected->id;
     bhash_quic client = client_new("server.example.test", group), server = server_new(0, group);
+    assert(server);
     assert(!bhash_quic_get_group(client) && !bhash_quic_get_group(server));
     struct packet packet, first, second;
     assert(bhash_quic_next(client, (uintptr_t)packet.bytes, 1199) == -2);
@@ -162,6 +163,7 @@ static void memory_test(const struct quic_group *selected) {
 
 static void reject_wrong_host(int group) {
     bhash_quic client = client_new("wrong.example.test", group), server = server_new(0, group);
+    assert(server);
     struct packet packet;
     transfer(client, server);
     int64_t result = 0;
@@ -175,12 +177,17 @@ static void reject_wrong_host(int group) {
 
 static void reject_wrong_group(void) {
     const char *host = "server.example.test";
-    assert(!bhash_quic_client_new_ex((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, strlen(host),
-                                    (uintptr_t)"bhash-test", 10, BHASH_TLS13_MLKEM768));
+    const int pure[] = {BHASH_TLS13_MLKEM512, BHASH_TLS13_MLKEM768, BHASH_TLS13_MLKEM1024};
+    for (size_t i = 0; i < sizeof(pure) / sizeof(pure[0]); ++i) {
+        assert(!bhash_quic_client_new_ex((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, strlen(host),
+                                        (uintptr_t)"bhash-test", 10, pure[i]));
+        assert(!server_new(0, pure[i]));
+    }
     for (size_t i = 0; i < group_count; ++i) {
         for (size_t j = 0; j < group_count; ++j) {
             if (i == j) continue;
             bhash_quic client = client_new(host, groups[i].id), server = server_new(0, groups[j].id);
+            assert(server);
             struct packet packet;
             int64_t result = 0;
             while (next(client, &packet) && result >= 0) result = feed(server, &packet);
@@ -217,6 +224,7 @@ static void network_test(int port, int rsa, const struct quic_group *selected) {
     addr.sin_port = htons((unsigned short)port);
     bhash_quic peer = port ? client_new(rsa ? "other.example.test" : "server.example.test", group)
                            : server_new(rsa, group);
+    assert(peer);
     int connected = port != 0;
     if (connected) {
         assert(!connect(fd, (struct sockaddr *)&addr, sizeof(addr)));

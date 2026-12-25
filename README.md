@@ -337,7 +337,7 @@ the native API. See the [UDP driver](tests/dtls12.c) and
 ## QUIC v1 client and server
 
 The native `bhash_quic_*` API uses TLS 1.3 with X25519 or the hybrid
-groups X25519MLKEM768 and SecP256r1MLKEM768. The cipher suite is
+groups X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024. The cipher suite is
 `TLS_AES_128_GCM_SHA256`. Both endpoints require the same application
 protocol name for ALPN. The client verifies the certificate chain and DNS
 name or IP SAN. The server accepts the same DER credentials as TLS 1.2.
@@ -346,8 +346,8 @@ name or IP SAN. The server accepts the same DER credentials as TLS 1.2.
    `bhash_quic_server_new`. Supply a single ALPN name as raw bytes.
    These constructors use X25519. To require a hybrid group, use
    `bhash_quic_client_new_ex` and `bhash_quic_server_new_ex` with
-   `BHASH_TLS13_X25519MLKEM768` or `BHASH_TLS13_SECP256R1MLKEM768` as the
-   final argument on both endpoints.
+   `BHASH_TLS13_X25519MLKEM768`, `BHASH_TLS13_SECP256R1MLKEM768` or
+   `BHASH_TLS13_SECP384R1MLKEM1024` as the final argument on both endpoints.
    The extended constructors also accept `BHASH_TLS13_X25519`.
 2. Route UDP datagrams for one peer to `bhash_quic_receive`. Drain
    `bhash_quic_next` into a 1200-byte buffer after creation, input, writes
