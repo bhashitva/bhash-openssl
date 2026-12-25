@@ -73,7 +73,7 @@ $quic = Join-Path $output 'quic.exe'
 $quicReference = Join-Path $output 'quic-reference.exe'
 Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
 # Link the independent reference listener to the same OpenSSL DLL as the CLI.
-$quicImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
+$quicImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb','SSL_CTX_set_msg_callback',
     'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites',
     'SSL_new_listener','SSL_set_fd','SSL_listen','SSL_accept_connection','SSL_read','SSL_write',
     'SSL_stream_conclude','SSL_shutdown','SSL_free')

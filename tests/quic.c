@@ -165,6 +165,7 @@ static void network_test(int port, int rsa) {
     }
     int64_t start = now_ms(), last = start;
     int sent = 0, received = 0;
+    unsigned int tx = 0, rx = 0;
     while (now_ms() - start < 15000) {
         int64_t now = now_ms();
         assert(bhash_quic_timeout(peer, now - last) >= 0);
@@ -178,6 +179,9 @@ static void network_test(int port, int rsa) {
         }
         struct packet packet;
         while (next(peer, &packet)) {
+            ++tx;
+            if (tx < 8) fprintf(stderr, "QUIC tx %u type %02x size %lld\n", tx, packet.bytes[0],
+                                (long long)packet.size);
             assert(connected && send(fd, (const char *)packet.bytes, (int)packet.size, 0) == packet.size);
         }
         if (sent && received && (port || status == 2)) break;
@@ -197,6 +201,9 @@ static void network_test(int port, int rsa) {
             connected = 1;
         }
         int64_t result = bhash_quic_receive(peer, (uintptr_t)wire, n);
+        ++rx;
+        if (rx < 8) fprintf(stderr, "QUIC rx %u type %02x size %d result %lld\n",
+                            rx, wire[0], n, (long long)result);
         if (result < 0) {
             fprintf(stderr, "QUIC %s rejected packet 0x%02x length %d, status %lld\n",
                     port ? "client" : "server", wire[0], n, (long long)status);

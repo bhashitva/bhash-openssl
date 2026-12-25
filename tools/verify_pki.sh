@@ -452,8 +452,14 @@ trap 'rm -rf -- "$stage"' EXIT
             if [[ -s "$port_file" ]]; then break; fi
             sleep .05
         done
-        timeout 20 "$quic" "$(head -1 "$port_file")" "$profile"
-        wait "$listener"
+        client_ok=1
+        if ! timeout 20 "$quic" "$(head -1 "$port_file")" "$profile"; then
+            client_ok=0
+            kill "$listener" || true
+            wait "$listener" || true
+        else
+            wait "$listener"
+        fi
         port_file="quic-$profile"
         timeout 20 "$quic" 0 "$profile" >"$port_file" &
         listener=$!
@@ -468,6 +474,7 @@ trap 'rm -rf -- "$stage"' EXIT
         wait "$listener"
         grep -q 'bhash-quic' quic-reply
         cat "$port_file"
+        [[ $client_ok == 1 ]]
     done
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     suite=TLS_AES_256_GCM_SHA384

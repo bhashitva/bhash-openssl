@@ -17,6 +17,8 @@ extern const SSL_METHOD *OSSL_QUIC_server_method(void);
 extern SSL_CTX *SSL_CTX_new(const SSL_METHOD *);
 extern void SSL_CTX_free(SSL_CTX *);
 extern void SSL_CTX_set_alpn_select_cb(SSL_CTX *, select_cb, void *);
+extern void SSL_CTX_set_msg_callback(SSL_CTX *,
+    void (*)(int, int, int, const void *, size_t, SSL *, void *));
 extern int SSL_CTX_use_certificate_chain_file(SSL_CTX *, const char *);
 extern int SSL_CTX_use_PrivateKey_file(SSL_CTX *, const char *, int);
 extern int SSL_CTX_set_ciphersuites(SSL_CTX *, const char *);
@@ -51,6 +53,14 @@ static int fail(int line) {
 }
 #define CHECK(test) do { if (!(test)) return fail(__LINE__); } while (0)
 
+static void trace(int write, int version, int type, const void *data, size_t size, SSL *ssl, void *arg) {
+    (void)version;
+    (void)ssl;
+    (void)arg;
+    if (type == 22 && size) fprintf(stderr, "QUIC reference %s TLS message %u\n",
+                                   write ? "sent" : "received", *(const unsigned char *)data);
+}
+
 static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *length,
                            const unsigned char *in, unsigned int size, void *arg) {
     (void)ssl;
@@ -73,6 +83,7 @@ int main(int argc, char **argv) {
     CHECK(SSL_CTX_use_certificate_chain_file(ctx, argv[1]));
     CHECK(SSL_CTX_use_PrivateKey_file(ctx, argv[2], SSL_FILETYPE_PEM));
     SSL_CTX_set_alpn_select_cb(ctx, select_protocol, NULL);
+    SSL_CTX_set_msg_callback(ctx, trace);
     udp_socket fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     CHECK(fd != INVALID_SOCKET);
     struct sockaddr_in addr = {0};
