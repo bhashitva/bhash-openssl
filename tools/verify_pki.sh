@@ -383,19 +383,20 @@ trap 'rm -rf -- "$stage"' EXIT
         done
         timeout 20 "$compat" "$port" tls12 "$profile"
         wait "$listener"
-        timeout 20 "$compat" 0 tls12 "$profile" >tls12-port &
+        port_file="tls12-$profile-port"
+        timeout 20 "$compat" 0 tls12 "$profile" >"$port_file" &
         listener=$!
         for ((i=0; i<100; i++)); do
-            if [[ -s tls12-port ]]; then break; fi
+            if [[ -s "$port_file" ]]; then break; fi
             sleep .05
         done
-        port=$(head -1 tls12-port)
+        port=$(head -1 "$port_file")
         timeout 20 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" \
             -verify_return_error -CAfile compat-ca.pem -servername "$site" -verify_hostname "$site" \
             -quiet <cli-request >tls12-response
         grep -q 'OpenSSL compatibility' tls12-response
         wait "$listener"
-        cat tls12-port
+        cat "$port_file"
     done
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     suite=TLS_AES_256_GCM_SHA384
