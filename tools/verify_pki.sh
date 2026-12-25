@@ -243,6 +243,12 @@ trap 'rm -rf -- "$stage"' EXIT
         -extfile compat-site.ext -out compat-site.pem
     "$reference" x509 -in compat-site.pem -outform DER -out compat-site.der
     "$reference" dgst -sha256 -binary -out compat-site.sha256 compat-site.der
+    sed 's/DNS:other.example.test/DNS:*.api.example.test,DNS:192.0.2.7,IP:127.0.0.1,IP:2001:db8::1/' \
+        compat-site.ext >compat-san.ext
+    "$reference" x509 -req -in compat-site.csr -CA cli-ca.pem -CAkey cli-ca.key -days 1 -sha256 \
+        -extfile compat-san.ext -out compat-san.pem
+    "$reference" x509 -in compat-san.pem -outform DER -out compat-san.der
+    "$reference" dgst -sha256 -binary -out compat-san.sha256 compat-san.der
     "$reference" x509 -in cli-server.pem -outform DER -out compat-leaf.der
     for digest in sha256 sha384 sha512; do
         "$reference" dgst "-$digest" -binary -out "compat.$digest" compat-leaf.der
@@ -283,6 +289,19 @@ trap 'rm -rf -- "$stage"' EXIT
     done
     timeout 20 "$compat" "$port"
     wait "$listener"
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+    timeout 45 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www \
+        -cert compat-san.pem -key compat-site.key -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256 \
+        >compat-san.log 2>&1 &
+    listener=$!
+    for ((i=0; i<100; i++)); do
+        if grep -q ACCEPT compat-san.log; then break; fi
+        sleep .05
+    done
+    timeout 20 "$compat_reference" "$port" san
+    timeout 20 "$compat" "$port" san
+    kill "$listener"
+    wait "$listener" || true
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     suite=TLS_AES_256_GCM_SHA384
     timeout 40 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 2 \

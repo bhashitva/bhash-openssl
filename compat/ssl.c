@@ -44,7 +44,9 @@ struct ssl_st {
     enum role role;
     struct verification verify;
     BIO *input, *output;
-    char *host, *sni;
+    X509_VERIFY_PARAM param;
+    uint64_t identity_error;
+    char *sni;
     char server_name[254];
     int selecting;
     struct protocols alpn;
@@ -458,7 +460,6 @@ void SSL_free(SSL *ssl) {
     SSL_CTX_free(ssl->initial_ctx);
     X509_free(ssl->peer);
     free(ssl->capture);
-    free(ssl->host);
     free(ssl->sni);
     free(ssl);
 }
@@ -497,9 +498,7 @@ static int set_name(char **slot, const char *name) {
     return 1;
 }
 
-int SSL_set1_host(SSL *ssl, const char *name) {
-    return ssl && !ssl->tls && set_name(&ssl->host, name);
-}
+X509_VERIFY_PARAM *SSL_get0_param(SSL *ssl) { return ssl ? &ssl->param : NULL; }
 
 int SSL_set_tlsext_host_name(SSL *ssl, const char *name) {
     return ssl && !ssl->tls && set_name(&ssl->sni, name);
@@ -539,6 +538,8 @@ static int retry(SSL *ssl, int64_t result, enum compat_error reason) {
 
 static int start(SSL *ssl) {
     SSL_CTX *ctx = ssl->ctx;
+    X509_VERIFY_PARAM *param = &ssl->param;
+    param->locked = 1;
     int mode = ssl->verify.mode;
     int flags = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT | SSL_VERIFY_CLIENT_ONCE;
     if (!ssl->input || !ssl->output || ssl->verify.callback || ssl->role == UNSET ||
@@ -549,13 +550,20 @@ static int start(SSL *ssl) {
         if (!ssl->capture) return 0;
     }
     if (ssl->role == CLIENT) {
-        if (!ssl->host || (ctx->key != NULL) != (ctx->count != 0)) return 0;
+        if ((!param->host[0] && !param->ip_length) || (param->flags & ~COMPAT_HOST_FLAGS) ||
+            (ctx->key != NULL) != (ctx->count != 0)) return 0;
+        uintptr_t reference[] = {
+            (uintptr_t)param->host, strlen(param->host),
+            (uintptr_t)param->ip, param->ip_length,
+            param->flags & X509_CHECK_FLAG_NO_WILDCARDS,
+            (uintptr_t)param->peername, (uintptr_t)&ssl->identity_error
+        };
         uintptr_t presentation[] = {
             ssl->sni ? (uintptr_t)ssl->sni : UINTPTR_MAX,
             (uintptr_t)ctx->cipher, 0
         };
         ssl->tls = bhash_compat_client((uintptr_t)ctx->file, (uintptr_t)ctx->directory,
-            (uintptr_t)ssl->host, ssl->input->native, ssl->output->native,
+            (uintptr_t)reference, ssl->input->native, ssl->output->native,
             (uintptr_t)ssl->alpn.list, ssl->alpn.length, (uintptr_t)presentation);
         if (ssl->tls && ctx->key) {
             bhash_tls13_der_certificate chain[32];
@@ -564,6 +572,7 @@ static int start(SSL *ssl) {
                                                     (uintptr_t)ctx->key->der, ctx->key->length)) return 0;
         }
     } else {
+        if (param->host[0] || param->ip_length) return 0;
         if (!ctx->servername && (!ctx->key || !ctx->count)) return 0;
         ssl->tls = bhash_compat_server(ssl->input->native, ssl->output->native, ctx->cipher,
             (uintptr_t)select_site, (uintptr_t)select_alpn, (uintptr_t)ssl);
@@ -595,6 +604,7 @@ static int finish(SSL *ssl) {
     for (size_t i = 0; i < 3; i++) {
         if (info[0] == (uint64_t)suites[i].id) {
             ssl->cipher = &suites[i];
+            ssl->param.authenticated = 1;
             return 1;
         }
     }
@@ -715,6 +725,7 @@ const SSL_CIPHER *SSL_get_current_cipher(const SSL *ssl) { return ssl ? ssl->cip
 const char *SSL_CIPHER_get_name(const SSL_CIPHER *cipher) { return cipher ? cipher->name : "(NONE)"; }
 
 long SSL_get_verify_result(const SSL *ssl) {
+    if (ssl && ssl->identity_error) return (long)ssl->identity_error;
     return SSL_is_init_finished(ssl) ? X509_V_OK : X509_V_ERR_UNSPECIFIED;
 }
 

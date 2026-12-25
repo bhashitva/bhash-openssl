@@ -40,12 +40,35 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
-with `SSL_set1_host` and the SNI name separately with `SSL_set_tlsext_host_name`.
+or IP address with `SSL_set1_host` and the SNI name separately with `SSL_set_tlsext_host_name`.
 Clients always verify the chain and hostname, including with `SSL_VERIFY_NONE`.
 Use `SSL_VERIFY_PEER` for explicit server certificate verification on a client.
 Verification callbacks cause the handshake to fail. Use one of the three supported
 TLS 1.3 suites or the default suite list. The client ALPN list is limited to
 1024 bytes. The server selects a protocol through `SSL_CTX_set_alpn_select_cb`.
+
+### DNS and IP SAN verification with the English API
+
+Use `SSL_set1_host(ssl, "api.example.test")` for a DNS name or pass an IPv4
+or IPv6 literal without brackets, ports or zone identifiers. DNS comparisons
+ignore ASCII case. The SAN `*.example.test` matches `api.example.test` only
+at that depth. Set `X509_CHECK_FLAG_NO_WILDCARDS` with `SSL_set_hostflags`
+to require exact DNS names. Partial wildcards and common-name fallback
+are disabled. The supported flags also include `X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS`
+and `X509_CHECK_FLAG_NEVER_CHECK_SUBJECT`.
+
+IP verification compares the exact address bytes in an `iPAddress` SAN.
+The address stays out of SNI. Use `SSL_get0_param` with
+`X509_VERIFY_PARAM_set1_ip_asc` for text or `X509_VERIFY_PARAM_set1_ip`
+for 4 or 16 network-order bytes. If both DNS and IP constraints are set
+through the verification parameters, both must match. Set all constraints
+before the handshake. A subsequent `SSL_set1_host` replaces both.
+
+After a successful DNS handshake, `SSL_get0_peername` returns the matched
+SAN, including any wildcard. On a mismatch, `SSL_get_verify_result` reports
+`X509_V_ERR_HOSTNAME_MISMATCH` or `X509_V_ERR_IP_ADDRESS_MISMATCH`.
+`X509_check_host`, `X509_check_ip` and `X509_check_ip_asc` check a
+certificate's SANs independently of its trust chain.
 
 ### SNI certificate selection with the English API
 

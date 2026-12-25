@@ -1,6 +1,7 @@
 #include <openssl/ssl.h>
 #include <openssl/pem.h>
 #include <openssl/err.h>
+#include <openssl/x509v3.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +77,31 @@ static void crypto_test(void) {
     ERR_clear_error();
     CHECK(!ERR_peek_error());
     puts("OpenSSL compatibility X509, EVP, PEM and ERR passed");
+}
+
+static void san_checks(void) {
+    unsigned char der[8192];
+    size_t length = load("compat-san.der", der, sizeof(der));
+    const unsigned char *cursor = der;
+    X509 *cert = d2i_X509(NULL, &cursor, (long)length);
+    CHECK(cert);
+    unsigned int flags = X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT;
+    char *matched = NULL;
+    CHECK(X509_check_host(cert, "MiXeD.api.example.test", 0, flags, &matched) == 1);
+    CHECK(matched && !strcmp(matched, "*.api.example.test"));
+    OPENSSL_free(matched);
+    CHECK(X509_check_host(cert, "api.example.test", 0, flags, NULL) == 0);
+    CHECK(X509_check_host(cert, "deep.a.api.example.test", 0, flags, NULL) == 0);
+    CHECK(X509_check_host(cert, "a.api.example.test", 0, X509_CHECK_FLAG_NO_WILDCARDS, NULL) == 0);
+    CHECK(X509_check_host(cert, "a.api.example.test\0suffix", 25, flags, NULL) == -2);
+    CHECK(X509_check_ip_asc(cert, "2001:0DB8:0:0:0:0:0:1", 0) == 1);
+    CHECK(X509_check_ip_asc(cert, "2001:db8::2", 0) == 0);
+    CHECK(X509_check_ip_asc(cert, "192.0.2.7", 0) == 0);
+    const unsigned char ip[] = {127, 0, 0, 1};
+    CHECK(X509_check_ip(cert, ip, sizeof(ip), 0) == 1);
+    CHECK(X509_check_ip(cert, ip, 3, 0) <= 0);
+    X509_free(cert);
+    puts("OpenSSL compatibility X509 wildcard and IP SAN checks passed");
 }
 
 static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *length,
@@ -304,6 +330,73 @@ int open_loopback(int port);
 int accept_loopback(int listener);
 void close_loopback(int fd);
 
+static void san_client(int port) {
+    static const unsigned char ipv4[] = {127, 0, 0, 1};
+    static const unsigned char ipv6[] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    const char *dns = "MiXeD.api.example.test";
+    const char *wildcard = "*.api.example.test";
+    const struct {
+        const char *host, *ip, *matched;
+        const unsigned char *binary;
+        size_t length;
+        unsigned int flags;
+        long expected;
+    } cases[] = {
+        {dns, NULL, wildcard, NULL, 0, 0, X509_V_OK},
+        {"api.example.test", NULL, NULL, NULL, 0, 0, X509_V_ERR_HOSTNAME_MISMATCH},
+        {"deep.a.api.example.test", NULL, NULL, NULL, 0, 0, X509_V_ERR_HOSTNAME_MISMATCH},
+        {dns, NULL, NULL, NULL, 0, X509_CHECK_FLAG_NO_WILDCARDS, X509_V_ERR_HOSTNAME_MISMATCH},
+        {"127.0.0.1", NULL, NULL, NULL, 0, 0, X509_V_OK},
+        {"2001:db8::1", NULL, NULL, NULL, 0, 0, X509_V_OK},
+        {"192.0.2.7", NULL, NULL, NULL, 0, 0, X509_V_ERR_IP_ADDRESS_MISMATCH},
+        {NULL, "2001:DB8::2", NULL, NULL, 0, 0, X509_V_ERR_IP_ADDRESS_MISMATCH},
+        {NULL, NULL, NULL, ipv4, sizeof(ipv4), 0, X509_V_OK},
+        {NULL, NULL, NULL, ipv6, sizeof(ipv6), 0, X509_V_OK},
+        {dns, "127.0.0.1", wildcard, NULL, 0, 0, X509_V_OK},
+        {dns, "127.0.0.2", NULL, NULL, 0, 0, X509_V_ERR_IP_ADDRESS_MISMATCH}
+    };
+    SSL_CTX *ctx = make_context(0, SERVER_ONLY, "compat-ca.pem");
+    for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); i++) {
+        SSL *ssl = SSL_new(ctx);
+        CHECK(ssl);
+        X509_VERIFY_PARAM *param = SSL_get0_param(ssl);
+        CHECK(param);
+        SSL_set_hostflags(ssl, cases[i].flags | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
+                          X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
+        CHECK(X509_VERIFY_PARAM_get_hostflags(param) == (cases[i].flags |
+              X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT));
+        if (cases[i].host && cases[i].ip) {
+            CHECK(X509_VERIFY_PARAM_set1_host(param, cases[i].host, strlen(cases[i].host)));
+        } else if (cases[i].host) CHECK(SSL_set1_host(ssl, cases[i].host));
+        if (cases[i].ip) CHECK(X509_VERIFY_PARAM_set1_ip_asc(param, cases[i].ip));
+        if (cases[i].binary) CHECK(X509_VERIFY_PARAM_set1_ip(param, cases[i].binary, cases[i].length));
+        if (cases[i].host == dns) CHECK(SSL_set_tlsext_host_name(ssl, dns));
+        else CHECK(!SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name));
+        int fd = open_loopback(port);
+        CHECK(fd >= 0 && SSL_set_fd(ssl, fd));
+        int result;
+        do { result = SSL_connect(ssl); } while (result < 0 && wants_io(ssl, result));
+        CHECK(SSL_get_verify_result(ssl) == cases[i].expected);
+        if (cases[i].expected == X509_V_OK) {
+            CHECK(result == 1);
+            negotiated(ssl, "compat-san.sha256", "http/1.1");
+            const char *matched = SSL_get0_peername(ssl);
+            CHECK(matched == X509_VERIFY_PARAM_get0_peername(param));
+            CHECK(cases[i].matched ? matched && !strcmp(matched, cases[i].matched) : !matched);
+            do { result = SSL_shutdown(ssl); } while (result < 0 && wants_io(ssl, result));
+            CHECK(result >= 0);
+        } else {
+            CHECK(result < 0 && SSL_get_error(ssl, result) == SSL_ERROR_SSL);
+            CHECK(!SSL_is_init_finished(ssl) && !SSL_get0_peer_certificate(ssl) && ERR_get_error());
+            ERR_clear_error();
+        }
+        SSL_free(ssl);
+        close_loopback(fd);
+    }
+    SSL_CTX_free(ctx);
+    puts("OpenSSL compatibility wildcard DNS, IPv4 and IPv6 SAN handshakes passed");
+}
+
 static void exchange(SSL *ssl, int fd, int server, const char *protocol) {
     CHECK(fd >= 0 && SSL_set_fd(ssl, fd) && SSL_get_fd(ssl) == fd);
     int result;
@@ -378,6 +471,7 @@ static void network_test(int port) {
 int main(int argc, char **argv) {
     if (argc == 1) {
         crypto_test();
+        san_checks();
         mismatched_key();
         memory_test(SERVER_ONLY, 0, SUCCESS);
         memory_test(SERVER_ONLY, 1, SUCCESS);
@@ -391,6 +485,8 @@ int main(int argc, char **argv) {
         memory_test(REQUIRED, 1, DEPTH_EXCEEDED);
         sni_memory_test();
         puts("OpenSSL compatibility memory mTLS, optional authentication and rejection tests passed");
+    } else if (argc == 3 && !strcmp(argv[2], "san")) {
+        san_client(atoi(argv[1]));
     } else {
         CHECK(argc == 2);
         network_test(atoi(argv[1]));
