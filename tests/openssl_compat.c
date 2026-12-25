@@ -443,7 +443,7 @@ static void san_client(int port) {
     puts("OpenSSL compatibility wildcard DNS, IPv4 and IPv6 SAN handshakes passed");
 }
 
-static void exchange(SSL *ssl, int fd, int server, const char *protocol) {
+static void exchange(SSL *ssl, int fd, int server, const char *protocol, const char *fingerprint) {
     CHECK(fd >= 0 && SSL_set_fd(ssl, fd) && SSL_get_fd(ssl) == fd);
     int result;
     do {
@@ -456,8 +456,7 @@ static void exchange(SSL *ssl, int fd, int server, const char *protocol) {
         return;
     }
     CHECK(result == 1);
-    negotiated(ssl, server ? (SSL_version(ssl) == TLS1_2_VERSION ? NULL : "compat-client.sha256")
-                           : "compat.sha256", protocol);
+    negotiated(ssl, fingerprint, protocol);
     const char *request = "GET / HTTP/1.0\r\n\r\n";
     const char *reply = "HTTP/1.0 200 OK\r\n\r\nOpenSSL compatibility\n";
     const char *send = server ? reply : request;
@@ -488,7 +487,7 @@ static void network_test(int port) {
     CHECK(fd >= 0);
     if (port) {
         SSL *client = endpoint(0, host, REQUIRED, "compat-ca.pem");
-        exchange(client, fd, 0, "http/1.1");
+        exchange(client, fd, 0, "http/1.1", "compat.sha256");
         SSL_free(client);
         puts("OpenSSL compatibility mTLS client passed");
     } else {
@@ -504,7 +503,7 @@ static void network_test(int port) {
             int socket = accept_loopback(fd);
             SSL *server = SSL_new(listener);
             CHECK(server);
-            exchange(server, socket, 1, protocols[i]);
+            exchange(server, socket, 1, protocols[i], "compat-client.sha256");
             const char *name = SSL_get_servername(server, TLSEXT_NAMETYPE_host_name);
             CHECK(names[i] ? name && !strcmp(name, names[i]) : !name);
             CHECK(SSL_get_SSL_CTX(server) == (i == 1 ? site : listener));
@@ -678,7 +677,7 @@ static void network12(int port, int rsa) {
     int listener = open_loopback(port);
     int fd = port ? listener : accept_loopback(listener);
     SSL *ssl = endpoint12(!port, rsa, rsa ? alternate : host);
-    exchange(ssl, fd, !port, "http/1.1");
+    exchange(ssl, fd, !port, "http/1.1", port ? "compat.sha256" : NULL);
     CHECK(SSL_version(ssl) == TLS1_2_VERSION && !strcmp(SSL_get_cipher_name(ssl), suites12[rsa]));
     SSL_free(ssl);
     close_loopback(fd);
@@ -727,6 +726,27 @@ static void memory12(int rsa, int wrong_host) {
     SSL_free(server);
 }
 
+static void hybrid_network(int port) {
+    SSL_CTX *ctx = make_context(!port, SERVER_ONLY, "compat-ca.pem");
+    CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    CHECK(SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768"));
+    SSL *ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    CHECK(ssl);
+    if (port) {
+        CHECK(SSL_set_tlsext_host_name(ssl, host));
+        CHECK(SSL_set1_host(ssl, host));
+    }
+    int listener = open_loopback(port);
+    int fd = port ? listener : accept_loopback(listener);
+    exchange(ssl, fd, !port, "http/1.1", port ? "compat.sha256" : NULL);
+    CHECK(SSL_version(ssl) == TLS1_3_VERSION);
+    SSL_free(ssl);
+    close_loopback(fd);
+    if (!port) close_loopback(listener);
+    printf("TLS 1.3 X25519MLKEM768 %s with OpenSSL passed\n", port ? "client" : "server");
+}
+
 int main(int argc, char **argv) {
     if (argc == 1) {
         crypto_test();
@@ -735,7 +755,9 @@ int main(int argc, char **argv) {
         memory12(0, 1);
 #ifdef BHASH_OPENSSL_SSL_H
         void tls12_native_test(void);
+        void hybrid_native_test(void);
         tls12_native_test();
+        hybrid_native_test();
 #endif
         puts("TLS 1.2 memory BIO, hostname verification and shutdown tests passed");
         san_checks();
@@ -759,6 +781,8 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
+    } else if (argc == 3 && !strcmp(argv[2], "hybrid")) {
+        hybrid_network(atoi(argv[1]));
     } else if (argc == 3 && !strcmp(argv[2], "san")) {
         san_client(atoi(argv[1]));
     } else if (argc == 4 && !strcmp(argv[2], "ocsp")) {

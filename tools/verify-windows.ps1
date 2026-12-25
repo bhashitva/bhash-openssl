@@ -1172,6 +1172,30 @@ try {
         if (!$referenceServer.HasExited) { $referenceServer.Kill() }
         $referenceServer.WaitForExit()
     }
+    $hybrid = @('-tls1_3','-groups','X25519MLKEM768','-alpn','http/1.1','-ciphersuites','TLS_AES_128_GCM_SHA256')
+    $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert','tls-server.pem',
+        '-key','server.key','-cert_chain','tls-chain.pem') + $hybrid
+    $referenceServer = Start-Process @launch
+    try {
+        Wait-OpenSslListener $referenceServer $port
+        Invoke-Checked $compat @("$port",'hybrid')
+    } finally {
+        if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+        $referenceServer.WaitForExit()
+    }
+    $portPath = Join-Path $stage 'hybrid-port'
+    $native = Start-BhashListener $compat $stage $portPath 'hybrid'
+    try {
+        $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @hybrid `
+            -verify_return_error -CAfile compat-ca.pem -servername server.example.test `
+            -verify_hostname server.example.test -quiet 2>hybrid-client.err
+        Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
+            "X25519MLKEM768 server failed. $(Get-Content hybrid-client.err)"
+        Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'Hybrid server failed.'
+        Get-Content $portPath
+    } finally {
+        if (!$native.Process.HasExited) { $native.Process.Kill() }
+    }
     foreach ($profile in 'ec','rsa') {
         $suite = 'ECDHE-ECDSA-AES128-GCM-SHA256'
         $site = 'server.example.test'

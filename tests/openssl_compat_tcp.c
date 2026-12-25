@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 int open_loopback(int port) {
@@ -64,6 +65,81 @@ static void transfer(bhash_bio source, bhash_bio dest, int corrupt) {
     assert(size > 0 && !bhash_bio_pending(source));
     if (corrupt) wire[size - 1] ^= 1;
     assert(bhash_bio_write(dest, (uintptr_t)wire, size) == size);
+}
+
+// Locate the first share in the single TLS record by its group and length.
+static unsigned char *hybrid_share(unsigned char *wire, int64_t size, int server) {
+    int length = server ? 1120 : 1216;
+    for (int i = 5; i + 4 + length <= size; i++) {
+        if (wire[i] == 0x11 && wire[i+1] == 0xec && wire[i+2] == length / 256 &&
+            wire[i+3] == length % 256) return wire + i + 4;
+    }
+    return NULL;
+}
+
+void hybrid_native_test(void) {
+    unsigned char leaf[8192], issuer[8192], key[8192], wire[8192];
+    bhash_tls13_der_certificate chain[] = {
+        {(uintptr_t)leaf, fixture("compat-leaf.der", leaf, sizeof(leaf))},
+        {(uintptr_t)issuer, fixture("compat-issuer.der", issuer, sizeof(issuer))}
+    };
+    bhash_bio view = bhash_bio_new_view((uintptr_t)key, fixture("compat-key.pem", key, sizeof(key)));
+    bhash_pem pem = bhash_pem_read(view);
+    assert(pem);
+    const char name[] = "server.example.test";
+    for (int mode = 0; mode < 5; ++mode) {
+        bhash_bio ci = bhash_bio_new(), co = bhash_bio_new();
+        bhash_bio si = bhash_bio_new(), so = bhash_bio_new();
+        // Fixed test-only server entropy. The client and encapsulation use OS randomness.
+        unsigned char entropy[64] = {1};
+        entropy[32] = 3;
+        bhash_tls13 client = bhash_tls13_new_x509_hybrid((uintptr_t)"compat-ca.pem", 0,
+            (uintptr_t)name, sizeof(name)-1, ci, co);
+        bhash_tls13 server = bhash_tls13_server_new_x509_p256((uintptr_t)chain, 2, bhash_pem_data(pem),
+            bhash_pem_length(pem), (uintptr_t)entropy, si, so);
+        assert(client && server && !bhash_tls13_get_group(client));
+        if (mode != 4) assert(bhash_tls13_server_use_x25519mlkem768(server));
+        int64_t size = bhash_bio_read(co, (uintptr_t)wire, sizeof(wire));
+        unsigned char *share = hybrid_share(wire, size, 0);
+        assert(share);
+        if (mode == 1) { share[0] = 255; share[1] |= 15; } // Noncanonical coefficient
+        if (mode == 2) memset(share + 1184, 0, 32);
+        assert(bhash_bio_write(si, (uintptr_t)wire, size) == size);
+        int64_t result = bhash_tls13_step(server);
+        if (mode == 1 || mode == 2 || mode == 4) {
+            assert(result == -1 && !bhash_tls13_get_group(server));
+        } else {
+            assert(result == 0);
+            size = bhash_bio_read(so, (uintptr_t)wire, sizeof(wire));
+            share = hybrid_share(wire, size, 1);
+            assert(share);
+            if (mode == 3) share[0] ^= 1;
+            assert(bhash_bio_write(ci, (uintptr_t)wire, size) == size);
+            result = bhash_tls13_step(client);
+            if (mode == 3) {
+                assert(result == -1 && !bhash_tls13_get_group(client));
+            } else {
+                assert(result == 1);
+                transfer(co, si, 0);
+                assert(bhash_tls13_step(server) == 1);
+                assert(bhash_tls13_get_group(client) == BHASH_TLS13_X25519MLKEM768);
+                assert(bhash_tls13_get_group(server) == BHASH_TLS13_X25519MLKEM768);
+                assert(bhash_tls13_write(client, (uintptr_t)"hybrid", 6) == 6);
+                transfer(co, si, 0);
+                assert(bhash_tls13_read(server, (uintptr_t)wire, sizeof(wire)) == 6);
+                assert(!memcmp(wire, "hybrid", 6));
+            }
+        }
+        bhash_tls13_free(client);
+        bhash_tls13_free(server);
+        bhash_bio_free(ci);
+        bhash_bio_free(co);
+        bhash_bio_free(si);
+        bhash_bio_free(so);
+    }
+    bhash_pem_free(pem);
+    bhash_bio_free(view);
+    puts("X25519MLKEM768 native handshake, key validation and rejection tests passed");
 }
 
 void tls12_native_test(void) {
