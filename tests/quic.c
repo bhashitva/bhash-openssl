@@ -34,7 +34,18 @@ static size_t fixture(const char *name, unsigned char *data, size_t capacity) {
     return size;
 }
 
-static bhash_quic server_new(int rsa, int hybrid) {
+static const struct quic_group {
+    int id;
+    const char *name;
+} groups[] = {
+    {BHASH_TLS13_X25519, "X25519"},
+    {BHASH_TLS13_X25519MLKEM768, "X25519MLKEM768"},
+    {BHASH_TLS13_SECP256R1MLKEM768, "SecP256r1MLKEM768"}
+};
+
+static const size_t group_count = sizeof(groups) / sizeof(groups[0]);
+
+static bhash_quic server_new(int rsa, int group) {
     unsigned char leaf[8192], issuer[8192], key[8192];
     bhash_tls13_der_certificate chain[] = {
         {(uintptr_t)leaf, fixture(rsa ? "compat-site.der" : "compat-leaf.der", leaf, sizeof(leaf))},
@@ -48,9 +59,9 @@ static bhash_quic server_new(int rsa, int hybrid) {
 #ifndef _WIN32
     if (rsa) count = 1;
 #endif
-    bhash_quic peer = hybrid
+    bhash_quic peer = group != BHASH_TLS13_X25519
         ? bhash_quic_server_new_ex((uintptr_t)chain, count, bhash_pem_data(pem), bhash_pem_length(pem),
-                                  (uintptr_t)"bhash-test", 10, BHASH_TLS13_X25519MLKEM768)
+                                  (uintptr_t)"bhash-test", 10, group)
         : bhash_quic_server_new((uintptr_t)chain, count, bhash_pem_data(pem), bhash_pem_length(pem),
                                (uintptr_t)"bhash-test", 10);
     bhash_pem_free(pem);
@@ -59,10 +70,10 @@ static bhash_quic server_new(int rsa, int hybrid) {
     return peer;
 }
 
-static bhash_quic client_new(const char *host, int hybrid) {
-    bhash_quic peer = hybrid
+static bhash_quic client_new(const char *host, int group) {
+    bhash_quic peer = group != BHASH_TLS13_X25519
         ? bhash_quic_client_new_ex((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, strlen(host),
-                                  (uintptr_t)"bhash-test", 10, BHASH_TLS13_X25519MLKEM768)
+                                  (uintptr_t)"bhash-test", 10, group)
         : bhash_quic_client_new((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, strlen(host),
                                (uintptr_t)"bhash-test", 10);
     assert(peer);
@@ -89,9 +100,9 @@ static void transfer(bhash_quic from, bhash_quic to) {
     while (next(from, &packet)) assert(feed(to, &packet) == 1);
 }
 
-static void memory_test(int hybrid) {
-    bhash_quic client = client_new("server.example.test", hybrid), server = server_new(0, hybrid);
-    int group = hybrid ? BHASH_TLS13_X25519MLKEM768 : BHASH_TLS13_X25519;
+static void memory_test(const struct quic_group *selected) {
+    int group = selected->id;
+    bhash_quic client = client_new("server.example.test", group), server = server_new(0, group);
     assert(!bhash_quic_get_group(client) && !bhash_quic_get_group(server));
     struct packet packet, first, second;
     assert(bhash_quic_next(client, (uintptr_t)packet.bytes, 1199) == -2);
@@ -101,7 +112,7 @@ static void memory_test(int hybrid) {
     assert(!bhash_quic_receive(server, (uintptr_t)packet.bytes, packet.size));
     assert(bhash_quic_timeout(client, 1000) == 1);
     assert(next(client, &packet));
-    if (hybrid) {
+    if (group != BHASH_TLS13_X25519) {
         // The client and server key shares each span two padded Initials.
         assert(next(client, &second) && second.size == 1200);
         assert(feed(server, &second) == 1 && !bhash_quic_status(server));
@@ -109,7 +120,7 @@ static void memory_test(int hybrid) {
     }
     assert(feed(server, &packet) == 1);
     assert(next(server, &packet) && packet.size == 1200);
-    if (hybrid) {
+    if (group != BHASH_TLS13_X25519) {
         assert(next(server, &second) && second.size == 1200);
         assert(feed(client, &second) == 1 && !bhash_quic_status(client));
     }
@@ -146,11 +157,11 @@ static void memory_test(int hybrid) {
     bhash_quic_free(client);
     bhash_quic_free(server);
     printf("QUIC v1 %s Initial padding, recovery, reordered CRYPTO and STREAM, replay, FIN and close passed\n",
-           hybrid ? "X25519MLKEM768" : "X25519");
+           selected->name);
 }
 
-static void reject_wrong_host(int hybrid) {
-    bhash_quic client = client_new("wrong.example.test", hybrid), server = server_new(0, hybrid);
+static void reject_wrong_host(int group) {
+    bhash_quic client = client_new("wrong.example.test", group), server = server_new(0, group);
     struct packet packet;
     transfer(client, server);
     int64_t result = 0;
@@ -166,15 +177,18 @@ static void reject_wrong_group(void) {
     const char *host = "server.example.test";
     assert(!bhash_quic_client_new_ex((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, strlen(host),
                                     (uintptr_t)"bhash-test", 10, BHASH_TLS13_MLKEM768));
-    for (int hybrid = 0; hybrid <= 1; ++hybrid) {
-        bhash_quic client = client_new(host, hybrid), server = server_new(0, !hybrid);
-        struct packet packet;
-        int64_t result = 0;
-        while (next(client, &packet) && result >= 0) result = feed(server, &packet);
-        assert(result == -1 && bhash_quic_status(server) == -1 && !bhash_quic_get_group(server));
-        assert(bhash_quic_write(server, (uintptr_t)"data", 4) == -1);
-        bhash_quic_free(client);
-        bhash_quic_free(server);
+    for (size_t i = 0; i < group_count; ++i) {
+        for (size_t j = 0; j < group_count; ++j) {
+            if (i == j) continue;
+            bhash_quic client = client_new(host, groups[i].id), server = server_new(0, groups[j].id);
+            struct packet packet;
+            int64_t result = 0;
+            while (next(client, &packet) && result >= 0) result = feed(server, &packet);
+            assert(result == -1 && bhash_quic_status(server) == -1 && !bhash_quic_get_group(server));
+            assert(bhash_quic_write(server, (uintptr_t)"data", 4) == -1);
+            bhash_quic_free(client);
+            bhash_quic_free(server);
+        }
     }
     puts("QUIC v1 rejected mismatched key exchange groups in both directions");
 }
@@ -189,7 +203,8 @@ static int64_t now_ms(void) {
 #endif
 }
 
-static void network_test(int port, int rsa, int hybrid) {
+static void network_test(int port, int rsa, const struct quic_group *selected) {
+    int group = selected->id;
 #ifdef _WIN32
     WSADATA ws;
     assert(!WSAStartup(MAKEWORD(2,2), &ws));
@@ -200,8 +215,8 @@ static void network_test(int port, int rsa, int hybrid) {
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((unsigned short)port);
-    bhash_quic peer = port ? client_new(rsa ? "other.example.test" : "server.example.test", hybrid)
-                           : server_new(rsa, hybrid);
+    bhash_quic peer = port ? client_new(rsa ? "other.example.test" : "server.example.test", group)
+                           : server_new(rsa, group);
     int connected = port != 0;
     if (connected) {
         assert(!connect(fd, (struct sockaddr *)&addr, sizeof(addr)));
@@ -222,7 +237,7 @@ static void network_test(int port, int rsa, int hybrid) {
         int64_t status = bhash_quic_status(peer);
         assert(status >= 0);
         if (status == 1) {
-            assert(bhash_quic_get_group(peer) == (hybrid ? BHASH_TLS13_X25519MLKEM768 : BHASH_TLS13_X25519));
+            assert(bhash_quic_get_group(peer) == group);
         }
         if (status == 1 && !sent && (port || received)) {
             assert(bhash_quic_write(peer, (uintptr_t)"bhash-quic\n", 11) == 11);
@@ -276,7 +291,7 @@ static void network_test(int port, int rsa, int hybrid) {
                 port ? "client" : "server", (long long)bhash_quic_status(peer), sent, received);
         exit(1);
     }
-    printf("QUIC v1 %s %s with OpenSSL %s passed\n", hybrid ? "X25519MLKEM768" : "X25519",
+    printf("QUIC v1 %s %s with OpenSSL %s passed\n", selected->name,
            port ? "client" : "server", rsa ? "RSA" : "P-256");
     bhash_quic_free(peer);
     closesocket(fd);
@@ -287,15 +302,18 @@ static void network_test(int port, int rsa, int hybrid) {
 
 int main(int argc, char **argv) {
     if (argc == 1) {
-        for (int hybrid = 0; hybrid <= 1; ++hybrid) {
-            memory_test(hybrid);
-            reject_wrong_host(hybrid);
+        for (size_t i = 0; i < group_count; ++i) {
+            memory_test(&groups[i]);
+            reject_wrong_host(groups[i].id);
         }
         reject_wrong_group();
     } else {
         assert((argc == 3 || argc == 4) && (!strcmp(argv[2], "rsa") || !strcmp(argv[2], "ec")));
-        assert(argc == 3 || !strcmp(argv[3], "X25519MLKEM768") || !strcmp(argv[3], "X25519"));
-        network_test(atoi(argv[1]), !strcmp(argv[2], "rsa"), argc == 4 && !strcmp(argv[3], "X25519MLKEM768"));
+        const char *name = argc == 4 ? argv[3] : "X25519";
+        size_t i = 0;
+        while (i < group_count && strcmp(name, groups[i].name)) ++i;
+        assert(i < group_count);
+        network_test(atoi(argv[1]), !strcmp(argv[2], "rsa"), &groups[i]);
     }
     return 0;
 }

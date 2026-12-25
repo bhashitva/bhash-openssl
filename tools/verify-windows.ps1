@@ -1470,7 +1470,7 @@ try {
             $site = 'other.example.test'
             $identity = @('compat-site.pem','compat-site.key')
         }
-        foreach ($group in 'X25519','X25519MLKEM768') {
+        foreach ($group in 'X25519','X25519MLKEM768','SecP256r1MLKEM768') {
             $portPath = Join-Path $stage "quic-reference-$profile-$group"
             $referenceServer = Start-Process -FilePath $quicReference -WorkingDirectory $stage -WindowStyle Hidden `
                 -ArgumentList ($identity + $group) -PassThru -RedirectStandardOutput $portPath `

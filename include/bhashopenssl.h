@@ -305,7 +305,8 @@ bhash_quic bhash_quic_client_new(uintptr_t file, uintptr_t directory,
 bhash_quic bhash_quic_server_new(uintptr_t chain, int64_t count,
     uintptr_t key, int64_t key_length, uintptr_t alpn, int64_t alpn_length);
 /* The original constructors use X25519. The extended forms require the
- * specified group, BHASH_TLS13_X25519 or BHASH_TLS13_X25519MLKEM768.
+ * specified group, BHASH_TLS13_X25519, BHASH_TLS13_X25519MLKEM768 or
+ * BHASH_TLS13_SECP256R1MLKEM768.
  * An unsupported group returns zero. */
 bhash_quic bhash_quic_client_new_ex(uintptr_t file, uintptr_t directory,
     uintptr_t host, int64_t host_length, uintptr_t alpn, int64_t alpn_length, int64_t group);
