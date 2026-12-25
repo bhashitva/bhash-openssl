@@ -93,6 +93,47 @@ callback. The connection retains its original cipher suite and client
 authentication settings, including its trust store. `SSL_get_SSL_CTX`
 returns the active context. A context switch affects only that connection.
 
+### OCSP stapling and revocation with the English API
+
+For each site, load the issuing trust anchors with
+`SSL_CTX_load_verify_locations` and register a callback with
+`SSL_CTX_set_tlsext_status_cb` and `SSL_CTX_set_tlsext_status_arg`.
+The server invokes the selected site's callback only for an OCSP request.
+Use `SSL_get_certificate` to identify its leaf. Pass a DER response allocated
+with `OPENSSL_malloc` to `SSL_set_tlsext_status_ocsp_resp`. On success the SSL
+object owns the buffer. Return `SSL_TLSEXT_ERR_OK` to staple it,
+`SSL_TLSEXT_ERR_NOACK` to omit it, or `SSL_TLSEXT_ERR_ALERT_FATAL` to abort.
+The server checks the chain, responder authorization, signature, status and
+freshness against the selected site's roots before sending a response.
+
+Clients request a staple with `SSL_set_tlsext_status_type` or
+`SSL_CTX_set_tlsext_status_type` and `TLSEXT_STATUSTYPE_ocsp`. A supplied
+response must verify. A missing response is allowed unless a client status
+callback rejects it or strict stapling is enabled. The callback can read the
+borrowed leaf DER with `SSL_get_tlsext_status_ocsp_resp` and must return a
+positive value to accept. The accessor returns -1 for an absent response.
+
+The Bhash extensions accept up to 32 DER response paths. Configure them on
+the context before creating connections. The library copies the paths and
+reads the files for each handshake.
+
+- `bhash_SSL_CTX_set_ocsp_staple_files` supplies the server's full chain of
+  responses in leaf-first order, excluding the root. A status callback takes
+  precedence. Configure either the callback or the files on each site.
+- `bhash_SSL_CTX_require_ocsp_staple(ctx, 1)` requests and requires current,
+  authenticated good status for every non-root server certificate.
+- `bhash_SSL_CTX_set_peer_ocsp_files` checks the peer chain against offline
+  responses. This works on clients and on servers authenticating clients.
+
+For CRL checking, include PEM CRLs in the CA bundle or use
+`X509_STORE_load_file` on `SSL_CTX_get_cert_store(ctx)` to load a separate
+PEM CRL bundle. `X509_STORE_add_crl` accepts a CRL read with
+`PEM_read_bio_X509_CRL` or `d2i_X509_CRL`. Enable
+`X509_V_FLAG_CRL_CHECK` with `X509_STORE_set_flags` or
+`X509_VERIFY_PARAM_set_flags` for the leaf. Add `X509_V_FLAG_CRL_CHECK_ALL`
+for every non-root certificate. Each required list must be current and
+signed by the issuer. All configured revocation checks must pass.
+
 ### Mutual TLS with the English API
 
 Configure the client identity with `SSL_CTX_use_certificate_chain_file` and

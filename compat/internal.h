@@ -28,13 +28,18 @@ int64_t bhash_compat_key_type(uintptr_t der, int64_t length);
 int64_t bhash_compat_check_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
 int64_t bhash_compat_check_client_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
 int64_t bhash_compat_verify_peer(bhash_tls13 tls, uintptr_t file, uintptr_t directory,
-    int64_t required, uintptr_t capture, int64_t depth);
+    int64_t required, uintptr_t capture, int64_t depth, uintptr_t error);
+int64_t bhash_compat_status_requested(bhash_tls13 tls);
+int64_t bhash_compat_staple(bhash_tls13 tls, uintptr_t file, uintptr_t directory, uintptr_t paths,
+    int64_t count, uintptr_t response, int64_t length);
+int64_t bhash_compat_crls(bhash_tls13 tls, uintptr_t file, uintptr_t paths, int64_t count,
+    uintptr_t lists, int64_t list_count, int64_t leaf_only);
 int64_t bhash_compat_hash(uintptr_t work, int64_t size, uintptr_t source, int64_t count,
     int64_t total, uintptr_t out);
 
 enum compat_error {
     BAD_ARGUMENT = 1, NO_MEMORY, BAD_BIO, BAD_CERT, BAD_KEY, BAD_TRUST,
-    BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD
+    BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD, BAD_REVOCATION
 };
 
 int compat_error(enum compat_error code);
@@ -63,7 +68,20 @@ struct X509_VERIFY_PARAM_st {
     unsigned char ip[16];
     size_t ip_length;
     unsigned int flags;
+    unsigned long verify_flags;
     int locked, authenticated;
+};
+struct X509_crl_st {
+    atomic_uint refs;
+    size_t length;
+    unsigned char der[];
+};
+struct x509_store_st {
+    SSL_CTX *ctx;
+    char *files[32];
+    size_t file_count;
+    X509_CRL *lists[32];
+    size_t list_count;
 };
 #define COMPAT_HOST_FLAGS (X509_CHECK_FLAG_NO_WILDCARDS | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | \
                            X509_CHECK_FLAG_NEVER_CHECK_SUBJECT)

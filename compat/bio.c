@@ -40,7 +40,7 @@ const char *ERR_reason_error_string(unsigned long code) {
         NULL, "invalid argument", "allocation failed", "BIO operation failed",
         "invalid certificate", "invalid or mismatched private key", "trust store unavailable",
         "digest operation failed", "unsupported TLS configuration", "TLS handshake failed",
-        "TLS record operation failed"
+        "TLS record operation failed", "certificate revocation check failed"
     };
     return code < sizeof(reasons) / sizeof(*reasons) ? reasons[code] : NULL;
 }

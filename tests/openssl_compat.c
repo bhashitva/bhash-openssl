@@ -118,6 +118,42 @@ static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *l
     return SSL_TLSEXT_ERR_OK;
 }
 
+static int send_status(SSL *ssl, void *arg) {
+    const char *file = arg;
+    CHECK(SSL_get_tlsext_status_type(ssl) == TLSEXT_STATUSTYPE_ocsp);
+    CHECK(SSL_get_certificate(ssl));
+    unsigned char bytes[16384];
+    size_t size = load(file, bytes, sizeof(bytes));
+    unsigned char *response = OPENSSL_malloc(size);
+    CHECK(response);
+    memcpy(response, bytes, size);
+    CHECK(SSL_set_tlsext_status_ocsp_resp(ssl, response, (int)size));
+    return SSL_TLSEXT_ERR_OK;
+}
+
+static void set_status_callback(SSL_CTX *ctx, int (*callback)(SSL *, void *), void *arg) {
+    int (*actual)(SSL *, void *) = NULL;
+    void *actual_arg = NULL;
+    CHECK(SSL_CTX_set_tlsext_status_cb(ctx, callback));
+    CHECK(SSL_CTX_set_tlsext_status_arg(ctx, arg));
+    CHECK(SSL_CTX_get_tlsext_status_cb(ctx, &actual) && actual == callback);
+    CHECK(SSL_CTX_get_tlsext_status_arg(ctx, &actual_arg) && actual_arg == arg);
+}
+
+static int receive_status(SSL *ssl, void *arg) {
+    unsigned char *response = NULL;
+    long length = SSL_get_tlsext_status_ocsp_resp(ssl, &response);
+    CHECK(SSL_get_tlsext_status_type(ssl) == TLSEXT_STATUSTYPE_ocsp);
+    if (!arg) {
+        CHECK(!response && length == -1);
+        return 1;
+    }
+    unsigned char expected[16384];
+    size_t size = load(arg, expected, sizeof(expected));
+    CHECK(length == (long)size && response && !memcmp(response, expected, size));
+    return 1;
+}
+
 enum authentication { SERVER_ONLY, OPTIONAL, REQUIRED };
 
 static SSL_CTX *make_context(int server, enum authentication auth, const char *ca) {
@@ -448,6 +484,9 @@ static void network_test(int port) {
         SSL_CTX *listener = make_context(1, REQUIRED, "compat-ca.pem");
         SSL_CTX_set_verify(listener, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
         SSL_CTX *site = site_context(listener);
+        CHECK(SSL_CTX_load_verify_locations(site, "compat-ca.pem", NULL));
+        set_status_callback(listener, send_status, "compat-server.der.ocsp");
+        set_status_callback(site, send_status, "compat-site.der.ocsp");
         const char *names[] = {host, alternate, NULL, "unknown.example.test"};
         const char *protocols[] = {"http/1.1", "h2", "http/1.1", NULL};
         for (size_t i = 0; i < sizeof(names)/sizeof(*names); i++) {
@@ -458,20 +497,151 @@ static void network_test(int port) {
             const char *name = SSL_get_servername(server, TLSEXT_NAMETYPE_host_name);
             CHECK(names[i] ? name && !strcmp(name, names[i]) : !name);
             CHECK(SSL_get_SSL_CTX(server) == (i == 1 ? site : listener));
+            CHECK(SSL_get_tlsext_status_type(server) == (i < 2 ? TLSEXT_STATUSTYPE_ocsp : -1));
             SSL_free(server);
             close_loopback(socket);
         }
         SSL_CTX_free(site);
         SSL_CTX_free(listener);
-        puts("OpenSSL compatibility mTLS server passed default, named, absent and rejected SNI on one listener");
+        puts("OpenSSL compatibility mTLS server passed per-site OCSP, absent and rejected SNI on one listener");
     }
     close_loopback(fd);
+}
+
+static void revocation_pair(SSL_CTX *client_ctx, SSL_CTX *server_ctx, int reject_server, long expected) {
+    SSL *client = SSL_new(client_ctx);
+    SSL *server = SSL_new(server_ctx);
+    CHECK(client && server && SSL_set1_host(client, host));
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    int connected = 0, accepted = 0;
+    for (int i = 0; i < 32 && (!connected || !accepted); i++) {
+        int result = SSL_connect(client);
+        if (!reject_server && expected && SSL_get_error(client, result) == SSL_ERROR_SSL) {
+            CHECK(SSL_get_verify_result(client) == expected && ERR_get_error());
+            CHECK(!SSL_is_init_finished(client));
+            ERR_clear_error();
+            SSL_free(client);
+            SSL_free(server);
+            return;
+        }
+        CHECK(result == 1 || wants_io(client, result));
+        connected = result == 1;
+        copy_wire(client, server);
+        result = SSL_accept(server);
+        if (reject_server && expected && SSL_get_error(server, result) == SSL_ERROR_SSL) {
+            CHECK(SSL_get_verify_result(server) == expected && ERR_get_error());
+            CHECK(!SSL_is_init_finished(server));
+            ERR_clear_error();
+            SSL_free(client);
+            SSL_free(server);
+            return;
+        }
+        CHECK(result == 1 || wants_io(server, result));
+        accepted = result == 1;
+        copy_wire(server, client);
+    }
+    CHECK(connected && accepted && !expected);
+    CHECK(SSL_get_verify_result(client) == X509_V_OK && SSL_get_verify_result(server) == X509_V_OK);
+    SSL_free(client);
+    SSL_free(server);
+}
+
+static void revocation_tests(void) {
+    SSL_CTX *client = make_context(0, REQUIRED, "compat-ca.pem");
+    SSL_CTX *server = make_context(1, REQUIRED, "compat-ca.pem");
+    SSL_CTX_set_verify(server, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    X509_STORE *store = SSL_CTX_get_cert_store(server);
+    CHECK(store && X509_STORE_load_file(store, "compat-issuer.crl"));
+    CHECK(X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK));
+    revocation_pair(client, server, 0, X509_V_OK);
+    CHECK(X509_VERIFY_PARAM_set_flags(SSL_CTX_get0_param(server), X509_V_FLAG_CRL_CHECK_ALL));
+    revocation_pair(client, server, 1, X509_V_ERR_UNABLE_TO_GET_CRL);
+    CHECK(X509_STORE_load_file(store, "compat-root.crl"));
+    revocation_pair(client, server, 0, X509_V_OK);
+    unsigned char pem[8192];
+    size_t size = load("compat-revoked.crl", pem, sizeof(pem));
+    BIO *view = BIO_new_mem_buf(pem, (int)size);
+    X509_CRL *crl = PEM_read_bio_X509_CRL(view, NULL, NULL, NULL);
+    CHECK(crl && X509_STORE_add_crl(store, crl));
+    X509_CRL_free(crl);
+    BIO_free(view);
+    revocation_pair(client, server, 1, X509_V_ERR_CERT_REVOKED);
+    SSL_CTX_free(server);
+    server = make_context(1, SERVER_ONLY, NULL);
+    CHECK(SSL_CTX_load_verify_locations(server, "compat-ca.pem", NULL));
+    CHECK(SSL_CTX_set_tlsext_status_type(client, TLSEXT_STATUSTYPE_ocsp));
+    set_status_callback(client, receive_status, "compat-server.der.ocsp");
+    set_status_callback(server, send_status, "compat-server.der.ocsp");
+    revocation_pair(client, server, 0, X509_V_OK);
+    CHECK(X509_STORE_load_file(SSL_CTX_get_cert_store(client), "compat-server-revoked.crl"));
+    CHECK(X509_VERIFY_PARAM_set_flags(SSL_CTX_get0_param(client), X509_V_FLAG_CRL_CHECK));
+    revocation_pair(client, server, 0, X509_V_ERR_CERT_REVOKED);
+    SSL_CTX_free(client);
+    SSL_CTX_free(server);
+    puts("OpenSSL compatibility CRL and OCSP checks passed for both TLS roles");
+}
+
+#ifdef BHASH_OPENSSL_SSL_H
+static void strict_status_tests(void) {
+    SSL_CTX *client = make_context(0, REQUIRED, "compat-ca.pem");
+    SSL_CTX *server = make_context(1, REQUIRED, "compat-ca.pem");
+    SSL_CTX_set_verify(server, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    CHECK(bhash_SSL_CTX_require_ocsp_staple(client, 1));
+    revocation_pair(client, server, 0, X509_V_ERR_OCSP_VERIFY_NEEDED);
+    const char *staples[] = {"compat-server.der.ocsp", "compat-issuer.der.ocsp"};
+    CHECK(bhash_SSL_CTX_set_ocsp_staple_files(server, staples, 2));
+    const char *files[] = {"compat-client.der.ocsp", "compat-issuer.der.ocsp"};
+    CHECK(bhash_SSL_CTX_set_peer_ocsp_files(server, files, 2));
+    revocation_pair(client, server, 0, X509_V_OK);
+    files[0] = "compat-client-revoked.der.ocsp";
+    CHECK(bhash_SSL_CTX_set_peer_ocsp_files(server, files, 2));
+    revocation_pair(client, server, 1, X509_V_ERR_CERT_REVOKED);
+    SSL_CTX_free(client);
+    SSL_CTX_free(server);
+    puts("OpenSSL compatibility required full-chain staples and offline OCSP passed");
+}
+#endif
+
+static void status_client(int port, const char *mode) {
+    SSL_CTX *ctx = make_context(0, SERVER_ONLY, "compat-ca.pem");
+    CHECK(SSL_CTX_get_tlsext_status_type(ctx) == -1);
+    CHECK(SSL_CTX_set_tlsext_status_type(ctx, TLSEXT_STATUSTYPE_ocsp));
+    CHECK(SSL_CTX_get_tlsext_status_type(ctx) == TLSEXT_STATUSTYPE_ocsp);
+    set_status_callback(ctx, receive_status, !strcmp(mode, "absent") ? NULL : "compat-server.der.ocsp");
+    SSL *ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    CHECK(ssl && SSL_set1_host(ssl, host));
+    int fd = open_loopback(port);
+    CHECK(fd >= 0 && SSL_set_fd(ssl, fd));
+    int result;
+    do { result = SSL_connect(ssl); } while (result < 0 && wants_io(ssl, result));
+    if (!strcmp(mode, "good") || !strcmp(mode, "absent")) {
+        CHECK(result == 1);
+        negotiated(ssl, "compat.sha256", "http/1.1");
+        CHECK(receive_status(ssl, !strcmp(mode, "absent") ? NULL : "compat-server.der.ocsp"));
+        do { result = SSL_shutdown(ssl); } while (result < 0 && wants_io(ssl, result));
+        CHECK(result >= 0);
+    } else {
+        CHECK(result < 0 && SSL_get_error(ssl, result) == SSL_ERROR_SSL && ERR_get_error());
+        CHECK(!SSL_is_init_finished(ssl) && !SSL_get0_peer_certificate(ssl));
+        CHECK(SSL_get_verify_result(ssl) == (!strcmp(mode, "revoked") ? X509_V_ERR_CERT_REVOKED :
+                                             X509_V_ERR_OCSP_VERIFY_FAILED));
+        ERR_clear_error();
+    }
+    SSL_free(ssl);
+    close_loopback(fd);
+    printf("OpenSSL compatibility OCSP client passed %s\n", mode);
 }
 
 int main(int argc, char **argv) {
     if (argc == 1) {
         crypto_test();
         san_checks();
+        revocation_tests();
+#ifdef BHASH_OPENSSL_SSL_H
+        strict_status_tests();
+#endif
         mismatched_key();
         memory_test(SERVER_ONLY, 0, SUCCESS);
         memory_test(SERVER_ONLY, 1, SUCCESS);
@@ -487,6 +657,8 @@ int main(int argc, char **argv) {
         puts("OpenSSL compatibility memory mTLS, optional authentication and rejection tests passed");
     } else if (argc == 3 && !strcmp(argv[2], "san")) {
         san_client(atoi(argv[1]));
+    } else if (argc == 4 && !strcmp(argv[2], "ocsp")) {
+        status_client(atoi(argv[1]), argv[3]);
     } else {
         CHECK(argc == 2);
         network_test(atoi(argv[1]));

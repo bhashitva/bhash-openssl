@@ -30,6 +30,8 @@ extern "C" {
 #define SSL_TLSEXT_ERR_ALERT_FATAL 2
 #define SSL_TLSEXT_ERR_NOACK 3
 #define TLSEXT_NAMETYPE_host_name 0
+#define TLSEXT_STATUSTYPE_ocsp 1
+#define SSL_AD_BAD_CERTIFICATE_STATUS_RESPONSE 113
 #define SSL_AD_UNRECOGNIZED_NAME 112
 #define SSL_AD_INTERNAL_ERROR 80
 #define SSL_AD_HANDSHAKE_FAILURE 40
@@ -56,6 +58,8 @@ void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth);
 int SSL_CTX_get_verify_depth(const SSL_CTX *ctx);
 int SSL_CTX_load_verify_locations(SSL_CTX *ctx, const char *file, const char *directory);
 int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx);
+X509_STORE *SSL_CTX_get_cert_store(const SSL_CTX *ctx);
+X509_VERIFY_PARAM *SSL_CTX_get0_param(SSL_CTX *ctx);
 int SSL_CTX_use_certificate(SSL_CTX *ctx, X509 *cert);
 int SSL_CTX_use_PrivateKey(SSL_CTX *ctx, EVP_PKEY *key);
 int SSL_CTX_use_certificate_file(SSL_CTX *ctx, const char *path, int type);
@@ -64,6 +68,16 @@ int SSL_CTX_use_PrivateKey_file(SSL_CTX *ctx, const char *path, int type);
 int SSL_CTX_check_private_key(const SSL_CTX *ctx);
 long SSL_CTX_set_tlsext_servername_callback(SSL_CTX *ctx, int (*callback)(SSL *, int *, void *));
 long SSL_CTX_set_tlsext_servername_arg(SSL_CTX *ctx, void *arg);
+long SSL_CTX_set_tlsext_status_cb(SSL_CTX *ctx, int (*callback)(SSL *, void *));
+long SSL_CTX_get_tlsext_status_cb(SSL_CTX *ctx, int (**callback)(SSL *, void *));
+long SSL_CTX_set_tlsext_status_arg(SSL_CTX *ctx, void *arg);
+long SSL_CTX_get_tlsext_status_arg(SSL_CTX *ctx, void **arg);
+long SSL_CTX_set_tlsext_status_type(SSL_CTX *ctx, int type);
+long SSL_CTX_get_tlsext_status_type(SSL_CTX *ctx);
+/* Bhash extensions for a complete set of DER responses, in leaf-first order. */
+int bhash_SSL_CTX_set_ocsp_staple_files(SSL_CTX *ctx, const char *const *files, size_t count);
+int bhash_SSL_CTX_set_peer_ocsp_files(SSL_CTX *ctx, const char *const *files, size_t count);
+int bhash_SSL_CTX_require_ocsp_staple(SSL_CTX *ctx, int required);
 int SSL_CTX_set_alpn_protos(SSL_CTX *ctx, const unsigned char *protos, unsigned int length);
 void SSL_CTX_set_alpn_select_cb(SSL_CTX *ctx, SSL_CTX_alpn_select_cb_func callback, void *arg);
 int SSL_select_next_proto(unsigned char **out, unsigned char *outlen,
@@ -89,6 +103,11 @@ const char *SSL_get0_peername(SSL *ssl);
 int SSL_set_tlsext_host_name(SSL *ssl, const char *name);
 const char *SSL_get_servername(const SSL *ssl, int type);
 int SSL_get_servername_type(const SSL *ssl);
+X509 *SSL_get_certificate(const SSL *ssl);
+long SSL_set_tlsext_status_type(SSL *ssl, int type);
+long SSL_get_tlsext_status_type(const SSL *ssl);
+long SSL_set_tlsext_status_ocsp_resp(SSL *ssl, unsigned char *response, int length);
+long SSL_get_tlsext_status_ocsp_resp(const SSL *ssl, unsigned char **response);
 int SSL_set_alpn_protos(SSL *ssl, const unsigned char *protos, unsigned int length);
 void SSL_get0_alpn_selected(const SSL *ssl, const unsigned char **data, unsigned int *length);
 void SSL_set_connect_state(SSL *ssl);
