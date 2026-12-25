@@ -667,7 +667,8 @@ static SSL *endpoint12(int server, int rsa, const char *name) {
     SSL_CTX_free(ctx);
     CHECK(ssl);
     if (!server) {
-        CHECK(SSL_set_tlsext_host_name(ssl, rsa ? alternate : host));
+        if (rsa) CHECK(SSL_set_tlsext_host_name(ssl, alternate));
+        else CHECK(SSL_set_tlsext_host_name(ssl, host));
         CHECK(SSL_set1_host(ssl, name));
     }
     return ssl;
