@@ -747,17 +747,65 @@ static void hybrid_network(int port) {
     printf("TLS 1.3 X25519MLKEM768 %s with OpenSSL passed\n", port ? "client" : "server");
 }
 
+static SSL_CTX *mldsa_context(int server) {
+    SSL_CTX *ctx = make_context(server, REQUIRED, "compat-ca.pem");
+    CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    CHECK(SSL_CTX_use_certificate_chain_file(ctx, server ? "mldsa-server-chain.pem" : "mldsa-client-chain.pem"));
+    CHECK(SSL_CTX_use_PrivateKey_file(ctx, server ? "mldsa-server.key" : "mldsa-client.key", SSL_FILETYPE_PEM));
+    CHECK(SSL_CTX_check_private_key(ctx));
+    if (server) SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    return ctx;
+}
+
+static void mldsa_network(int port) {
+    SSL_CTX *ctx = mldsa_context(!port);
+    SSL *ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    CHECK(ssl);
+    if (port) {
+        CHECK(SSL_set_tlsext_host_name(ssl, host));
+        CHECK(SSL_set1_host(ssl, host));
+    }
+    int listener = open_loopback(port);
+    int fd = port ? listener : accept_loopback(listener);
+    exchange(ssl, fd, !port, "http/1.1", port ? "mldsa-server.sha256" : "mldsa-client.sha256");
+    CHECK(SSL_version(ssl) == TLS1_3_VERSION);
+    SSL_free(ssl);
+    close_loopback(fd);
+    if (!port) close_loopback(listener);
+    printf("TLS 1.3 ML-DSA-65 mutual authentication as %s with OpenSSL passed\n", port ? "client" : "server");
+}
+
+static void mldsa_test(void) {
+    SSL_CTX *ctx = mldsa_context(1);
+    CHECK(!SSL_CTX_use_PrivateKey_file(ctx, "mldsa-client.key", SSL_FILETYPE_PEM) ||
+          !SSL_CTX_check_private_key(ctx));
+    ERR_clear_error();
+    SSL_CTX_free(ctx);
+#ifdef BHASH_OPENSSL_SSL_H
+    unsigned char pem[8192];
+    size_t size = load("mldsa-server.key", pem, sizeof(pem));
+    BIO *view = BIO_new_mem_buf(pem, (int)size);
+    EVP_PKEY *key = PEM_read_bio_PrivateKey(view, NULL, NULL, NULL);
+    CHECK(key && EVP_PKEY_id(key) == EVP_PKEY_ML_DSA_65);
+    EVP_PKEY_free(key);
+    BIO_free(view);
+#endif
+}
 int main(int argc, char **argv) {
     if (argc == 1) {
         crypto_test();
+        mldsa_test();
         memory12(0, 0);
         memory12(1, 0);
         memory12(0, 1);
 #ifdef BHASH_OPENSSL_SSL_H
         void tls12_native_test(void);
         void hybrid_native_test(void);
+        void mldsa_native_test(void);
         tls12_native_test();
         hybrid_native_test();
+        mldsa_native_test();
 #endif
         puts("TLS 1.2 memory BIO, hostname verification and shutdown tests passed");
         san_checks();
@@ -783,6 +831,8 @@ int main(int argc, char **argv) {
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
     } else if (argc == 3 && !strcmp(argv[2], "hybrid")) {
         hybrid_network(atoi(argv[1]));
+    } else if (argc == 3 && !strcmp(argv[2], "mldsa")) {
+        mldsa_network(atoi(argv[1]));
     } else if (argc == 3 && !strcmp(argv[2], "san")) {
         san_client(atoi(argv[1]));
     } else if (argc == 4 && !strcmp(argv[2], "ocsp")) {

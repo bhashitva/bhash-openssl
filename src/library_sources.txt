@@ -75,4 +75,7 @@ src/quic.bhash
 src/mlkem_keccak.bhash
 src/mlkem_poly.bhash
 src/mlkem.bhash
+src/mldsa_poly.bhash
+src/mldsa.bhash
+src/tls_mldsa.bhash
 src/tls_hybrid.bhash
