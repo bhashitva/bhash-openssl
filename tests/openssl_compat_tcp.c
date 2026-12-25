@@ -119,6 +119,12 @@ static unsigned char *kem_share(unsigned char *wire, int64_t size, int server, c
     return NULL;
 }
 
+static void check_illegal_parameter(bhash_bio output) {
+    unsigned char alert[7];
+    assert(bhash_bio_read(output, (uintptr_t)alert, sizeof(alert)) == sizeof(alert));
+    assert(alert[0] == 21 && alert[3] == 0 && alert[4] == 2 && alert[5] == 2 && alert[6] == 47);
+}
+
 static void check_kem(const struct kem_profile *v) {
     int kem_offset = v->kem_offset;
     int pure = v->group == BHASH_TLS13_MLKEM512 || v->group == BHASH_TLS13_MLKEM768 ||
@@ -170,6 +176,7 @@ static void check_kem(const struct kem_profile *v) {
         int64_t result = bhash_tls13_step(server);
         if (mode == 1 || mode == 2 || mode == 4 || mode == 5 || mode == 6 || mode == 9 || mode == 10) {
             assert(result == -1 && !bhash_tls13_get_group(server));
+            if (pure && (mode == 1 || mode == 6)) check_illegal_parameter(so);
         } else {
             assert(result == 0);
             size = bhash_bio_read(so, (uintptr_t)wire, sizeof(wire));
@@ -183,6 +190,7 @@ static void check_kem(const struct kem_profile *v) {
             result = bhash_tls13_step(client);
             if (mode == 3 || mode == 7 || mode == 8) {
                 assert(result == -1 && !bhash_tls13_get_group(client));
+                if (pure && mode == 8) check_illegal_parameter(co);
             } else {
                 assert(result == 1);
                 transfer(co, si, 0);
