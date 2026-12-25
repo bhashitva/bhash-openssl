@@ -50,7 +50,7 @@
     मान हस्ताक्षरस्थान = ग्राहकसाझाआरंभ;
     स्थिर समूह = शब्दपढ़ो(ग्राहक + केमसमूहस्थान);
     यदि (केमसमूह(समूह)) {
-        // The supported_groups list contains only the required hybrid group.
+        // The supported_groups list contains only the required ML-KEM group.
         बड़ाछोटालिखो(वार्ता + ग्राहकसाझाआरंभ - 2, समूह);
         स्थिर साझाविस्तार = केमग्राहकसाझा(ग्राहक, वार्ता + ग्राहकसाझाआरंभ);
         यदि (साझाविस्तार == 0) { लौटाओ असत्य; }

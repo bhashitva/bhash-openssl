@@ -1229,15 +1229,16 @@ try {
         if (!$referenceServer.HasExited) { $referenceServer.Kill() }
         $referenceServer.WaitForExit()
     }
-    foreach ($profile in 'hybrid','p256hybrid','p384hybrid') {
+    foreach ($profile in 'MLKEM512','MLKEM768','MLKEM1024','hybrid','p256hybrid','p384hybrid') {
         $group = switch ($profile) {
             'hybrid' { 'X25519MLKEM768' }
             'p256hybrid' { 'SecP256r1MLKEM768' }
             'p384hybrid' { 'SecP384r1MLKEM1024' }
+            default { $profile }
         }
-        $hybrid = @('-tls1_3','-groups',$group,'-alpn','http/1.1','-ciphersuites','TLS_AES_128_GCM_SHA256')
+        $kemOptions = @('-tls1_3','-groups',$group,'-alpn','http/1.1','-ciphersuites','TLS_AES_128_GCM_SHA256')
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert','tls-server.pem',
-            '-key','server.key','-cert_chain','tls-chain.pem') + $hybrid
+            '-key','server.key','-cert_chain','tls-chain.pem') + $kemOptions
         $referenceServer = Start-Process @launch
         try {
             Wait-OpenSslListener $referenceServer $port
@@ -1249,7 +1250,7 @@ try {
         $portPath = Join-Path $stage "$profile-port"
         $native = Start-BhashListener $compat $stage $portPath $profile
         try {
-            $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @hybrid `
+            $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @kemOptions `
                 -verify_return_error -CAfile compat-ca.pem -servername server.example.test `
                 -verify_hostname server.example.test -quiet 2>"$profile-client.err"
             Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `

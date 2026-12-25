@@ -135,30 +135,40 @@ compares seeded keys and deterministic signatures byte for byte with OpenSSL
 3.5 and verifies randomized signatures in both directions.
 [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)
 
-### TLS 1.3 hybrid key exchange
+### TLS 1.3 ML-KEM key exchange
 
 For a certificate-authenticated connection, call
 `SSL_CTX_set1_groups_list(ctx, "SecP384r1MLKEM1024")` or select one of
 the other groups below on both endpoints before creating their `SSL` objects.
-The default is X25519. The selected hybrid group must appear in the first
+The default is X25519. The selected ML-KEM group must appear in the first
 ClientHello with a complete key share.
 
 | Group | Client share | Server share | Shared secret order |
 | --- | ---: | ---: | --- |
+| MLKEM512 (512) | 800 bytes | 768 bytes | ML-KEM-512 |
+| MLKEM768 (513) | 1184 bytes | 1088 bytes | ML-KEM-768 |
+| MLKEM1024 (514) | 1568 bytes | 1568 bytes | ML-KEM-1024 |
 | SecP256r1MLKEM768 (4587) | 1249 bytes | 1153 bytes | P-256 ECDH, ML-KEM-768 |
 | X25519MLKEM768 (4588) | 1216 bytes | 1120 bytes | ML-KEM-768, X25519 |
 | SecP384r1MLKEM1024 (4589) | 1665 bytes | 1665 bytes | P-384 ECDH, ML-KEM-1024 |
+
+For pure ML-KEM, the client sends the encapsulation key and the server
+returns the ciphertext. The TLS key schedule uses the 32-byte shared secret.
+Native clients use `bhash_tls13_new_x509_mlkem512`, `bhash_tls13_new_x509_mlkem768`
+or `bhash_tls13_new_x509_mlkem1024`. Servers select the matching group with
+`bhash_tls13_server_use_mlkem512`, `bhash_tls13_server_use_mlkem768` or
+`bhash_tls13_server_use_mlkem1024` before their first handshake step.
 
 For P-384, native clients use `bhash_tls13_new_x509_secp384r1mlkem1024` and
 servers call `bhash_tls13_server_use_secp384r1mlkem1024` before their first
 handshake step. For P-256, native clients use `bhash_tls13_new_x509_secp256r1mlkem768` and
 servers call `bhash_tls13_server_use_secp256r1mlkem768` before their first
 handshake step. For X25519, use `bhash_tls13_new_x509_hybrid` and
-`bhash_tls13_server_use_x25519mlkem768`. Both client constructors take a CA
+`bhash_tls13_server_use_x25519mlkem768`. All client constructors take a CA
 file or directory, expected host and BIOs. Check `bhash_tls13_get_group`
 after completion for the IANA group number.
 
-The hybrid profiles cover full TLS 1.3 handshakes with the initial
+The ML-KEM profiles cover full TLS 1.3 handshakes with the initial
 key share. They exclude PSK, session resumption, HelloRetryRequest and QUIC.
 
 The ML-KEM-768 and Keccak routines are adapted from
@@ -169,6 +179,7 @@ explicit workspace buffers, OS randomness and secret cleanup.
 The upstream code is a reference implementation. The port has interoperability
 tests and still needs independent timing and secret-handling review before
 deployment. [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) ·
+[Pure ML-KEM groups](https://datatracker.ietf.org/doc/html/draft-ietf-tls-mlkem) ·
 [Hybrid TLS groups](https://datatracker.ietf.org/doc/html/draft-ietf-tls-ecdhe-mlkem)
 
 ### TLS 1.3 ML-DSA authentication
