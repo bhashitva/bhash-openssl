@@ -1920,7 +1920,7 @@ Generate or obtain response files with an OCSP client such as
 ## Windows x86-64
 
 Install a JDK 17 or newer, LLVM with `clang`, `lld-link`, and `llvm-lib`, and
-the Windows SDK. Use the Bhash 0.33.1 compiler JAR from an x86-64 Windows host.
+the Windows SDK. Use the Bhash 0.34.0 compiler JAR from an x86-64 Windows host.
 
 ```powershell
 $env:BHASH_COMPILER_JAR = 'C:\path\to\bhash-compiler.jar'
@@ -1985,7 +1985,7 @@ $env:OPENSSL_CLI = 'C:\path\to\openssl.exe'
 ## Build and verify
 
 On Linux x86-64, install a JDK 17 or newer, LLVM Clang 18, GNU binutils, and a C
-compiler. Use the Bhash 0.33.1 compiler JAR.
+compiler. Use the [Bhash 0.34.0 compiler JAR](https://github.com/bhashitva/bhash/releases/download/bhash-0.34.0/bhash-compiler-0.34.0.jar).
 
 ```sh
 export BHASH_COMPILER_JAR=/absolute/path/to/bhash-compiler.jar

@@ -30,10 +30,8 @@ jobs:
           }
           $toolchain = Join-Path $env:RUNNER_TEMP 'bhash-openssl-tools'
           New-Item -ItemType Directory -Path $toolchain | Out-Null
-          $compilerArchive = Join-Path $toolchain 'bhash.zip'
-          Get-ReleaseAsset 'https://github.com/bhashitva/bhash/releases/download/vscode-0.33.1/bhash-vscode-0.33.1.vsix' $compilerArchive '081e5bdf8e2e355fe98de835779bb1c496173130a32f7f38e44dd6975887a881'
-          Expand-Archive -LiteralPath $compilerArchive -DestinationPath $toolchain
-          $compiler = Join-Path $toolchain 'extension/server/bhash-compiler.jar'
+          $compiler = Join-Path $toolchain 'bhash-compiler.jar'
+          Get-ReleaseAsset 'https://github.com/bhashitva/bhash/releases/download/bhash-0.34.0/bhash-compiler-0.34.0.jar' $compiler '8f8ac2799220962dd55eabb91758217dbcefbf3777faa687d13be6e53190799b'
 
           $gitArchive = Join-Path $toolchain 'portable-git.exe'
           Get-ReleaseAsset 'https://github.com/git-for-windows/git/releases/download/v2.55.0.windows.5/PortableGit-2.55.0.5-64-bit.7z.exe' $gitArchive '5aa8a20f6e9abb2c755f0e73c91c687701a46b309ad84a0ca6509380fa4ae290'

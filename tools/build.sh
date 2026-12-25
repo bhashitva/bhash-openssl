@@ -7,7 +7,7 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
     echo "This build requires Linux x86-64." >&2
     exit 1
 fi
-: "${BHASH_COMPILER_JAR:?Set BHASH_COMPILER_JAR to the Bhash 0.33.1 compiler JAR}"
+: "${BHASH_COMPILER_JAR:?Set BHASH_COMPILER_JAR to the Bhash 0.34.0 compiler JAR}"
 mkdir -p build
 sources=$(paste -sd, src/library_sources.txt)
 java -Dfile.encoding=UTF-8 --class-path "$BHASH_COMPILER_JAR" tools/EmitStatic.java \

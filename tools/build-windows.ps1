@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'This build requires Windows x86-64.' }
-if (!$CompilerJar) { throw 'Set BHASH_COMPILER_JAR to the Bhash 0.33.1 compiler JAR.' }
+if (!$CompilerJar) { throw 'Set BHASH_COMPILER_JAR to the Bhash 0.34.0 compiler JAR.' }
 $CompilerJar = (Resolve-Path -LiteralPath $CompilerJar).Path
 if (!$LlvmBin) {
     $clangCommand = Get-Command clang.exe -ErrorAction SilentlyContinue
