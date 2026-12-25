@@ -726,10 +726,12 @@ static void memory12(int rsa, int wrong_host) {
     SSL_free(server);
 }
 
-static void kem_network(int port, const char *group) {
+static void kem_network(int port, const char *group, int retry) {
     SSL_CTX *ctx = make_context(!port, SERVER_ONLY, "compat-ca.pem");
     CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
-    CHECK(SSL_CTX_set1_groups_list(ctx, group));
+    char groups[64];
+    snprintf(groups, sizeof(groups), "%s%s", port && retry ? "X25519:" : "", group);
+    CHECK(SSL_CTX_set1_groups_list(ctx, groups));
     SSL *ssl = SSL_new(ctx);
     SSL_CTX_free(ctx);
     CHECK(ssl);
@@ -744,7 +746,8 @@ static void kem_network(int port, const char *group) {
     SSL_free(ssl);
     close_loopback(fd);
     if (!port) close_loopback(listener);
-    printf("TLS 1.3 %s %s with OpenSSL passed\n", group, port ? "client" : "server");
+    printf("TLS 1.3 %s %s%s with OpenSSL passed\n", group, port ? "client" : "server",
+           retry ? " HelloRetryRequest" : "");
 }
 
 static SSL_CTX *mldsa_context(int server, const char *profile) {
@@ -842,15 +845,17 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
+    } else if (argc == 3 && !strncmp(argv[2], "retry-", 6)) {
+        kem_network(atoi(argv[1]), argv[2] + 6, 1);
     } else if (argc == 3 && (!strcmp(argv[2], "MLKEM512") || !strcmp(argv[2], "MLKEM768") ||
                              !strcmp(argv[2], "MLKEM1024"))) {
-        kem_network(atoi(argv[1]), argv[2]);
+        kem_network(atoi(argv[1]), argv[2], 0);
     } else if (argc == 3 && !strcmp(argv[2], "hybrid")) {
-        kem_network(atoi(argv[1]), "X25519MLKEM768");
+        kem_network(atoi(argv[1]), "X25519MLKEM768", 0);
     } else if (argc == 3 && !strcmp(argv[2], "p256hybrid")) {
-        kem_network(atoi(argv[1]), "SecP256r1MLKEM768");
+        kem_network(atoi(argv[1]), "SecP256r1MLKEM768", 0);
     } else if (argc == 3 && !strcmp(argv[2], "p384hybrid")) {
-        kem_network(atoi(argv[1]), "SecP384r1MLKEM1024");
+        kem_network(atoi(argv[1]), "SecP384r1MLKEM1024", 0);
     } else if (argc == 3 && (!strcmp(argv[2], "mldsa44") || !strcmp(argv[2], "mldsa65") || !strcmp(argv[2], "mldsa87"))) {
         mldsa_network(atoi(argv[1]), argv[2]);
     } else if (argc == 3 && !strcmp(argv[2], "san")) {

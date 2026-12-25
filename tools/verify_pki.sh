@@ -418,30 +418,45 @@ trap 'rm -rf -- "$stage"' EXIT
         if [[ $profile == hybrid ]]; then group=X25519MLKEM768; fi
         if [[ $profile == p256hybrid ]]; then group=SecP256r1MLKEM768; fi
         if [[ $profile == p384hybrid ]]; then group=SecP384r1MLKEM1024; fi
-        kem_options=(-tls1_3 -groups "$group" -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256)
-        port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-        timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 "${kem_options[@]}" \
-            -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key >"$profile"-server.log 2>&1 &
-        listener=$!
-        for ((i=0; i<100; i++)); do
-            if grep -q ACCEPT "$profile"-server.log; then break; fi
-            sleep .05
+        for mode in "$profile" "retry-$group"; do
+            kem_options=(-tls1_3 -alpn http/1.1 -ciphersuites TLS_AES_128_GCM_SHA256)
+            client_groups=$group
+            server_trace=()
+            client_trace=()
+            if [[ $mode == retry-* ]]; then
+                client_groups="*X25519:$group"
+                server_trace=(-msg -msgfile "$mode-server.msg")
+                client_trace=(-msg -msgfile "$mode-client.msg")
+            fi
+            port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+            timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 "${kem_options[@]}" -groups "$group" "${server_trace[@]}" \
+                -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key >"$mode"-server.log 2>&1 &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if grep -q ACCEPT "$mode"-server.log; then break; fi
+                sleep .05
+            done
+            timeout 30 "$compat" "$port" "$mode"
+            wait "$listener"
+            timeout 30 "$compat" 0 "$mode" >"$mode"-port &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if [[ -s "$mode"-port ]]; then break; fi
+                sleep .05
+            done
+            port=$(head -1 "$mode"-port)
+            timeout 30 "$reference" s_client -connect "127.0.0.1:$port" "${kem_options[@]}" -groups "$client_groups" "${client_trace[@]}" -verify_return_error \
+                -CAfile compat-ca.pem -servername server.example.test -verify_hostname server.example.test \
+                -quiet <cli-request >"$mode"-reply
+            wait "$listener"
+            grep -q 'OpenSSL compatibility' "$mode"-reply
+            cat "$mode"-port
+            if [[ $mode == retry-* ]]; then
+                # The fixed HelloRetryRequest random must appear on both OpenSSL peers.
+                grep -qi 'cf 21 ad 74 e5 9a 61 11' "$mode-server.msg"
+                grep -qi 'cf 21 ad 74 e5 9a 61 11' "$mode-client.msg"
+            fi
         done
-        timeout 30 "$compat" "$port" "$profile"
-        wait "$listener"
-        timeout 30 "$compat" 0 "$profile" >"$profile"-port &
-        listener=$!
-        for ((i=0; i<100; i++)); do
-            if [[ -s "$profile"-port ]]; then break; fi
-            sleep .05
-        done
-        port=$(head -1 "$profile"-port)
-        timeout 30 "$reference" s_client -connect "127.0.0.1:$port" "${kem_options[@]}" -verify_return_error \
-            -CAfile compat-ca.pem -servername server.example.test -verify_hostname server.example.test \
-            -quiet <cli-request >"$profile"-reply
-        wait "$listener"
-        grep -q 'OpenSSL compatibility' "$profile"-reply
-        cat "$profile"-port
     done
     for level in 44 65 87; do
         profile_name=mldsa$level

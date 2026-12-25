@@ -33,7 +33,7 @@ struct response_files {
 struct ssl_ctx_st {
     atomic_uint refs;
     const SSL_METHOD *method;
-    int cipher, cipher12, minimum, maximum, group;
+    int cipher, cipher12, minimum, maximum, group, x25519_first;
     struct verification verify;
     X509_VERIFY_PARAM param;
     X509_STORE store;
@@ -162,6 +162,12 @@ int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *names) {
 
 int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
     if (!ctx || !groups) return compat_error(BAD_ARGUMENT);
+    if (*groups == '*') groups++;
+    int x25519_first = !strncmp(groups, "X25519:", 7);
+    if (x25519_first) {
+        groups += 7;
+        if (ctx->method->role == SERVER || !strcmp(groups, "X25519")) return compat_error(BAD_CONFIGURATION);
+    }
     if (!strcmp(groups, "X25519")) ctx->group = 29;
     else if (!strcmp(groups, "MLKEM512")) ctx->group = BHASH_TLS13_MLKEM512;
     else if (!strcmp(groups, "MLKEM768")) ctx->group = BHASH_TLS13_MLKEM768;
@@ -170,6 +176,7 @@ int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
     else if (!strcmp(groups, "SecP256r1MLKEM768")) ctx->group = BHASH_TLS13_SECP256R1MLKEM768;
     else if (!strcmp(groups, "SecP384r1MLKEM1024")) ctx->group = BHASH_TLS13_SECP384R1MLKEM1024;
     else return compat_error(BAD_CONFIGURATION);
+    ctx->x25519_first = x25519_first;
     return 1;
 }
 
@@ -828,7 +835,7 @@ static int start(SSL *ssl) {
             (uintptr_t)param->ip, param->ip_length,
             param->flags & X509_CHECK_FLAG_NO_WILDCARDS,
             (uintptr_t)param->peername, (uintptr_t)&ssl->verify_error, (uintptr_t)ssl->status_mode,
-            (uintptr_t)ssl->version, (uintptr_t)ctx->group
+            (uintptr_t)ssl->version, (uintptr_t)ctx->group, (uintptr_t)ctx->x25519_first
         };
         uintptr_t presentation[] = {
             ssl->sni ? (uintptr_t)ssl->sni : UINTPTR_MAX,
