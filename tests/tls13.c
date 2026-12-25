@@ -397,7 +397,9 @@ static int select_alpn(SSL *ssl, const unsigned char **out, unsigned char *lengt
 {
     (void)ssl;
     (void)arg;
-    assert(size == sizeof(client_protocols) - 1 && !memcmp(offered, client_protocols, size));
+    // Full handshakes offer both names. Resumptions offer only the selected h2.
+    assert((size == sizeof(client_protocols) - 1 && !memcmp(offered, client_protocols, size)) ||
+           (size == 3 && !memcmp(offered, "\x02h2", 3)));
     *out = offered + size - 2;
     *length = 2;
     return SSL_TLSEXT_ERR_OK;
@@ -910,6 +912,7 @@ static bhash_tls13_session resume_checked(SSL_CTX *ctx, bhash_tls13_session tick
     }
     assert(SSL_get_negotiated_group(server) == NID_X25519);
     assert(strcmp(SSL_get_cipher_name(server), suite) == 0);
+    check_alpn(client, server, bhash_tls13_get_alpn(client, 0, 0) > 0);
     assert(BIO_ctrl_pending(server_out) > 0);
     exchange_application_data(client, input, output, server, 1);
     bhash_tls13_session replacement = bhash_tls13_take_session(client);

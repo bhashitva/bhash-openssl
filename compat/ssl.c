@@ -1129,13 +1129,18 @@ static int receive_status(SSL *ssl, const unsigned char *extensions, size_t avai
     return 1;
 }
 
+static int read_protocol(SSL *ssl) {
+    int64_t length = bhash_tls13_get_alpn(ssl->tls, (uintptr_t)ssl->selected, sizeof(ssl->selected));
+    if (length < 0) return 0;
+    ssl->selected_size = (unsigned int)length;
+    return 1;
+}
+
 static int finish(SSL *ssl) {
     uint64_t info[3];
     if (!bhash_compat_tls_info(ssl->tls, (uintptr_t)info)) return 0;
     if (ssl->version == TLS1_2_VERSION) info[0] = (uint64_t)bhash_tls12_get_cipher(ssl->tls);
-    int64_t length = bhash_tls13_get_alpn(ssl->tls, (uintptr_t)ssl->selected, sizeof(ssl->selected));
-    if (length < 0) return 0;
-    ssl->selected_size = (unsigned int)length;
+    if (!read_protocol(ssl)) return 0;
     if (ssl->capture && ssl->capture->length) {
         const unsigned char *p = ssl->capture->data;
         size_t n = (size_t)p[0] << 16 | (size_t)p[1] << 8 | p[2];
@@ -1251,6 +1256,10 @@ int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
         return SSL_READ_EARLY_DATA_ERROR;
     }
     if (n) {
+        if (!read_protocol(ssl)) {
+            fail(ssl, BAD_HANDSHAKE);
+            return SSL_READ_EARLY_DATA_ERROR;
+        }
         *readbytes = (size_t)n;
         return SSL_READ_EARLY_DATA_SUCCESS;
     }

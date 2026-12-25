@@ -233,9 +233,10 @@ bhash_tls13 bhash_tls13_new_alpn(uintptr_t psk, uintptr_t identity, int64_t iden
 /* Configure a server once before its first step. Returns 1 on success, 0
  * for invalid input, a wrong phase or repeated configuration. */
 int64_t bhash_tls13_server_set_alpn(bhash_tls13 server, uintptr_t protocols, int64_t length);
-/* After the handshake, copy the selected name without a length byte or NUL.
+/* After the handshake or server acceptance of early data, copy the selected
+ * name without a length byte or NUL.
  * Pass (0, 0) to query the length. Returns zero if unset, or -1 for an
- * incomplete handshake, invalid handle or insufficient output space. */
+ * pending negotiation, invalid handle or insufficient output space. */
 int64_t bhash_tls13_get_alpn(bhash_tls13 connection, uintptr_t dest, int64_t capacity);
 /*
  * Starts a server waiting for ClientHello. Supply a 32-byte external PSK,

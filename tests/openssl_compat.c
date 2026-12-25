@@ -1008,6 +1008,9 @@ static void session_memory_test(const char *suite, int alpn) {
     memset(buffer, 0, sizeof(buffer));
     CHECK(SSL_read_early_data(server, buffer, sizeof(buffer), &n) == SSL_READ_EARLY_DATA_SUCCESS);
     CHECK(n == sizeof(buffer) && !SSL_is_init_finished(server));
+    unsigned int early_protocol_size;
+    SSL_get0_alpn_selected(server, &selected, &early_protocol_size);
+    CHECK(alpn ? early_protocol_size == 8 && !memcmp(selected, "http/1.1", 8) : !early_protocol_size);
     for (size_t i = 0; i < n; i++) CHECK(buffer[i] == 42);
     copy_wire(server, client);
     CHECK(SSL_connect(client) == 1 && SSL_session_reused(client));
