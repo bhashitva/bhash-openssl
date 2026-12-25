@@ -822,7 +822,7 @@ bhash_tls13 bhash_tls13_resume_mtls(bhash_tls13_session session, uintptr_t expec
  * For tickets without a client identity, queue a resumption-only ClientHello
  * using a ticket from the same authenticated service and trust policy.
  * The ticket retains the negotiated group. Each resumption generates a fresh
- * share. ML-KEM tickets support 1-RTT only and use ChaCha20-Poly1305.
+ * share. ML-KEM tickets use ChaCha20-Poly1305 and may permit early data.
  * Entropy and BIO requirements match bhash_tls13_new.
  * A ClientHello successfully queued consumes the ticket. The caller still
  * frees the session handle. Returns zero if unusable or setup fails. A peer

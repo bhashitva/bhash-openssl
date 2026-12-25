@@ -914,9 +914,13 @@ int main(int argc, char **argv) {
     } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
+    } else if (argc == 3 && !strncmp(argv[2], "early-", 6)) {
+        void kem_session_network(int, const char *, int);
+        CHECK(atoi(argv[1]) > 0);
+        kem_session_network(atoi(argv[1]), argv[2] + 6, 1);
     } else if (argc == 3 && !strncmp(argv[2], "session-", 8)) {
-        void kem_session_network(int, const char *);
-        kem_session_network(atoi(argv[1]), argv[2] + 8);
+        void kem_session_network(int, const char *, int);
+        kem_session_network(atoi(argv[1]), argv[2] + 8, 0);
     } else if (argc == 3 && !strncmp(argv[2], "multi-", 6)) {
         kem_network(atoi(argv[1]), argv[2] + 6, MULTIPLE_SHARES);
     } else if (argc == 3 && !strcmp(argv[2], "tuple")) {
