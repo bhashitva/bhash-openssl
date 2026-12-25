@@ -69,6 +69,7 @@ struct ssl_session_st {
     uint32_t early_limit;
     unsigned int trust_generation;
     uint16_t group;
+    int cipher;
 };
 
 struct ssl_st {
@@ -946,8 +947,7 @@ static int ticket_policy(const SSL *ssl) {
     const SSL_CTX *ctx = ssl->ctx;
     return ssl->version == TLS1_3_VERSION && !ssl->alpn.length && !ctx->key &&
         !ssl->status_mode && !ctx->offline.count && !ssl->param.verify_flags &&
-        !ssl->verify.callback && !ssl->param.ip_length &&
-        (!ctx->cipher || ctx->cipher == 0x1303);
+        !ssl->verify.callback && !ssl->param.ip_length;
 }
 
 static int collect_ticket(SSL *ssl) {
@@ -970,6 +970,7 @@ static int collect_ticket(SSL *ssl) {
     session->param = ssl->param;
     session->verify = ssl->verify;
     session->group = (uint16_t)bhash_tls13_get_group(ssl->tls);
+    session->cipher = ssl->cipher->id;
     if (ssl->sni) memcpy(session->sni, ssl->sni, strlen(ssl->sni) + 1);
     SSL_SESSION_free(ssl->session);
     ssl->session = session;
@@ -980,6 +981,7 @@ static int resume_client(SSL *ssl) {
     SSL_SESSION *session = ssl->session;
     SSL_CTX *ctx = ssl->ctx;
     if (!ticket_policy(ssl) || !ssl->param.host[0] || session->ctx != ctx ||
+        (ctx->cipher && ctx->cipher != session->cipher) ||
         session->trust_generation != ctx->trust_generation ||
         strcmp(session->param.host, ssl->param.host) || session->param.flags != ssl->param.flags ||
         strcmp(session->sni, ssl->sni ? ssl->sni : "") ||
@@ -1001,8 +1003,8 @@ static void lock_cache(SSL_CTX *ctx) {
 
 static int enable_tickets(SSL *ssl) {
     SSL_CTX *ctx = ssl->ctx;
-    if (ssl->version != TLS1_3_VERSION || (ctx->cipher && ctx->cipher != 0x1303) ||
-        ssl->verify.mode || (!ctx->group_count && !ssl->early_limit)) return 1;
+    if (ssl->version != TLS1_3_VERSION || ssl->verify.mode ||
+        (!ctx->group_count && !ssl->early_limit)) return 1;
     lock_cache(ctx);
     if (!ctx->cache) ctx->cache = bhash_tls13_server_sessions_new(64, 300);
     atomic_store(&ctx->cache_lock, 0);

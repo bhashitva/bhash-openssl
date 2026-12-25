@@ -568,7 +568,7 @@ static bhash_tls13_session early_client_exchange(bhash_tls13 tls, int resumed) {
     return ticket;
 }
 
-void kem_session_network(int port, const char *group, int early_client) {
+void kem_session_network(int port, const char *group, int early_client, const char *suite) {
     const struct kem_profile *v = NULL;
     for (size_t i = 0; i < sizeof(profiles)/sizeof(profiles[0]); i++)
         if (!strcmp(group, profiles[i].name)) v = &profiles[i];
@@ -579,14 +579,22 @@ void kem_session_network(int port, const char *group, int early_client) {
     bhash_bio view = 0;
     bhash_pem pem = 0;
     bhash_tls13_server_sessions cache = 0;
+    bhash_tls13_server_replay_cache replay = 0;
+    unsigned char ticket_key[64], generation[64];
     bhash_tls13_session ticket = 0;
     if (!port) {
         chain[0] = (bhash_tls13_der_certificate){(uintptr_t)leaf, fixture("compat-leaf.der", leaf, sizeof(leaf))};
         chain[1] = (bhash_tls13_der_certificate){(uintptr_t)issuer, fixture("compat-issuer.der", issuer, sizeof(issuer))};
         view = bhash_bio_new_view((uintptr_t)key, fixture("compat-key.pem", key, sizeof(key)));
         pem = bhash_pem_read(view);
-        cache = bhash_tls13_server_sessions_new(4, 300);
-        assert(pem && cache);
+        if (!strcmp(suite, "TLS_CHACHA20_POLY1305_SHA256")) {
+            cache = bhash_tls13_server_sessions_new(4, 300);
+        } else {
+            session_entropy(ticket_key);
+            session_entropy(generation);
+            replay = bhash_tls13_server_replay_cache_new(4, (uintptr_t)generation);
+        }
+        assert(pem && (cache || replay));
     }
     int listener = port ? -1 : open_loopback(0);
     // A fourth connection attempts to reuse the ticket with a different group.
@@ -601,7 +609,9 @@ void kem_session_network(int port, const char *group, int early_client) {
         if (!port) {
             tls = bhash_tls13_server_new_x509_p256((uintptr_t)chain, 2, bhash_pem_data(pem),
                 bhash_pem_length(pem), (uintptr_t)entropy, bio, bio);
-            assert(tls && (round == 3 || v->select_group(tls)) && bhash_tls13_server_enable_resumption(tls, cache));
+            assert(tls && (round == 3 || v->select_group(tls)));
+            if (cache) assert(bhash_tls13_server_enable_resumption(tls, cache));
+            else assert(bhash_tls13_server_enable_stateless_tickets(tls, (uintptr_t)ticket_key, 300, replay));
             if (round < 2) assert(bhash_tls13_server_set_early_data(tls, 1024));
         } else if (!round) {
             tls = v->create((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, sizeof(host)-1, bio, bio);
@@ -632,10 +642,11 @@ void kem_session_network(int port, const char *group, int early_client) {
     else {
         close_loopback(listener);
         bhash_tls13_server_sessions_free(cache);
+        bhash_tls13_server_replay_cache_free(replay);
         bhash_pem_free(pem);
         bhash_bio_free(view);
     }
-    printf("TLS 1.3 %s %s %s with OpenSSL passed\n", group, port ? "client" : "server",
+    printf("TLS 1.3 %s %s %s %s with OpenSSL passed\n", suite, group, port ? "client" : "server",
            early_client || !port ? "0-RTT" : "session resumption");
 }
 
