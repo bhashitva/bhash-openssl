@@ -558,7 +558,10 @@ static bhash_tls13_session early_client_exchange(bhash_tls13 tls, int resumed) {
         unsigned char byte;
         assert(clock() - start < 15 * CLOCKS_PER_SEC);
         int64_t result = bhash_tls13_read(tls, (uintptr_t)&byte, 1);
-        assert(result == 0 || result == BHASH_TLS13_WANT_READ || result == BHASH_TLS13_WANT_WRITE);
+        if (result != 0 && result != BHASH_TLS13_WANT_READ && result != BHASH_TLS13_WANT_WRITE) {
+            fprintf(stderr, "Ticket read after %s handshake returned %d\n", resumed ? "resumed" : "initial", (int)result);
+            assert(0);
+        }
     }
     assert(bhash_tls13_session_max_early_data(ticket) == 1024);
     session_shutdown(tls, start);

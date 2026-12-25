@@ -430,16 +430,19 @@ trap 'rm -rf -- "$stage"' EXIT
         done
         timeout 30 "$compat" "$port" "session-$group"
         wait "$listener"
-        # OpenSSL's early-data listener has a separate path from its HTTP server.
+        # Reuse the open FIFO so stdin stays live while OpenSSL issues tickets.
         timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -naccept 2 "${sessions[@]}" \
             -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key \
-            -early_data -max_early_data 1024 -num_tickets 1 -ign_eof >"$group-early.log" 2>&1 &
+            -early_data -max_early_data 1024 -num_tickets 1 -ign_eof <&9 >"$group-early.log" 2>&1 &
         listener=$!
         for ((i=0; i<100; i++)); do
             if grep -q ACCEPT "$group-early.log"; then break; fi
             sleep .05
         done
-        timeout 30 "$compat" "$port" "early-$group"
+        if ! timeout 30 "$compat" "$port" "early-$group"; then
+            tail -20 "$group-early.log"
+            exit 1
+        fi
         wait "$listener"
         grep -q 'bhash-early' "$group-early.log"
         printf 'openssl-early' >"$group-early.bin"
