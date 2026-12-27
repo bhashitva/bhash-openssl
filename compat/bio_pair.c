@@ -7,7 +7,7 @@ static int paired(const BIO *bio) {
 static int64_t receive_bytes(uintptr_t context, void *buf, int64_t length, void *unused) {
     (void)unused;
     BIO *bio = (BIO *)context;
-    if (!length) return (int64_t)BIO_ctrl_pending(bio);
+    if (!length) return bio->peer ? (int64_t)bio->peer->used : 0;
     return pair_read(bio, buf, (size_t)length);
 }
 
