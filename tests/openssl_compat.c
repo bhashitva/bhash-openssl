@@ -1017,11 +1017,38 @@ static void post_auth_test(int offer, int has_cert, int required, int reject) {
         CHECK(SSL_verify_client_post_handshake(server));
         CHECK(!SSL_verify_client_post_handshake(server));
         ERR_clear_error();
+#ifdef BHASH_OPENSSL_SSL_H
+        // Split the request across writes, then withhold the client's Finished.
+        unsigned char wire[4096] = {0};
+        int partial = has_cert && reject < 0;
+        if (partial) {
+            CHECK(BIO_write(b, wire, sizeof(wire) - 1) == (int)sizeof(wire) - 1);
+            int result = SSL_do_handshake(server);
+            CHECK(result < 0 && SSL_get_error(server, result) == SSL_ERROR_WANT_WRITE);
+            CHECK(BIO_read(a, wire, sizeof(wire) - 1) == (int)sizeof(wire) - 1);
+        }
+#endif
         CHECK(SSL_do_handshake(server) == 1);
         CHECK(!SSL_get0_peer_certificate(server) && callback_depth == 2);
         char byte;
         int result = SSL_read(client, &byte, 1);
         CHECK(wants_io(client, result));
+#ifdef BHASH_OPENSSL_SSL_H
+        if (partial) {
+            int size = BIO_read(b, wire, sizeof(wire));
+            CHECK(size > 0);
+            int offset = 0;
+            for (int i = 0; i < 2; ++i) {
+                CHECK(size - offset >= 5);
+                offset += 5 + (wire[offset + 3] << 8) + wire[offset + 4];
+            }
+            CHECK(offset < size && BIO_write(a, wire, offset) == offset);
+            result = SSL_read(server, &byte, 1);
+            CHECK(wants_io(server, result) && callback_depth == -1);
+            CHECK(!SSL_get0_peer_certificate(server) && !SSL_get0_verified_chain(server));
+            CHECK(BIO_write(a, wire + offset, size - offset) == size - offset);
+        }
+#endif
         result = SSL_read(server, &byte, 1);
         if ((!has_cert && required) || reject >= 0) {
             CHECK(result <= 0 && SSL_get_error(server, result) == SSL_ERROR_SSL && ERR_peek_error());
