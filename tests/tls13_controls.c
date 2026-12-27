@@ -29,7 +29,7 @@ static void retry(SSL *ssl, int result) {
     if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) {
         fprintf(stderr, "TLS control I/O returned %d with SSL error %d, %d new sessions and %d lookups\n",
                 result, error, new_count, lookup_count);
-#ifdef BHASH_OPENSSL_SSL_H
+#if defined(BHASH_OPENSSL_SSL_H) && !defined(BHASH_REFERENCE)
         ERR_print_errors_fp(stderr);
 #endif
     }
@@ -70,7 +70,7 @@ static void remove_session(SSL_CTX *ctx, SSL_SESSION *session) {
 static void configure_callbacks(SSL_CTX *ctx, int server, const char *suite) {
     long mode = server ? SSL_SESS_CACHE_SERVER : SSL_SESS_CACHE_CLIENT;
     if (!server) mode |= SSL_SESS_CACHE_NO_INTERNAL_STORE;
-#ifdef BHASH_OPENSSL_SSL_H
+#if defined(BHASH_OPENSSL_SSL_H) && !defined(BHASH_REFERENCE)
     // Bhash's single-use cache can be external even when 0-RTT is enabled.
     if (server) mode |= SSL_SESS_CACHE_NO_INTERNAL;
 #endif
@@ -312,7 +312,7 @@ int main(int argc, char **argv) {
         close_loopback(fd);
     }
     if (!post_auth) {
-#ifdef BHASH_OPENSSL_SSL_H
+#if defined(BHASH_OPENSSL_SSL_H) && !defined(BHASH_REFERENCE)
         if (server) CHECK(lookup_count == 1);
 #else
         if (server) CHECK(!lookup_count);
