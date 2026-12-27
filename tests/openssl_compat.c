@@ -1066,7 +1066,12 @@ static void paired_io_test(int tls12, int truncate) {
     SSL_set_bio(client, a, a);
     SSL_set_bio(server, b, b);
     CHECK(SSL_get_rbio(client) == a && SSL_get_wbio(server) == b);
+    CHECK(!SSL_key_update(client, SSL_KEY_UPDATE_REQUESTED));
+    ERR_clear_error();
     connect_endpoints(client, server);
+    CHECK(SSL_get_key_update_type(client) == SSL_KEY_UPDATE_NONE);
+    CHECK(!SSL_key_update(client, tls12 ? SSL_KEY_UPDATE_REQUESTED : 2));
+    ERR_clear_error();
     unsigned char data[8192], received[sizeof(data)];
     for (size_t i = 0; i < sizeof(data); ++i) data[i] = (unsigned char)(i % 251);
     size_t n = 0;
@@ -1080,6 +1085,8 @@ static void paired_io_test(int tls12, int truncate) {
     } else {
         CHECK(!SSL_write_ex(client, data, sizeof(data), &n));
         CHECK(SSL_get_error(client, 0) == SSL_ERROR_WANT_WRITE && BIO_should_write(a));
+        CHECK(!SSL_key_update(client, SSL_KEY_UPDATE_REQUESTED));
+        ERR_clear_error();
         CHECK(!SSL_peek_ex(server, received, 7, &n));
         CHECK(SSL_get_error(server, 0) == SSL_ERROR_WANT_READ && BIO_should_read(b));
         CHECK(SSL_pending(server) == 0 && !ERR_peek_error());
@@ -1098,6 +1105,17 @@ static void paired_io_test(int tls12, int truncate) {
         CHECK(SSL_pending(server) == (int)sizeof(data) - 19);
         CHECK(SSL_read(server, received + 19, sizeof(received) - 19) == (int)sizeof(received) - 19);
         CHECK(!memcmp(data, received, sizeof(data)) && !SSL_pending(server));
+        if (!tls12) {
+            // Leave only one byte free so the update spans two transport writes.
+            CHECK(BIO_write(a, data, 4095) == 4095);
+            CHECK(SSL_key_update(client, SSL_KEY_UPDATE_NOT_REQUESTED));
+            int result = SSL_do_handshake(client);
+            CHECK(result < 0 && SSL_get_error(client, result) == SSL_ERROR_WANT_WRITE);
+            CHECK(BIO_read(b, received, 4095) == 4095 && !memcmp(data, received, 4095));
+            CHECK(SSL_do_handshake(client) == 1 && SSL_get_key_update_type(client) == SSL_KEY_UPDATE_NONE);
+            CHECK(BIO_pending(b) == 27);
+            CHECK(SSL_write(client, "x", 1) == 1 && SSL_read(server, received, 1) == 1 && received[0] == 'x');
+        }
         CHECK(SSL_shutdown(client) == 0);
         CHECK(!SSL_peek_ex(server, received, 1, &n) && SSL_get_error(server, 0) == SSL_ERROR_ZERO_RETURN);
         CHECK(SSL_shutdown(server) == 1 && SSL_shutdown(client) == 1);
@@ -1444,6 +1462,11 @@ static void session_memory_test(const char *suite, int alpn) {
     memset(buffer, 0, sizeof(buffer));
     CHECK(SSL_read_early_data(server, buffer, sizeof(buffer), &n) == SSL_READ_EARLY_DATA_SUCCESS);
     CHECK(n == sizeof(buffer) && !SSL_is_init_finished(server));
+    unsigned char early_client[64], early_server[64];
+    CHECK(SSL_export_keying_material_early(client, early_client, sizeof(early_client), "early", 5, NULL, 0));
+    CHECK(SSL_export_keying_material_early(server, early_server, sizeof(early_server), "early", 5, NULL, 0));
+    CHECK(!memcmp(early_client, early_server, sizeof(early_client)));
+    CHECK(!SSL_export_keying_material(server, early_server, sizeof(early_server), "early", 5, NULL, 0, 0));
     unsigned int early_protocol_size;
     SSL_get0_alpn_selected(server, &selected, &early_protocol_size);
     CHECK(alpn ? early_protocol_size == 8 && !memcmp(selected, "http/1.1", 8) : !early_protocol_size);
@@ -1456,6 +1479,10 @@ static void session_memory_test(const char *suite, int alpn) {
     CHECK(SSL_accept(server) == 1 && SSL_session_reused(server));
     CHECK(SSL_get_early_data_status(client) == SSL_EARLY_DATA_ACCEPTED);
     CHECK(SSL_get_early_data_status(server) == SSL_EARLY_DATA_ACCEPTED);
+    unsigned char regular[64];
+    CHECK(SSL_export_keying_material(client, regular, sizeof(regular), "early", 5, NULL, 0, 0));
+    CHECK(SSL_export_keying_material(server, early_server, sizeof(early_server), "early", 5, NULL, 0, 0));
+    CHECK(!memcmp(regular, early_server, sizeof(regular)) && memcmp(early_client, regular, sizeof(regular)));
     if (alpn) {
         // The same ticket must not authorize early data after the listener
         // stops selecting the original protocol.
