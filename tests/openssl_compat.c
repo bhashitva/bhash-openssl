@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static void check(int ok, int line) {
     if (ok) return;
@@ -466,6 +467,7 @@ static void sni_memory_test(void) {
 int open_loopback(int port);
 int accept_loopback(int listener);
 void close_loopback(int fd);
+void open_loopback_pair(int *client, int *server);
 
 static void san_client(int port) {
     static const unsigned char ipv4[] = {127, 0, 0, 1};
@@ -970,15 +972,10 @@ static void bio_ownership_test(void) {
     BIO_free(out);
 }
 
-static void paired_io_test(int tls12, int truncate) {
-    SSL *client = tls12 ? endpoint12(0, 0, host) : endpoint(0, host, SERVER_ONLY, "compat-ca.pem");
-    SSL *server = tls12 ? endpoint12(1, 0, NULL) : endpoint(1, NULL, SERVER_ONLY, "compat-ca.pem");
-    BIO *a = NULL, *b = NULL;
-    CHECK(BIO_new_bio_pair(&a, 4096, &b, 4096));
-    SSL_set_bio(client, a, a);
-    SSL_set_bio(server, b, b);
-    CHECK(SSL_get_rbio(client) == a && SSL_get_wbio(server) == b);
-    for (int i = 0; i < 32; ++i) {
+static void connect_endpoints(SSL *client, SSL *server) {
+    time_t deadline = time(NULL) + 5;
+    while (!SSL_is_init_finished(client) || !SSL_is_init_finished(server)) {
+        CHECK(time(NULL) < deadline);
         if (!SSL_is_init_finished(client)) {
             int result = SSL_connect(client);
             CHECK(result == 1 || wants_io(client, result));
@@ -987,9 +984,89 @@ static void paired_io_test(int tls12, int truncate) {
             int result = SSL_accept(server);
             CHECK(result == 1 || wants_io(server, result));
         }
-        if (SSL_is_init_finished(client) && SSL_is_init_finished(server)) break;
     }
-    CHECK(SSL_is_init_finished(client) && SSL_is_init_finished(server));
+}
+
+static void socket_io_test(int truncate) {
+    SSL *client = endpoint(0, host, SERVER_ONLY, "compat-ca.pem");
+    SSL *server = endpoint(1, NULL, SERVER_ONLY, "compat-ca.pem");
+    int first, second;
+    open_loopback_pair(&first, &second);
+    CHECK(SSL_set_fd(client, first) && SSL_set_fd(server, second));
+    connect_endpoints(client, server);
+    BIO *output = SSL_get_wbio(client);
+    CHECK(output == SSL_get_rbio(client) && BIO_up_ref(output));
+    unsigned char record[16384] = {0}, received[sizeof(record)];
+    time_t deadline = time(NULL) + 5;
+    size_t sent = 0, consumed = 0, n = 0;
+    int blocked = 0;
+    // Stop reading until the send buffer fills, then retry the same record.
+    while (blocked != 2 || consumed < sent) {
+        CHECK(time(NULL) < deadline && sent < 256);
+        if (!blocked || blocked == 1) {
+            record[0] = (unsigned char)sent;
+            if (SSL_write_ex(client, record, sizeof(record), &n)) {
+                CHECK(n == sizeof(record));
+                sent++;
+                if (blocked) blocked = 2;
+            } else {
+                CHECK(SSL_get_error(client, 0) == SSL_ERROR_WANT_WRITE && BIO_should_write(output));
+                blocked = 1;
+            }
+        }
+        if (!blocked) continue;
+        if (!SSL_peek_ex(server, received, 1, &n)) {
+            CHECK(SSL_get_error(server, 0) == SSL_ERROR_WANT_READ);
+            continue;
+        }
+        CHECK(n == 1 && received[0] == (unsigned char)consumed);
+        CHECK(SSL_read(server, received, 1) == 1 && received[0] == (unsigned char)consumed);
+        CHECK(SSL_pending(server) == (int)sizeof(record) - 1);
+        CHECK(SSL_read(server, received + 1, sizeof(record) - 1) == (int)sizeof(record) - 1);
+        CHECK(!memcmp(received + 1, record + 1, sizeof(record) - 1));
+        consumed++;
+    }
+    CHECK(blocked == 2 && sent == consumed);
+    if (truncate) {
+        CHECK(!SSL_peek_ex(client, received, 1, &n) && SSL_get_error(client, 0) == SSL_ERROR_WANT_READ);
+        CHECK(BIO_write(output, "\x17\x03\x03", 3) == 3);
+        close_loopback(first);
+        first = -1;
+        int result;
+        do {
+            CHECK(time(NULL) < deadline);
+            result = SSL_read(server, received, 1);
+        } while (wants_io(server, result));
+        CHECK(result <= 0 && SSL_get_error(server, result) == SSL_ERROR_SSL && ERR_peek_error());
+        ERR_clear_error();
+    } else {
+        int a = 0, b = 0;
+        while (a != 1 || b != 1) {
+            CHECK(time(NULL) < deadline);
+            if (a != 1) a = SSL_shutdown(client);
+            if (b != 1) b = SSL_shutdown(server);
+            CHECK(a >= 0 || wants_io(client, a));
+            CHECK(b >= 0 || wants_io(server, b));
+        }
+        CHECK(SSL_get_shutdown(server) == (SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN));
+    }
+    SSL_free(client);
+    SSL_free(server);
+    CHECK(BIO_get_fd(output, NULL) >= 0);
+    BIO_free(output);
+    if (first >= 0) close_loopback(first);
+    close_loopback(second);
+}
+
+static void paired_io_test(int tls12, int truncate) {
+    SSL *client = tls12 ? endpoint12(0, 0, host) : endpoint(0, host, SERVER_ONLY, "compat-ca.pem");
+    SSL *server = tls12 ? endpoint12(1, 0, NULL) : endpoint(1, NULL, SERVER_ONLY, "compat-ca.pem");
+    BIO *a = NULL, *b = NULL;
+    CHECK(BIO_new_bio_pair(&a, 4096, &b, 4096));
+    SSL_set_bio(client, a, a);
+    SSL_set_bio(server, b, b);
+    CHECK(SSL_get_rbio(client) == a && SSL_get_wbio(server) == b);
+    connect_endpoints(client, server);
     unsigned char data[8192], received[sizeof(data)];
     for (size_t i = 0; i < sizeof(data); ++i) data[i] = (unsigned char)(i % 251);
     size_t n = 0;
@@ -1524,6 +1601,9 @@ int main(int argc, char **argv) {
         file_bio_test();
         error_queue_test();
         bio_ownership_test();
+        socket_io_test(0);
+        socket_io_test(1);
+        puts("TLS socket backpressure, partial reads, shutdown and truncation tests passed");
         puts("BIO pairs, file BIO, ownership and error queue tests passed");
         for (int tls12 = 0; tls12 <= 1; ++tls12) {
             paired_io_test(tls12, 0);
