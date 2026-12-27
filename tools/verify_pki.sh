@@ -21,6 +21,7 @@ pki=$PWD/build/bhash-openssl
 compat=$PWD/build/compat
 dtls=$PWD/build/dtls12
 quic=$PWD/build/quic
+quic_compat=$PWD/build/quic-compat
 quic_reference=$PWD/build/quic-reference
 compat_reference=$PWD/build/compat-reference
 controls=$PWD/build/tls13-controls
@@ -355,6 +356,8 @@ trap 'rm -rf -- "$stage"' EXIT
     done
     timeout 20 "$dtls"
     timeout 20 "$quic"
+    timeout 20 "$quic_compat-reference"
+    timeout 20 "$quic_compat"
     # Keep stdin open until the UDP peer sends close_notify. A regular file
     # can signal EOF before OpenSSL reads the peer's application record.
     mkfifo dtls-input
@@ -679,15 +682,19 @@ trap 'rm -rf -- "$stage"' EXIT
             key=compat-site.key
         fi
         for group in X25519 X25519MLKEM768 SecP256r1MLKEM768 SecP384r1MLKEM1024; do
-            port_file="quic-reference-$profile-$group"
-            timeout 20 "$quic_reference" "$cert" "$key" "$group" >"$port_file" &
-            listener=$!
-            for ((i=0; i<100; i++)); do
-                if [[ -s "$port_file" ]]; then break; fi
-                sleep .05
+            for driver in "$quic" "$quic_compat"; do
+                args=("$cert" "$key" "$group")
+                if [[ $driver == "$quic_compat" && $group == X25519 ]]; then args+=(drop); fi
+                port_file="quic-reference-$profile-$group-${driver##*/}"
+                timeout 20 "$quic_reference" "${args[@]}" >"$port_file" &
+                listener=$!
+                for ((i=0; i<100; i++)); do
+                    if [[ -s "$port_file" ]]; then break; fi
+                    sleep .05
+                done
+                timeout 20 "$driver" "$(head -1 "$port_file")" "$profile" "$group"
+                wait "$listener"
             done
-            timeout 20 "$quic" "$(head -1 "$port_file")" "$profile" "$group"
-            wait "$listener"
             port_file="quic-$profile-$group"
             timeout 20 "$quic" 0 "$profile" "$group" >"$port_file" &
             listener=$!

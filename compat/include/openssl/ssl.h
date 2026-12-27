@@ -7,6 +7,9 @@ extern "C" {
 
 #include <stdint.h>
 #include <time.h>
+#ifndef _WIN32
+#include <sys/time.h>
+#endif
 #include <openssl/crypto.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -67,6 +70,16 @@ typedef int (*SSL_CTX_alpn_select_cb_func)(SSL *ssl, const unsigned char **out,
     unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg);
 
 const SSL_METHOD *TLS_method(void);
+const SSL_METHOD *OSSL_QUIC_client_method(void);
+int SSL_is_quic(const SSL *ssl);
+int SSL_set1_initial_peer_addr(SSL *ssl, const BIO_ADDR *addr);
+int SSL_set_blocking_mode(SSL *ssl, int blocking);
+int SSL_get_blocking_mode(SSL *ssl);
+struct timeval;
+int SSL_get_event_timeout(SSL *ssl, struct timeval *tv, int *is_infinite);
+int SSL_handle_events(SSL *ssl);
+int SSL_net_read_desired(SSL *ssl);
+int SSL_net_write_desired(SSL *ssl);
 const SSL_METHOD *TLS_client_method(void);
 const SSL_METHOD *TLS_server_method(void);
 SSL_CTX *SSL_CTX_new(const SSL_METHOD *method);

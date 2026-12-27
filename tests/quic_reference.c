@@ -65,14 +65,14 @@ static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *l
 }
 
 int main(int argc, char **argv) {
-    CHECK(argc == 3 || argc == 4);
+    CHECK(argc == 3 || argc == 4 || (argc == 5 && !strcmp(argv[4], "drop")));
 #ifdef _WIN32
     WSADATA ws;
     CHECK(!WSAStartup(MAKEWORD(2,2), &ws));
 #endif
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_server_method());
     CHECK(ctx && SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256"));
-    CHECK(SSL_CTX_set1_groups_list(ctx, argc == 4 ? argv[3] : "X25519"));
+    CHECK(SSL_CTX_set1_groups_list(ctx, argc >= 4 ? argv[3] : "X25519"));
     CHECK(SSL_CTX_use_certificate_chain_file(ctx, argv[1]));
     CHECK(SSL_CTX_use_PrivateKey_file(ctx, argv[2], SSL_FILETYPE_PEM));
     SSL_CTX_set_alpn_select_cb(ctx, select_protocol, NULL);
@@ -84,10 +84,19 @@ int main(int argc, char **argv) {
     CHECK(bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
     socklen_t length = sizeof(addr);
     CHECK(getsockname(fd, (struct sockaddr *)&addr, &length) == 0);
+    if (argc == 5) {
+        // Drop the first Initial on the real socket before OpenSSL can acknowledge it.
+        printf("%d\n", (int)ntohs(addr.sin_port));
+        fflush(stdout);
+        char packet[2048];
+        CHECK(recvfrom(fd, packet, sizeof(packet), 0, NULL, NULL) == 1200);
+    }
     SSL *listener = SSL_new_listener(ctx, 0);
     CHECK(listener && SSL_set_fd(listener, (int)fd) && SSL_listen(listener));
-    printf("%d\n", (int)ntohs(addr.sin_port));
-    fflush(stdout);
+    if (argc != 5) {
+        printf("%d\n", (int)ntohs(addr.sin_port));
+        fflush(stdout);
+    }
     SSL *conn = SSL_accept_connection(listener, 0);
     CHECK(conn);
     char buf[64];

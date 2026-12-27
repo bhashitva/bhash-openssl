@@ -71,6 +71,8 @@ $peer = Join-Path $output 'peer.exe'
 $smoke = Join-Path $output 'smoke.exe'
 $reference = Join-Path $output 'reference.exe'
 $quic = Join-Path $output 'quic.exe'
+$quicCompat = Join-Path $output 'quic-compat.exe'
+$quicCompatReference = Join-Path $output 'quic-compat-reference.exe'
 $quicReference = Join-Path $output 'quic-reference.exe'
 Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
 # Link the independent reference listener to the same OpenSSL DLL as the CLI.
@@ -87,7 +89,7 @@ $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_
     'SSL_get_peer_cert_chain','SSL_get0_verified_chain','SSL_SESSION_get_id','SSL_get_session',
     'SSL_CTX_sess_set_new_cb','SSL_CTX_sess_get_new_cb','SSL_CTX_sess_set_get_cb','SSL_CTX_sess_get_get_cb',
     'SSL_CTX_sess_set_remove_cb','SSL_CTX_sess_get_remove_cb','SSL_CTX_add_session','SSL_CTX_remove_session',
-    'SSL_SESSION_get_max_early_data')
+    'SSL_SESSION_get_max_early_data','SSL_get_event_timeout','SSL_handle_events')
 $definition = Join-Path $output 'ssl-reference.def'
 @("LIBRARY $($sslDll.Name)",'EXPORTS') + $sslImports | Set-Content -Encoding ascii $definition
 $importLibrary = Join-Path $output 'ssl-reference.lib'
@@ -123,11 +125,19 @@ $evpImports = @('EVP_PKEY_CTX_new_from_name','EVP_PKEY_CTX_new_from_pkey','EVP_P
     'OSSL_PARAM_construct_octet_string','OSSL_PARAM_construct_end','EVP_SIGNATURE_fetch','EVP_SIGNATURE_free',
     'EVP_PKEY_sign_message_init','EVP_PKEY_verify_message_init','EVP_PKEY_sign','EVP_PKEY_verify',
     'OSSL_PARAM_construct_int','EVP_MD_CTX_new','EVP_MD_CTX_free','EVP_DigestSignInit','EVP_DigestSign',
-    'EVP_DigestVerifyInit','EVP_DigestVerifyInit_ex','EVP_DigestVerify')
+    'EVP_DigestVerifyInit','EVP_DigestVerifyInit_ex','EVP_DigestVerify',
+    'BIO_ADDR_new','BIO_ADDR_free','BIO_ADDR_dup','BIO_ADDR_copy','BIO_ADDR_clear','BIO_ADDR_rawmake',
+    'BIO_ADDR_family','BIO_ADDR_rawaddress','BIO_ADDR_rawport','BIO_new_bio_dgram_pair',
+    'BIO_read','BIO_write','BIO_ctrl_pending','BIO_test_flags','BIO_free')
 $evpDefinition = Join-Path $output 'evp-reference.def'
 @("LIBRARY $([IO.Path]::GetFileName($cryptoDll))",'EXPORTS') + $evpImports | Set-Content -Encoding ascii $evpDefinition
 $evpLibrary = Join-Path $output 'evp-reference.lib'
 Invoke-Checked (Join-Path $LlvmBin 'lld-link.exe') @('/lib','/machine:x64',"/def:$evpDefinition","/out:$evpLibrary")
+$quicSource = Join-Path $PSScriptRoot '../tests/quic_compat.c'
+Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @($quicSource,
+    (Join-Path $output 'bhashopenssl-compat.lib'),'-o',$quicCompat) + $controlLibs)
+Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @('-DBHASH_REFERENCE',$quicSource,
+    $importLibrary,$evpLibrary,'-o',$quicCompatReference) + $controlLibs)
 foreach ($algorithm in @('mlkem','mldsa','slh_dsa')) {
     Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
         '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
@@ -1249,6 +1259,8 @@ try {
     $dtls = Join-Path $output 'dtls12.exe'
     Invoke-Checked $dtls @()
     Invoke-Checked $quic @()
+    Invoke-Checked $quicCompatReference @()
+    Invoke-Checked $quicCompat @()
     [IO.File]::WriteAllText((Join-Path $stage 'dtls-input'), "openssl-dtls`n")
     $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
         '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','tls-server.pem','-key','server.key',
@@ -1520,21 +1532,25 @@ try {
             $identity = @('compat-site.pem','compat-site.key')
         }
         foreach ($group in 'X25519','X25519MLKEM768','SecP256r1MLKEM768','SecP384r1MLKEM1024') {
-            $portPath = Join-Path $stage "quic-reference-$profile-$group"
-            $referenceServer = Start-Process -FilePath $quicReference -WorkingDirectory $stage -WindowStyle Hidden `
-                -ArgumentList ($identity + $group) -PassThru -RedirectStandardOutput $portPath `
-                -RedirectStandardError (Join-Path $stage 'quic-reference.err')
-            try {
-                $udpPort = 0
-                for ($i = 0; $i -lt 100 -and !$udpPort -and !$referenceServer.HasExited; $i++) {
-                    if (Test-Path $portPath) { [void][int]::TryParse((Get-Content $portPath -Raw),[ref]$udpPort) }
-                    if (!$udpPort) { Start-Sleep -Milliseconds 25 }
+            foreach ($driver in $quic,$quicCompat) {
+                $arguments = $identity + $group
+                if ($driver -eq $quicCompat -and $group -eq 'X25519') { $arguments += 'drop' }
+                $portPath = Join-Path $stage "quic-reference-$profile-$group-$(Split-Path $driver -Leaf)"
+                $referenceServer = Start-Process -FilePath $quicReference -WorkingDirectory $stage -WindowStyle Hidden `
+                    -ArgumentList $arguments -PassThru -RedirectStandardOutput $portPath `
+                    -RedirectStandardError (Join-Path $stage 'quic-reference.err')
+                try {
+                    $udpPort = 0
+                    for ($i = 0; $i -lt 100 -and !$udpPort -and !$referenceServer.HasExited; $i++) {
+                        if (Test-Path $portPath) { [void][int]::TryParse((Get-Content $portPath -Raw),[ref]$udpPort) }
+                        if (!$udpPort) { Start-Sleep -Milliseconds 25 }
+                    }
+                    Assert-Condition ($udpPort -gt 0) "OpenSSL QUIC listener failed. $(Get-Content quic-reference.err)"
+                    Invoke-Checked $driver @("$udpPort",$profile,$group)
+                    Assert-Condition ($referenceServer.WaitForExit(10000) -and $referenceServer.ExitCode -eq 0) 'OpenSSL QUIC server failure'
+                } finally {
+                    if (!$referenceServer.HasExited) { $referenceServer.Kill() }
                 }
-                Assert-Condition ($udpPort -gt 0) "OpenSSL QUIC listener failed. $(Get-Content quic-reference.err)"
-                Invoke-Checked $quic @("$udpPort",$profile,$group)
-                Assert-Condition ($referenceServer.WaitForExit(10000) -and $referenceServer.ExitCode -eq 0) 'OpenSSL QUIC server failure'
-            } finally {
-                if (!$referenceServer.HasExited) { $referenceServer.Kill() }
             }
             $portPath = Join-Path $stage "quic-$profile-$group"
             $native = Start-BhashListener $quic $stage $portPath $profile $group

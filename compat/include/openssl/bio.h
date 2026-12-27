@@ -7,6 +7,7 @@ extern "C" {
 
 #include <openssl/types.h>
 #include <stdio.h>
+#include <stdint.h>
 
 #define BIO_NOCLOSE 0
 #define BIO_CLOSE 1
@@ -18,6 +19,47 @@ extern "C" {
 
 const BIO_METHOD *BIO_s_mem(void);
 const BIO_METHOD *BIO_s_socket(void);
+const BIO_METHOD *BIO_s_datagram(void);
+const BIO_METHOD *BIO_s_dgram_pair(void);
+
+BIO_ADDR *BIO_ADDR_new(void);
+BIO_ADDR *BIO_ADDR_dup(const BIO_ADDR *addr);
+int BIO_ADDR_copy(BIO_ADDR *dest, const BIO_ADDR *src);
+void BIO_ADDR_clear(BIO_ADDR *addr);
+void BIO_ADDR_free(BIO_ADDR *addr);
+int BIO_ADDR_rawmake(BIO_ADDR *addr, int family, const void *data, size_t length, unsigned short port);
+int BIO_ADDR_family(const BIO_ADDR *addr);
+int BIO_ADDR_rawaddress(const BIO_ADDR *addr, void *data, size_t *length);
+unsigned short BIO_ADDR_rawport(const BIO_ADDR *addr);
+char *BIO_ADDR_hostname_string(const BIO_ADDR *addr, int numeric);
+char *BIO_ADDR_service_string(const BIO_ADDR *addr, int numeric);
+char *BIO_ADDR_path_string(const BIO_ADDR *addr);
+
+typedef struct bio_msg_st {
+    void *data;
+    size_t data_len;
+    BIO_ADDR *peer, *local;
+    uint64_t flags;
+} BIO_MSG;
+
+BIO *BIO_new_dgram(int fd, int close_flag);
+int BIO_new_bio_dgram_pair(BIO **first, size_t first_size, BIO **second, size_t second_size);
+int BIO_set_fd(BIO *bio, int fd, int close_flag);
+int BIO_set_nbio(BIO *bio, int enabled);
+int BIO_dgram_set_peer(BIO *bio, const BIO_ADDR *peer);
+int BIO_dgram_get_peer(BIO *bio, BIO_ADDR *peer);
+int BIO_dgram_detect_peer_addr(BIO *bio, BIO_ADDR *peer);
+int BIO_ctrl_set_connected(BIO *bio, const BIO_ADDR *peer);
+#define BIO_ctrl_dgram_connect(b, p) BIO_dgram_set_peer((b), (p))
+int BIO_dgram_get_mtu_overhead(BIO *bio);
+int BIO_dgram_set_mtu(BIO *bio, unsigned int mtu);
+unsigned int BIO_dgram_get_mtu(BIO *bio);
+int BIO_dgram_set_no_trunc(BIO *bio, int enabled);
+int BIO_dgram_get_no_trunc(BIO *bio);
+int BIO_dgram_set0_local_addr(BIO *bio, BIO_ADDR *addr);
+int BIO_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride, size_t count, uint64_t flags, size_t *processed);
+int BIO_recvmmsg(BIO *bio, BIO_MSG *msg, size_t stride, size_t count, uint64_t flags, size_t *processed);
+
 const BIO_METHOD *BIO_s_bio(void);
 const BIO_METHOD *BIO_s_file(void);
 BIO *BIO_new(const BIO_METHOD *method);

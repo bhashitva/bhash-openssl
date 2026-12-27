@@ -432,6 +432,35 @@ tests reorder those packets and exercise both directions with OpenSSL
 [QUIC transport](https://www.rfc-editor.org/rfc/rfc9000.html) ·
 [TLS for QUIC](https://www.rfc-editor.org/rfc/rfc9001.html)
 
+### Nonblocking QUIC with the English API
+
+Create an `SSL_CTX` with `OSSL_QUIC_client_method()`. Load the CA file,
+set one ALPN protocol and optionally select one of the four groups above.
+Set the expected DNS name with `SSL_set1_host`. The client always verifies
+the server. Use `SSL_set_fd` for a caller-owned UDP socket or transfer a
+`BIO_new_dgram` to `SSL_set_bio`. The client puts the socket in nonblocking
+mode. Specify an initial peer with `SSL_set1_initial_peer_addr` or set the
+write BIO's peer with `BIO_dgram_set_peer`. The client copies the address.
+Both the raw IP address and port passed to `BIO_ADDR_rawmake` use network
+byte order.
+
+Call `SSL_connect` once to start the handshake. On `SSL_ERROR_WANT_READ` or
+`SSL_ERROR_WANT_WRITE`, use `SSL_net_read_desired` and `SSL_net_write_desired`
+to choose socket readiness events. Pass the relative interval from
+`SSL_get_event_timeout` to your poller, omitting the timer when
+`is_infinite` is set. Call `SSL_handle_events` on readiness or expiry and
+recalculate the interval after each call. Once `SSL_is_init_finished` is
+true, use `SSL_write` and `SSL_read` on stream 0. A blocked datagram stays
+queued for the next writable event. Call `SSL_shutdown` before `SSL_free`.
+The BIO closes the descriptor only with `BIO_CLOSE`.
+
+`BIO_new_bio_dgram_pair` supplies a bounded in-memory transport for event
+loops. Each read consumes one datagram. Enable `BIO_dgram_set_no_trunc`
+to preserve a packet when the read buffer is too small. The English QUIC
+profile currently supports a single client connection, one fixed peer
+and one stream. The [event loop test](tests/quic_compat.c) demonstrates
+backpressure, timer expiry and first-flight loss against OpenSSL.
+
 ### DNS and IP SAN verification with the English API
 
 Use `SSL_set1_host(ssl, "api.example.test")` for a DNS name or pass an IPv4
