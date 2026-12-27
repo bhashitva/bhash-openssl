@@ -12,6 +12,8 @@
 
 int64_t bhash_compat_file(uintptr_t path, uintptr_t dest, int64_t capacity);
 uintptr_t bhash_compat_bio_data(bhash_bio bio);
+bhash_bio bhash_compat_bio_stream(uintptr_t context, uintptr_t read, uintptr_t write);
+int64_t bhash_compat_peek(bhash_tls13 tls, uintptr_t dest, int64_t size, int64_t version);
 int64_t bhash_compat_trust(uintptr_t file, uintptr_t directory);
 bhash_tls13 bhash_compat_client(uintptr_t file, uintptr_t directory, uintptr_t reference,
     bhash_bio input, bhash_bio output, uintptr_t protocols, int64_t length, uintptr_t presentation);
@@ -61,14 +63,25 @@ enum compat_error {
     BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD, BAD_REVOCATION
 };
 
-int compat_error(enum compat_error code);
+int compat_error_at(enum compat_error code, const char *file, int line, const char *function);
+#define compat_error(code) compat_error_at((code), __FILE__, __LINE__, __func__)
 void compat_clear(void *ptr, size_t length);
+enum bio_kind { MEMORY_BIO, SOCKET_BIO, FILE_BIO, PAIR_BIO };
 struct bio_st {
     bhash_bio native;
     atomic_uint refs;
-    int fd;
-    int retry;
+    enum bio_kind kind;
+    int fd, flags, retry_reason, close_flag;
+    FILE *stream;
+    BIO *peer;
+    unsigned char *buffer;
+    size_t capacity, offset, used, requested;
+    int write_closed;
 };
+int64_t pair_read(BIO *bio, void *buf, size_t length);
+int64_t pair_write(BIO *bio, const void *buf, size_t length);
+int pair_init(BIO *bio);
+bhash_pem compat_read_pem(BIO *bio);
 
 struct X509_name_st {
     const unsigned char *der;

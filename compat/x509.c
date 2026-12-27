@@ -110,7 +110,7 @@ void X509_CRL_free(X509_CRL *crl) {
 X509_CRL *PEM_read_bio_X509_CRL(BIO *bio, X509_CRL **out, pem_password_cb *callback, void *userdata) {
     (void)callback;
     (void)userdata;
-    bhash_pem pem = bio ? bhash_pem_read(bio->native) : 0;
+    bhash_pem pem = compat_read_pem(bio);
     X509_CRL *crl = NULL;
     if (pem) {
         const unsigned char *data = (const unsigned char *)bhash_pem_data(pem);
@@ -205,7 +205,7 @@ const char *X509_verify_cert_error_string(long error) {
 X509 *PEM_read_bio_X509(BIO *bio, X509 **out, pem_password_cb *callback, void *userdata) {
     (void)callback;
     (void)userdata;
-    bhash_pem pem = bio ? bhash_pem_read(bio->native) : 0;
+    bhash_pem pem = compat_read_pem(bio);
     X509 *cert = NULL;
     if (pem) {
         const unsigned char *data = (const unsigned char *)bhash_pem_data(pem);
@@ -230,7 +230,7 @@ X509 *PEM_read_bio_X509(BIO *bio, X509 **out, pem_password_cb *callback, void *u
 EVP_PKEY *PEM_read_bio_PrivateKey(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, void *userdata) {
     (void)callback;
     (void)userdata;
-    bhash_pem pem = bio ? bhash_pem_read(bio->native) : 0;
+    bhash_pem pem = compat_read_pem(bio);
     EVP_PKEY *key = NULL;
     if (pem) {
         const char *label = (const char *)bhash_pem_name(pem);

@@ -528,7 +528,22 @@ with `X509_free`. An optional handshake without a client certificate returns
 
 Use `SSL_set_fd` for a connected TCP socket. The caller owns the descriptor.
 For memory transport, give `SSL_set_bio` distinct input and output BIOs and
-transfer queued bytes between endpoints. The SSL object owns these BIOs.
+transfer queued bytes between endpoints. For bounded buffers, use
+`BIO_new_bio_pair` and give each SSL object one end as both its read and
+write BIO. A full pair reports a retryable write. Drain the peer before
+retrying. `BIO_shutdown_wr` leaves queued bytes readable and then signals EOF.
+
+`SSL_set_bio` takes ownership of the BIOs. Each `SSL_set0_rbio` or
+`SSL_set0_wbio` takes one reference before the handshake. The getters return
+borrowed pointers. Use `BIO_up_ref` to retain a BIO beyond `SSL_free`.
+`SSL_peek_ex` copies plaintext without consuming it. The next read starts
+at the same byte, and `SSL_pending` includes the peeked bytes.
+
+Use `BIO_new_file` or `BIO_new_fp` for file I/O and consecutive PEM objects.
+Pass `BIO_NOCLOSE` to keep ownership of a supplied stream. Use
+`ERR_peek_error_all` and `ERR_peek_last_error_all` to inspect the current
+thread's oldest and newest errors. `ERR_get_error_all` removes the oldest.
+
 Retry the same operation on `SSL_ERROR_WANT_READ` or `SSL_ERROR_WANT_WRITE`
 with the original buffer and length. Check `SSL_get_error` immediately after
 the operation. A zero return from `SSL_shutdown` means the local close_notify
