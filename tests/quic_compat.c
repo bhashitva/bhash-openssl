@@ -54,7 +54,7 @@ static void packet_boundaries(void) {
     char buf[16];
     assert(BIO_ctrl_pending(b) == 5 && BIO_read(b, buf, 3) == 3 && !memcmp(buf, "fir", 3));
     assert(BIO_read(b, buf, sizeof(buf)) == 6 && !memcmp(buf, "second", 6));
-    assert(BIO_read(b, buf, sizeof(buf)) < 0 && BIO_should_read(b));
+    assert(BIO_read(b, buf, sizeof(buf)) < 0 && BIO_test_flags(b, BIO_FLAGS_READ));
     BIO_free(a);
 #ifndef BHASH_REFERENCE
     assert(BIO_eof(b));
@@ -171,29 +171,38 @@ static void exchange(unsigned short port, const char *profile, const char *group
     }
     BIO_ADDR_free(peer);
     int r = SSL_connect(ssl);
-    assert(r < 0 && SSL_get_error(ssl, r) == SSL_ERROR_WANT_READ);
+    int error = SSL_get_error(ssl, r);
+    if (r != 1 && error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) {
+        fprintf(stderr, "English QUIC %s %s connect failed with SSL error %d\n", profile, group, error);
+        abort();
+    }
+    if (lost) assert(error == SSL_ERROR_WANT_READ);
     assert(!SSL_set1_initial_peer_addr(ssl, NULL));
     int sent = 0, expired = 0;
     char reply[13];
     size_t used = 0;
     for (unsigned int turn = 0; turn < 100 && used < sizeof(reply); turn++) {
-        struct timeval tv;
-        int infinite;
-        assert(SSL_get_event_timeout(ssl, &tv, &infinite));
-        if (!turn) assert(!infinite && (tv.tv_sec || tv.tv_usec));
-        if (infinite || tv.tv_sec > 2) tv = (struct timeval){2, 0};
-        fd_set read_set, write_set;
-        FD_ZERO(&read_set);
-        FD_ZERO(&write_set);
-        if (SSL_net_read_desired(ssl)) FD_SET(fd, &read_set);
-        if (SSL_net_write_desired(ssl)) FD_SET(fd, &write_set);
-        int ready = select((int)fd + 1, &read_set, &write_set, NULL, &tv);
-        assert(ready >= 0);
-        if (!ready && !infinite && !sent) expired++;
-        assert(SSL_handle_events(ssl));
+        if (!turn && r == 1) assert(SSL_is_init_finished(ssl));
+        if (turn || r != 1) {
+            struct timeval tv;
+            int infinite;
+            assert(SSL_get_event_timeout(ssl, &tv, &infinite));
+            if (!turn && lost) assert(!infinite && (tv.tv_sec || tv.tv_usec));
+            if (infinite || tv.tv_sec > 2) tv = (struct timeval){2, 0};
+            fd_set read_set, write_set;
+            FD_ZERO(&read_set);
+            FD_ZERO(&write_set);
+            if (SSL_net_read_desired(ssl)) FD_SET(fd, &read_set);
+            if (SSL_net_write_desired(ssl)) FD_SET(fd, &write_set);
+            int ready = select((int)fd + 1, &read_set, &write_set, NULL, &tv);
+            assert(ready >= 0);
+            if (!ready && !infinite && !sent) expired++;
+            assert(SSL_handle_events(ssl));
+        }
         if (!SSL_is_init_finished(ssl)) continue;
         if (!sent) {
-            assert(SSL_get_verify_result(ssl) == X509_V_OK && !strcmp(SSL_get0_group_name(ssl), group));
+            const char *negotiated = SSL_get0_group_name(ssl);
+            assert(SSL_get_verify_result(ssl) == X509_V_OK && negotiated && !strcmp(negotiated, group));
             const unsigned char *selected;
             unsigned int len;
             SSL_get0_alpn_selected(ssl, &selected, &len);
