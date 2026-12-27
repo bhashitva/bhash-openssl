@@ -50,6 +50,9 @@ int64_t bhash_compat_slh_dsa_operation(int64_t profile, uintptr_t key, uintptr_t
                                       uintptr_t sig, uintptr_t context);
 int64_t bhash_compat_check_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
 int64_t bhash_compat_check_client_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
+int64_t bhash_compat_request_client(bhash_tls13 tls, uintptr_t file, uintptr_t directory,
+                                    int64_t required, uintptr_t callback, uintptr_t context,
+                                    int64_t depth, uintptr_t error);
 int64_t bhash_compat_verify_chain(bhash_tls13 tls, uintptr_t file, uintptr_t directory,
     int64_t required, uintptr_t callback, uintptr_t context, int64_t depth, uintptr_t error);
 int64_t bhash_compat_verify_cert(uintptr_t request, uintptr_t callback, uintptr_t context);

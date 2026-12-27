@@ -987,6 +987,59 @@ static void connect_endpoints(SSL *client, SSL *server) {
     }
 }
 
+static void post_auth_test(int offer, int has_cert, int required, int reject) {
+    SSL_CTX *clients = make_context(0, has_cert ? REQUIRED : SERVER_ONLY, "compat-ca.pem");
+    SSL_CTX *servers = make_context(1, REQUIRED, "compat-ca.pem");
+    SSL_CTX_set_post_handshake_auth(clients, 1);
+    int mode = SSL_VERIFY_PEER | SSL_VERIFY_POST_HANDSHAKE;
+    if (required) mode |= SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
+    SSL_CTX_set_verify(servers, mode, NULL);
+    SSL *client = SSL_new(clients), *server = SSL_new(servers);
+    SSL_CTX_free(clients);
+    SSL_CTX_free(servers);
+    CHECK(client && server && SSL_set1_host(client, host));
+    if (!offer) SSL_set_post_handshake_auth(client, 0);
+    watch_chain(server, reject);
+    BIO *a = NULL, *b = NULL;
+    CHECK(BIO_new_bio_pair(&a, 4096, &b, 4096));
+    SSL_set_bio(client, a, a);
+    SSL_set_bio(server, b, b);
+    CHECK(!SSL_verify_client_post_handshake(server));
+    ERR_clear_error();
+    connect_endpoints(client, server);
+    CHECK(!SSL_get0_peer_certificate(server) && !SSL_get_peer_cert_chain(server) && callback_depth == 2);
+    CHECK(!SSL_verify_client_post_handshake(client));
+    ERR_clear_error();
+    if (!offer) {
+        CHECK(!SSL_verify_client_post_handshake(server));
+        ERR_clear_error();
+    } else {
+        CHECK(SSL_verify_client_post_handshake(server));
+        CHECK(!SSL_verify_client_post_handshake(server));
+        ERR_clear_error();
+        CHECK(SSL_do_handshake(server) == 1);
+        CHECK(!SSL_get0_peer_certificate(server) && callback_depth == 2);
+        char byte;
+        int result = SSL_read(client, &byte, 1);
+        CHECK(wants_io(client, result));
+        result = SSL_read(server, &byte, 1);
+        if ((!has_cert && required) || reject >= 0) {
+            CHECK(result <= 0 && SSL_get_error(server, result) == SSL_ERROR_SSL && ERR_peek_error());
+            CHECK(!SSL_get0_peer_certificate(server));
+            if (reject >= 0) CHECK(SSL_get_verify_result(server) == X509_V_ERR_APPLICATION_VERIFICATION);
+            ERR_clear_error();
+        } else {
+            CHECK(wants_io(server, result));
+            CHECK(SSL_get_verify_result(server) == X509_V_OK);
+            if (has_cert) check_chain(server, 1, 0);
+            else CHECK(!SSL_get0_peer_certificate(server) && callback_depth == 2);
+            CHECK(SSL_write(client, "a", 1) == 1 && SSL_read(server, &byte, 1) == 1 && byte == 'a');
+        }
+    }
+    SSL_free(client);
+    SSL_free(server);
+}
+
 static void socket_io_test(int truncate) {
     SSL *client = endpoint(0, host, SERVER_ONLY, "compat-ca.pem");
     SSL *server = endpoint(1, NULL, SERVER_ONLY, "compat-ca.pem");
@@ -1628,6 +1681,12 @@ int main(int argc, char **argv) {
         file_bio_test();
         error_queue_test();
         bio_ownership_test();
+        post_auth_test(0, 1, 1, -1);
+        post_auth_test(1, 1, 1, -1);
+        post_auth_test(1, 0, 0, -1);
+        post_auth_test(1, 0, 1, -1);
+        post_auth_test(1, 1, 1, 0);
+        puts("TLS 1.3 post-handshake authentication policy and verification callbacks passed");
         socket_io_test(0);
         socket_io_test(1);
         puts("TLS socket backpressure, partial reads, shutdown and truncation tests passed");

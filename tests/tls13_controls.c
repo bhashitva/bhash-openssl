@@ -27,17 +27,24 @@ static void retry(SSL *ssl, int result) {
     CHECK(time(NULL) < deadline);
 }
 
-static SSL_CTX *make_context(int server, const char *suite) {
+static SSL_CTX *make_context(int server, const char *suite, int post_auth) {
     SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
     CHECK(ctx && SSL_CTX_set_ciphersuites(ctx, suite));
     CHECK(SSL_CTX_set1_groups_list(ctx, "MLKEM768"));
     if (server) {
-        CHECK(SSL_CTX_set_max_early_data(ctx, 1024));
+        if (post_auth) {
+            CHECK(SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
+            SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_POST_HANDSHAKE | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+        } else CHECK(SSL_CTX_set_max_early_data(ctx, 1024));
         CHECK(SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
         CHECK(SSL_CTX_use_PrivateKey_file(ctx, "compat-key.pem", SSL_FILETYPE_PEM));
     } else {
         CHECK(SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+        if (post_auth) {
+            CHECK(SSL_CTX_use_certificate_chain_file(ctx, "compat-client.pem"));
+            CHECK(SSL_CTX_use_PrivateKey_file(ctx, "compat-client.key", SSL_FILETYPE_PEM));
+        }
     }
     return ctx;
 }
@@ -125,6 +132,41 @@ static void update(SSL *ssl, int request, int explicit_handshake) {
     }
 }
 
+static void post_auth_exchange(SSL *ssl, int server) {
+    const unsigned char prompt[] = "authenticate";
+    const unsigned char response[] = "continue";
+    int result;
+    if (!server) {
+        SSL_set_post_handshake_auth(ssl, 1);
+        CHECK(SSL_set1_host(ssl, "server.example.test"));
+    }
+    while ((result = server ? SSL_accept(ssl) : SSL_connect(ssl)) != 1) retry(ssl, result);
+    CHECK(SSL_version(ssl) == TLS1_3_VERSION);
+    if (server) CHECK(!SSL_get0_peer_certificate(ssl));
+    // Rotate the client's application traffic keys before the first request.
+    if (server) receive_data(ssl, response, sizeof(response));
+    else {
+        update(ssl, SSL_KEY_UPDATE_NOT_REQUESTED, 1);
+        send_data(ssl, response, sizeof(response));
+    }
+    for (int request = 0; request < 2; ++request) {
+        if (server) {
+            CHECK(SSL_verify_client_post_handshake(ssl));
+            if (!request) {
+                while ((result = SSL_do_handshake(ssl)) != 1) retry(ssl, result);
+                CHECK(!SSL_get0_peer_certificate(ssl));
+            }
+            send_data(ssl, prompt, sizeof(prompt));
+            receive_data(ssl, response, sizeof(response));
+            CHECK(SSL_get0_peer_certificate(ssl) && SSL_get_verify_result(ssl) == X509_V_OK);
+            CHECK(SSL_get_peer_cert_chain(ssl) && SSL_get0_verified_chain(ssl));
+        } else {
+            receive_data(ssl, prompt, sizeof(prompt));
+            send_data(ssl, response, sizeof(response));
+        }
+    }
+}
+
 static void exercise(SSL *ssl, int server, const char *suite) {
     char label[249];
     unsigned char context[513], key[255 * 48], after[97], empty[97];
@@ -158,6 +200,9 @@ static void exercise(SSL *ssl, int server, const char *suite) {
     }
     CHECK(SSL_export_keying_material(ssl, empty, sizeof(empty), "test", 4, NULL, 0, 0));
     CHECK(!memcmp(after, empty, sizeof(empty)));
+}
+
+static void shutdown_peer(SSL *ssl) {
     int result;
     while ((result = SSL_shutdown(ssl)) != 1) {
         if (result < 0) retry(ssl, result);
@@ -166,23 +211,32 @@ static void exercise(SSL *ssl, int server, const char *suite) {
 }
 
 int main(int argc, char **argv) {
-    CHECK(argc == 3);
+    CHECK(argc == 4 && (!strcmp(argv[3], "key-controls") || !strcmp(argv[3], "post-auth")));
+    int post_auth = !strcmp(argv[3], "post-auth");
     int port = atoi(argv[1]);
     CHECK(port >= 0 && port <= 65535);
     int server = !port;
     int listener = server ? open_loopback(0) : -1;
     CHECK(!server || listener >= 0);
-    SSL_CTX *ctx = make_context(server, argv[2]);
+    SSL_CTX *ctx = make_context(server, argv[2], post_auth);
     SSL_SESSION *session = NULL;
-    for (int resumed = 0; resumed <= 1; ++resumed) {
+    for (int resumed = 0; resumed <= !post_auth; ++resumed) {
         int fd = server ? accept_loopback(listener) : open_loopback(port);
         CHECK(fd >= 0);
         deadline = time(NULL) + 10;
-        SSL *ssl = connect_peer(ctx, fd, server, resumed, session);
-        SSL_SESSION_free(session);
-        session = NULL;
-        exercise(ssl, server, argv[2]);
-        if (!server && !resumed) {
+        SSL *ssl;
+        if (post_auth) {
+            ssl = SSL_new(ctx);
+            CHECK(ssl && SSL_set_fd(ssl, fd));
+            post_auth_exchange(ssl, server);
+        } else {
+            ssl = connect_peer(ctx, fd, server, resumed, session);
+            SSL_SESSION_free(session);
+            session = NULL;
+            exercise(ssl, server, argv[2]);
+        }
+        shutdown_peer(ssl);
+        if (!post_auth && !server && !resumed) {
             session = SSL_get1_session(ssl);
             CHECK(session && SSL_SESSION_is_resumable(session));
         }
@@ -191,6 +245,7 @@ int main(int argc, char **argv) {
     }
     SSL_CTX_free(ctx);
     if (server) close_loopback(listener);
-    printf("TLS 1.3 %s %s key updates, regular exporters and 0-RTT exporters passed\n", argv[2], server ? "server" : "client");
+    printf("TLS 1.3 %s %s %s passed\n", argv[2], server ? "server" : "client",
+           post_auth ? "post-handshake client authentication" : "key updates, regular exporters and 0-RTT exporters");
     return 0;
 }

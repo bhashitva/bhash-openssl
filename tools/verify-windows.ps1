@@ -82,7 +82,9 @@ $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_
     'SSL_version','SSL_get_error','SSL_do_handshake','SSL_key_update','SSL_get_key_update_type',
     'SSL_export_keying_material','SSL_export_keying_material_early','SSL_CTX_set_max_early_data',
     'SSL_get1_session','SSL_SESSION_is_resumable','SSL_set_session','SSL_SESSION_free','SSL_session_reused',
-    'SSL_read_early_data','SSL_write_early_data','SSL_get_early_data_status')
+    'SSL_read_early_data','SSL_write_early_data','SSL_get_early_data_status','SSL_set_post_handshake_auth',
+    'SSL_verify_client_post_handshake','SSL_get0_peer_certificate','SSL_get_verify_result',
+    'SSL_get_peer_cert_chain','SSL_get0_verified_chain')
 $definition = Join-Path $output 'ssl-reference.def'
 @("LIBRARY $($sslDll.Name)",'EXPORTS') + $sslImports | Set-Content -Encoding ascii $definition
 $importLibrary = Join-Path $output 'ssl-reference.lib'
@@ -1214,28 +1216,30 @@ try {
         }
     }
     Invoke-Checked $compat @()
-    foreach ($suite in 'TLS_AES_128_GCM_SHA256','TLS_AES_256_GCM_SHA384','TLS_CHACHA20_POLY1305_SHA256') {
-        foreach ($server in $controls,$controlsReference) {
-            $client = if ($server -eq $controls) { $controlsReference } else { $controls }
-            $portFile = Join-Path $stage "$([IO.Path]::GetFileNameWithoutExtension($server))-$suite.port"
-            $nativeServer = Start-Process -FilePath $server -ArgumentList @('0',$suite) -WorkingDirectory $stage `
-                -WindowStyle Hidden -PassThru -RedirectStandardOutput $portFile -RedirectStandardError (Join-Path $stage 'controls.err')
-            try {
-                $port = 0
-                for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
-                    if ((Get-Content -LiteralPath $portFile -First 1) -match '^(\d+)$') {
-                        $port = [int]$Matches[1]
-                        break
+    foreach ($scenario in 'key-controls','post-auth') {
+        foreach ($suite in 'TLS_AES_128_GCM_SHA256','TLS_AES_256_GCM_SHA384','TLS_CHACHA20_POLY1305_SHA256') {
+            foreach ($server in $controls,$controlsReference) {
+                $client = if ($server -eq $controls) { $controlsReference } else { $controls }
+                $portFile = Join-Path $stage "$([IO.Path]::GetFileNameWithoutExtension($server))-$suite-$scenario.port"
+                $nativeServer = Start-Process -FilePath $server -ArgumentList @('0',$suite,$scenario) -WorkingDirectory $stage `
+                    -WindowStyle Hidden -PassThru -RedirectStandardOutput $portFile -RedirectStandardError (Join-Path $stage 'controls.err')
+                try {
+                    $port = 0
+                    for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
+                        if ((Get-Content -LiteralPath $portFile -First 1) -match '^(\d+)$') {
+                            $port = [int]$Matches[1]
+                            break
+                        }
+                        Start-Sleep -Milliseconds 25
                     }
-                    Start-Sleep -Milliseconds 25
+                    Assert-Condition ($port -gt 0) "TLS controls listener failed. $(Get-Content controls.err)"
+                    Invoke-Checked $client @("$port",$suite,$scenario)
+                    Wait-Success $nativeServer
+                    Get-Content $portFile
+                } finally {
+                    if (!$nativeServer.HasExited) { $nativeServer.Kill() }
+                    Get-Content controls.err
                 }
-                Assert-Condition ($port -gt 0) "TLS controls listener failed. $(Get-Content controls.err)"
-                Invoke-Checked $client @("$port",$suite)
-                Wait-Success $nativeServer
-                Get-Content $portFile
-            } finally {
-                if (!$nativeServer.HasExited) { $nativeServer.Kill() }
-                Get-Content controls.err
             }
         }
     }

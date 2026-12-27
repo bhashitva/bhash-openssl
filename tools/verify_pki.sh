@@ -333,22 +333,24 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 120 "$slh_reference" verify bhash openssl
     timeout 20 "$compat_reference" >compat-reference.log
     timeout 20 "$compat"
-    for suite in TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384 TLS_CHACHA20_POLY1305_SHA256; do
-        for server in "$controls" "$controls_reference"; do
-            client=$controls_reference
-            if [[ $server == "$controls_reference" ]]; then client=$controls; fi
-            port_file="controls-$(basename "$server")-$suite.port"
-            timeout 20 "$server" 0 "$suite" >"$port_file" &
-            listener=$!
-            for ((i=0; i<100; i++)); do
-                if [[ -s $port_file ]]; then break; fi
-                sleep .05
+    for scenario in key-controls post-auth; do
+        for suite in TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384 TLS_CHACHA20_POLY1305_SHA256; do
+            for server in "$controls" "$controls_reference"; do
+                client=$controls_reference
+                if [[ $server == "$controls_reference" ]]; then client=$controls; fi
+                port_file="controls-$(basename "$server")-$suite-$scenario.port"
+                timeout 20 "$server" 0 "$suite" "$scenario" >"$port_file" &
+                listener=$!
+                for ((i=0; i<100; i++)); do
+                    if [[ -s $port_file ]]; then break; fi
+                    sleep .05
+                done
+                port=$(head -1 "$port_file")
+                [[ $port =~ ^[1-9][0-9]*$ ]]
+                timeout 20 "$client" "$port" "$suite" "$scenario"
+                wait "$listener"
+                cat "$port_file"
             done
-            port=$(head -1 "$port_file")
-            [[ $port =~ ^[1-9][0-9]*$ ]]
-            timeout 20 "$client" "$port" "$suite"
-            wait "$listener"
-            cat "$port_file"
         done
     done
     timeout 20 "$dtls"
