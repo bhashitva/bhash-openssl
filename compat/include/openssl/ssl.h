@@ -19,6 +19,7 @@ extern "C" {
 #define SSL_VERIFY_PEER 1
 #define SSL_VERIFY_FAIL_IF_NO_PEER_CERT 2
 #define SSL_VERIFY_CLIENT_ONCE 4
+#define SSL_VERIFY_POST_HANDSHAKE 8
 #define SSL_KEY_UPDATE_NONE -1
 #define SSL_KEY_UPDATE_NOT_REQUESTED 0
 #define SSL_KEY_UPDATE_REQUESTED 1
@@ -88,6 +89,9 @@ int SSL_SESSION_get_protocol_version(const SSL_SESSION *session);
 X509 *SSL_SESSION_get0_peer(SSL_SESSION *session);
 void SSL_SESSION_get0_alpn_selected(const SSL_SESSION *session, const unsigned char **data, size_t *length);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
+void SSL_CTX_set_post_handshake_auth(SSL_CTX *ctx, int val);
+void SSL_set_post_handshake_auth(SSL *ssl, int val);
+int SSL_verify_client_post_handshake(SSL *ssl);
 SSL_verify_cb SSL_CTX_get_verify_callback(const SSL_CTX *ctx);
 int SSL_CTX_get_verify_mode(const SSL_CTX *ctx);
 void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth);

@@ -527,6 +527,19 @@ with `X509_free`. An optional handshake without a client certificate returns
 `X509_V_OK` from `SSL_get_verify_result` and a null peer certificate.
 
 Use `SSL_set_fd` for a connected TCP socket. The caller owns the descriptor.
+For delayed TLS 1.3 client authentication, configure the client certificate
+and key before connecting. Enable the ClientHello extension with
+`SSL_CTX_set_post_handshake_auth(ctx, 1)` or `SSL_set_post_handshake_auth(ssl, 1)`.
+The server sets `SSL_VERIFY_PEER | SSL_VERIFY_POST_HANDSHAKE` and loads its
+trust anchors before accepting. Add `SSL_VERIFY_FAIL_IF_NO_PEER_CERT` to
+require a certificate, or `SSL_VERIFY_CLIENT_ONCE` to limit requests to one.
+
+Call `SSL_verify_client_post_handshake` on the established server connection.
+A return of 1 schedules the request. Drive `SSL_do_handshake` or a write to
+send it, then read on both sides. Check the server's peer certificate and
+verification result before authorizing the client. The server publishes
+the new chain only after verifying CertificateVerify and Finished.
+
 For TLS 1.3, `SSL_key_update` schedules a sending key change. Use
 `SSL_KEY_UPDATE_REQUESTED` to ask the peer to rotate its key too.
 `SSL_do_handshake` or the next I/O operation sends the update.
