@@ -46,7 +46,6 @@ extern "C" {
 #define OPENSSL_NPN_NEGOTIATED 1
 #define OPENSSL_NPN_NO_OVERLAP 2
 
-typedef struct x509_store_ctx_st X509_STORE_CTX;
 typedef int (*SSL_verify_cb)(int ok, X509_STORE_CTX *store);
 typedef int (*SSL_CTX_alpn_select_cb_func)(SSL *ssl, const unsigned char **out,
     unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg);
@@ -85,6 +84,7 @@ int SSL_SESSION_get_protocol_version(const SSL_SESSION *session);
 X509 *SSL_SESSION_get0_peer(SSL_SESSION *session);
 void SSL_SESSION_get0_alpn_selected(const SSL_SESSION *session, const unsigned char **data, size_t *length);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
+SSL_verify_cb SSL_CTX_get_verify_callback(const SSL_CTX *ctx);
 int SSL_CTX_get_verify_mode(const SSL_CTX *ctx);
 void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth);
 int SSL_CTX_get_verify_depth(const SSL_CTX *ctx);
@@ -120,6 +120,8 @@ void SSL_free(SSL *ssl);
 SSL_CTX *SSL_get_SSL_CTX(const SSL *ssl);
 SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx);
 void SSL_set_verify(SSL *ssl, int mode, SSL_verify_cb callback);
+SSL_verify_cb SSL_get_verify_callback(const SSL *ssl);
+int SSL_get_ex_data_X509_STORE_CTX_idx(void);
 int SSL_get_verify_mode(const SSL *ssl);
 void SSL_set_verify_depth(SSL *ssl, int depth);
 int SSL_get_verify_depth(const SSL *ssl);
@@ -165,6 +167,8 @@ const char *SSL_CIPHER_get_name(const SSL_CIPHER *cipher);
 long SSL_get_verify_result(const SSL *ssl);
 X509 *SSL_get1_peer_certificate(const SSL *ssl);
 X509 *SSL_get0_peer_certificate(const SSL *ssl);
+STACK_OF(X509) *SSL_get_peer_cert_chain(const SSL *ssl);
+STACK_OF(X509) *SSL_get0_verified_chain(const SSL *ssl);
 #define SSL_get_peer_certificate SSL_get1_peer_certificate
 
 #ifdef __cplusplus

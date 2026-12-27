@@ -53,9 +53,39 @@ Configure each context before creating connections. Set the expected DNS name
 or IP address with `SSL_set1_host` and the SNI name separately with `SSL_set_tlsext_host_name`.
 Clients always verify the chain and hostname, including with `SSL_VERIFY_NONE`.
 Use `SSL_VERIFY_PEER` for explicit server certificate verification on a client.
-Verification callbacks cause the handshake to fail. Use one of the three supported
+Use one of the three supported
 TLS 1.3 suites or the default suite list. The client ALPN list is limited to
 1024 bytes. The server selects a protocol through `SSL_CTX_set_alpn_select_cb`.
+
+### Peer certificates and verification callbacks
+
+After a full handshake, `SSL_get_peer_cert_chain` returns the certificates
+in wire order. A client sees the server leaf first. A server sees the
+client's intermediates and obtains the leaf separately with
+`SSL_get0_peer_certificate`. `SSL_get0_verified_chain` includes the leaf,
+the selected issuers and the trusted root. Both stacks are borrowed.
+Use `X509_chain_up_ref` and `sk_X509_pop_free(copy, X509_free)` to retain a
+chain beyond the connection. A resumed connection keeps the session's
+peer leaf and returns NULL for both chains.
+
+Set a verification callback on the context with `SSL_CTX_set_verify` or
+override it before the handshake with `SSL_set_verify`. On a valid path,
+the callback receives 1 for each certificate, from root to leaf. A
+verification error gives it 0 and the failing certificate and depth.
+Use `X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx())`
+to recover the connection. The context and its borrowed pointers are valid
+only during the callback. Use `X509_STORE_CTX_get1_chain` to keep a copy.
+Returning 0 rejects the handshake. Set a reason with
+`X509_STORE_CTX_set_error` or the library reports application verification
+failure. A failed built-in check remains fatal even if the callback returns
+1. The strict client policy also applies with `SSL_VERIFY_NONE`.
+
+For offline verification, initialize an `X509_STORE_CTX` with a trust
+store, leaf and optional untrusted intermediates. Set DNS or IP identity
+on `X509_STORE_CTX_get0_param`, then call `X509_verify_cert` once per
+initialization. The caller owns the inputs. A standalone store accepts
+PEM trust files, hashed directories and explicit roots. See the
+[shared tests](tests/openssl_compat.c) for chain ownership and error handling.
 
 ### Standalone ML-KEM
 
