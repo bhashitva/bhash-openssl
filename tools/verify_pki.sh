@@ -337,15 +337,18 @@ trap 'rm -rf -- "$stage"' EXIT
         for server in "$controls" "$controls_reference"; do
             client=$controls_reference
             if [[ $server == "$controls_reference" ]]; then client=$controls; fi
-            timeout 20 "$server" 0 "$suite" >controls-port &
+            port_file="controls-$(basename "$server")-$suite.port"
+            timeout 20 "$server" 0 "$suite" >"$port_file" &
             listener=$!
             for ((i=0; i<100; i++)); do
-                if [[ -s controls-port ]]; then break; fi
+                if [[ -s $port_file ]]; then break; fi
                 sleep .05
             done
-            timeout 20 "$client" "$(head -1 controls-port)" "$suite"
+            port=$(head -1 "$port_file")
+            [[ $port =~ ^[1-9][0-9]*$ ]]
+            timeout 20 "$client" "$port" "$suite"
             wait "$listener"
-            cat controls-port
+            cat "$port_file"
         done
     done
     timeout 20 "$dtls"

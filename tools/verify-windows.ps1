@@ -80,7 +80,9 @@ $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_
     'SSL_stream_conclude','SSL_shutdown','SSL_free','TLS_server_method','TLS_client_method',
     'SSL_CTX_load_verify_locations','SSL_CTX_set_verify','SSL_set1_host','SSL_new','SSL_accept','SSL_connect',
     'SSL_version','SSL_get_error','SSL_do_handshake','SSL_key_update','SSL_get_key_update_type',
-    'SSL_export_keying_material','SSL_export_keying_material_early')
+    'SSL_export_keying_material','SSL_export_keying_material_early','SSL_CTX_set_max_early_data',
+    'SSL_get1_session','SSL_SESSION_is_resumable','SSL_set_session','SSL_SESSION_free','SSL_session_reused',
+    'SSL_read_early_data','SSL_write_early_data','SSL_get_early_data_status')
 $definition = Join-Path $output 'ssl-reference.def'
 @("LIBRARY $($sslDll.Name)",'EXPORTS') + $sslImports | Set-Content -Encoding ascii $definition
 $importLibrary = Join-Path $output 'ssl-reference.lib'
@@ -99,7 +101,7 @@ $controlLibs = @('-lws2_32','-lbcrypt','-ladvapi32','-lcrypt32','-lshell32')
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + $controlSources +
     @((Join-Path $output 'bhashopenssl-compat.lib'),'-o',$controls) + $controlLibs)
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + $controlSources +
-    @((Join-Path $output 'bhashopenssl.lib'),$importLibrary,'-o',$controlsReference) + $controlLibs)
+    @('-DBHASH_REFERENCE',(Join-Path $output 'bhashopenssl.lib'),$importLibrary,'-o',$controlsReference) + $controlLibs)
 
 # Use the OpenSSL CLI's libcrypto for the independent EVP peers.
 $kem = Join-Path $output 'evp-mlkem.exe'
@@ -1215,7 +1217,7 @@ try {
     foreach ($suite in 'TLS_AES_128_GCM_SHA256','TLS_AES_256_GCM_SHA384','TLS_CHACHA20_POLY1305_SHA256') {
         foreach ($server in $controls,$controlsReference) {
             $client = if ($server -eq $controls) { $controlsReference } else { $controls }
-            $portFile = Join-Path $stage 'controls-port'
+            $portFile = Join-Path $stage "$([IO.Path]::GetFileNameWithoutExtension($server))-$suite.port"
             $nativeServer = Start-Process -FilePath $server -ArgumentList @('0',$suite) -WorkingDirectory $stage `
                 -WindowStyle Hidden -PassThru -RedirectStandardOutput $portFile -RedirectStandardError (Join-Path $stage 'controls.err')
             try {
