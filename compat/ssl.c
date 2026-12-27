@@ -1018,7 +1018,7 @@ int SSL_CTX_add_session(SSL_CTX *ctx, SSL_SESSION *session) {
             slot = i;
             break;
         }
-        if (!entry) slot = i;
+        if (!entry && ctx->cache[slot]) slot = i;
     }
     SSL_SESSION *old = ctx->cache[slot];
     if (old == session) {

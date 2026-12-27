@@ -85,7 +85,9 @@ $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_
     'SSL_read_early_data','SSL_write_early_data','SSL_get_early_data_status','SSL_set_post_handshake_auth',
     'SSL_verify_client_post_handshake','SSL_get0_peer_certificate','SSL_get_verify_result',
     'SSL_get_peer_cert_chain','SSL_get0_verified_chain','SSL_SESSION_get_id','SSL_get_session',
-    'SSL_CTX_sess_set_new_cb','SSL_CTX_sess_get_new_cb','SSL_CTX_sess_set_get_cb','SSL_CTX_sess_get_get_cb')
+    'SSL_CTX_sess_set_new_cb','SSL_CTX_sess_get_new_cb','SSL_CTX_sess_set_get_cb','SSL_CTX_sess_get_get_cb',
+    'SSL_CTX_sess_set_remove_cb','SSL_CTX_sess_get_remove_cb','SSL_CTX_add_session','SSL_CTX_remove_session',
+    'SSL_SESSION_get_max_early_data')
 $definition = Join-Path $output 'ssl-reference.def'
 @("LIBRARY $($sslDll.Name)",'EXPORTS') + $sslImports | Set-Content -Encoding ascii $definition
 $importLibrary = Join-Path $output 'ssl-reference.lib'

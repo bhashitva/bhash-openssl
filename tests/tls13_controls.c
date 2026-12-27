@@ -22,15 +22,22 @@ void close_loopback(int fd);
 } } while (0)
 
 static time_t deadline;
+static int new_count, lookup_count, remove_count, copy_reference;
 
 static void retry(SSL *ssl, int result) {
     int error = SSL_get_error(ssl, result);
+    if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) {
+        fprintf(stderr, "TLS control I/O returned %d with SSL error %d, %d new sessions and %d lookups\n",
+                result, error, new_count, lookup_count);
+#ifdef BHASH_OPENSSL_SSL_H
+        ERR_print_errors_fp(stderr);
+#endif
+    }
     CHECK(error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE);
     CHECK(time(NULL) < deadline);
 }
 
 static SSL_SESSION *saved;
-static int new_count, lookup_count, copy_reference;
 static unsigned char last_id[SSL_MAX_SSL_SESSION_ID_LENGTH];
 
 static int save_session(SSL *ssl, SSL_SESSION *session) {
@@ -55,6 +62,11 @@ static SSL_SESSION *find_session(SSL *ssl, const unsigned char *id, int length, 
     return result;
 }
 
+static void remove_session(SSL_CTX *ctx, SSL_SESSION *session) {
+    CHECK(ctx && session && !SSL_SESSION_is_resumable(session));
+    ++remove_count;
+}
+
 static void configure_callbacks(SSL_CTX *ctx, int server, const char *suite) {
     long mode = server ? SSL_SESS_CACHE_SERVER : SSL_SESS_CACHE_CLIENT;
     if (!server) mode |= SSL_SESS_CACHE_NO_INTERNAL_STORE;
@@ -66,6 +78,8 @@ static void configure_callbacks(SSL_CTX *ctx, int server, const char *suite) {
     CHECK(SSL_CTX_get_session_cache_mode(ctx) == mode);
     SSL_CTX_sess_set_new_cb(ctx, save_session);
     CHECK(SSL_CTX_sess_get_new_cb(ctx) == save_session);
+    SSL_CTX_sess_set_remove_cb(ctx, remove_session);
+    CHECK(SSL_CTX_sess_get_remove_cb(ctx) == remove_session);
     copy_reference = strstr(suite, "SHA384") != NULL;
     if (server) {
         SSL_CTX_sess_set_get_cb(ctx, find_session);
@@ -113,6 +127,8 @@ static void early_export(SSL *ssl, int server, int resumed) {
             count += n;
             if (count == sizeof(received)) break;
         }
+        if (resumed && count != sizeof(received))
+            fprintf(stderr, "Server received %zu early bytes, expected %zu\n", count, sizeof(received));
         CHECK(count == (resumed ? sizeof(received) : 0));
         if (!resumed) return;
     } else {
@@ -287,6 +303,7 @@ int main(int argc, char **argv) {
             CHECK(new_count > 0 && saved && SSL_SESSION_is_resumable(saved));
             if (!server) {
                 CHECK(saved == SSL_get_session(ssl));
+                CHECK(SSL_SESSION_get_max_early_data(saved) == 1024);
                 session = saved;
                 saved = NULL;
             }
@@ -301,6 +318,12 @@ int main(int argc, char **argv) {
         if (server) CHECK(!lookup_count);
 #endif
         CHECK(new_count >= 2);
+        if (!server) {
+            // An external client cache may explicitly add and remove a retained ticket.
+            CHECK(!remove_count && SSL_CTX_add_session(ctx, saved));
+            CHECK(SSL_CTX_remove_session(ctx, saved) && remove_count == 1);
+            CHECK(!SSL_SESSION_is_resumable(saved));
+        }
         SSL_SESSION_free(saved);
         printf("TLS 1.3 %s %s session callbacks passed (%d new, %d lookups)\n",
                argv[2], server ? "server" : "client", new_count, lookup_count);

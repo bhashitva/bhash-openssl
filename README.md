@@ -1,24 +1,5 @@
 # Bhash OpenSSL milestone
 
-Use `SSL_CTX_sess_set_new_cb` for each usable TLS 1.3 ticket. On the client,
-enable `SSL_SESS_CACHE_CLIENT` with `SSL_CTX_set_session_cache_mode`. A read
-can deliver several tickets before returning `SSL_ERROR_WANT_READ`.
-Return 1 to retain the callback's session reference and release it later
-with `SSL_SESSION_free`. Return 0 to let the library release that reference.
-
-The server checks its internal cache first, then calls the lookup registered
-by `SSL_CTX_sess_set_get_cb` on a miss. Use `SSL_SESSION_get_id` to index
-server tickets. Set `*copy` to 0 to transfer a reference or leave it at 1
-to retain your own. Use `SSL_SESS_CACHE_NO_INTERNAL` with the server mode
-for external storage. The returned session must belong to the same context.
-The server still validates the ticket scope and binder before consuming it.
-
-`SSL_CTX_sess_set_remove_cb` reports removal from the internal cache, including
-single-use consumption, expiration, eviction, explicit removal and context
-destruction. The callback receives a borrowed reference. Use
-`SSL_CTX_remove_session` for one entry or `SSL_CTX_flush_sessions(ctx, 0)`
-to clear all entries.
-
 ## हिंदी मार्गदर्शिकाएँ
 
 | मार्गदर्शिका | स्रोत | PDF डाउनलोड |
@@ -296,6 +277,25 @@ and release the caller's reference with `SSL_SESSION_free`. Use the same
 context, hostname, SNI and verification settings. The configured group list
 must still include the ticket's group. A successful ClientHello consumes
 the ticket. A peer that declines the PSK requires a new full handshake.
+
+Use `SSL_CTX_sess_set_new_cb` for each usable TLS 1.3 ticket. On the client,
+enable `SSL_SESS_CACHE_CLIENT` with `SSL_CTX_set_session_cache_mode`. A read
+can deliver several tickets before returning `SSL_ERROR_WANT_READ`.
+Return 1 to retain the callback's session reference and release it later
+with `SSL_SESSION_free`. Return 0 to let the library release that reference.
+
+The server checks its internal cache first, then calls the lookup registered
+by `SSL_CTX_sess_set_get_cb` on a miss. Use `SSL_SESSION_get_id` to index
+server tickets. Set `*copy` to 0 to transfer a reference or leave it at 1
+to retain your own. Use `SSL_SESS_CACHE_NO_INTERNAL` with the server mode
+for external storage. The returned session must belong to the same context.
+The server still validates the ticket scope and binder before consuming it.
+
+`SSL_CTX_sess_set_remove_cb` reports removal from the internal cache, including
+single-use consumption, expiration, eviction, explicit removal and context
+destruction. The callback receives a borrowed reference. Use
+`SSL_CTX_remove_session` for one entry or `SSL_CTX_flush_sessions(ctx, 0)`
+to clear all entries.
 
 For 0-RTT, check `SSL_SESSION_get_max_early_data` and call
 `SSL_write_early_data` before `SSL_connect`. On the server, call
