@@ -236,20 +236,16 @@ static void watch_chain(SSL *ssl, int reject) {
     CHECK(SSL_get_verify_callback(ssl) == inspect_chain);
 }
 
-static void check_chain(SSL *ssl, int server) {
+static void check_chain(SSL *ssl, int server, int includes_root) {
     STACK_OF(X509) *sent = SSL_get_peer_cert_chain(ssl);
     STACK_OF(X509) *verified = SSL_get0_verified_chain(ssl);
-    int sent_count = 2 - server;
-#ifdef _WIN32
-    // The Windows s_client uses tls-chain.pem, which includes the root.
-    if (server) sent_count++;
-#endif
+    int sent_count = 2 - server + includes_root;
     CHECK(callback_depth == -1 && !callback_error);
     CHECK(sk_X509_num(verified) == 3 && sk_X509_num(sent) == sent_count);
     CHECK(sk_X509_value(verified, 0) == SSL_get0_peer_certificate(ssl));
     for (int i = 0; i < 2 - server; ++i)
         CHECK(sk_X509_value(sent, i) == sk_X509_value(verified, i + server));
-    if (sent_count + server == 3) {
+    if (includes_root) {
         unsigned char actual[EVP_MAX_MD_SIZE], expected[EVP_MAX_MD_SIZE];
         unsigned int a, b;
         CHECK(X509_digest(sk_X509_value(sent, sent_count - 1), EVP_sha256(), actual, &a));
@@ -578,13 +574,19 @@ static void exchange(SSL *ssl, int fd, int server, const char *protocol, const c
 }
 
 static void network_test(int port) {
+    // Both Windows peers use tls-chain.pem. Linux sends compat-issuer.pem.
+#ifdef _WIN32
+    const int includes_root = 1;
+#else
+    const int includes_root = 0;
+#endif
     int fd = open_loopback(port);
     CHECK(fd >= 0);
     if (port) {
         SSL *client = endpoint(0, host, REQUIRED, "compat-ca.pem");
         watch_chain(client, -1);
         exchange(client, fd, 0, "http/1.1", "compat.sha256");
-        check_chain(client, 0);
+        check_chain(client, 0, includes_root);
         SSL_free(client);
         puts("OpenSSL compatibility mTLS client passed");
     } else {
@@ -602,7 +604,7 @@ static void network_test(int port) {
             CHECK(server);
             if (protocols[i]) watch_chain(server, -1);
             exchange(server, socket, 1, protocols[i], "compat-client.sha256");
-            if (protocols[i]) check_chain(server, 1);
+            if (protocols[i]) check_chain(server, 1, includes_root);
             const char *name = SSL_get_servername(server, TLSEXT_NAMETYPE_host_name);
             CHECK(names[i] ? name && !strcmp(name, names[i]) : !name);
             CHECK(SSL_get_SSL_CTX(server) == (i == 1 ? site : listener));
@@ -647,7 +649,7 @@ static void callback_test(int reject) {
         copy_wire(server, client);
     }
     CHECK(reject < 0 && SSL_is_init_finished(client) && SSL_is_init_finished(server));
-    check_chain(client, 0);
+    check_chain(client, 0, 0);
     STACK_OF(X509) *retained = X509_chain_up_ref(SSL_get0_verified_chain(client));
     SSL_free(client);
     SSL_free(server);
@@ -890,7 +892,7 @@ static void memory12(int rsa, int wrong_host) {
         copy_wire(server, client);
     }
     CHECK(!wrong_host && SSL_version(client) == TLS1_2_VERSION && SSL_version(server) == TLS1_2_VERSION);
-    if (!rsa) check_chain(client, 0);
+    if (!rsa) check_chain(client, 0, 0);
     negotiated(client, "compat.sha256", "http/1.1");
     negotiated(server, NULL, "http/1.1");
     CHECK(SSL_write(client, "hello", 5) == 5);
