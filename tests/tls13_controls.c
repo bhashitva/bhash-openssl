@@ -8,6 +8,8 @@
 // The Windows reference uses OpenSSL's DLL and the project's source headers.
 extern long SSL_CTX_ctrl(SSL_CTX *, int, long, void *);
 #define SSL_CTX_set1_groups_list(ctx, groups) SSL_CTX_ctrl(ctx, 92, 0, (void *)(groups))
+#define SSL_CTX_set_session_cache_mode(ctx, mode) SSL_CTX_ctrl(ctx, 44, mode, NULL)
+#define SSL_CTX_get_session_cache_mode(ctx) SSL_CTX_ctrl(ctx, 45, 0, NULL)
 #endif
 
 int open_loopback(int port);
@@ -25,6 +27,50 @@ static void retry(SSL *ssl, int result) {
     int error = SSL_get_error(ssl, result);
     CHECK(error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE);
     CHECK(time(NULL) < deadline);
+}
+
+static SSL_SESSION *saved;
+static int new_count, lookup_count, copy_reference;
+static unsigned char last_id[SSL_MAX_SSL_SESSION_ID_LENGTH];
+
+static int save_session(SSL *ssl, SSL_SESSION *session) {
+    unsigned int length = 0;
+    const unsigned char *id = SSL_SESSION_get_id(session, &length);
+    CHECK(ssl && session && id && length == sizeof(last_id));
+    if (new_count) CHECK(memcmp(last_id, id, length));
+    memcpy(last_id, id, length);
+    new_count++;
+    SSL_SESSION_free(saved);
+    saved = session;
+    return 1;
+}
+
+static SSL_SESSION *find_session(SSL *ssl, const unsigned char *id, int length, int *copy) {
+    CHECK(ssl && length == (int)sizeof(last_id));
+    lookup_count++;
+    if (!saved || memcmp(last_id, id, sizeof(last_id))) return NULL;
+    *copy = copy_reference;
+    SSL_SESSION *result = saved;
+    if (!*copy) saved = NULL;
+    return result;
+}
+
+static void configure_callbacks(SSL_CTX *ctx, int server, const char *suite) {
+    long mode = server ? SSL_SESS_CACHE_SERVER : SSL_SESS_CACHE_CLIENT;
+    if (!server) mode |= SSL_SESS_CACHE_NO_INTERNAL_STORE;
+#ifdef BHASH_OPENSSL_SSL_H
+    // Bhash's single-use cache can be external even when 0-RTT is enabled.
+    if (server) mode |= SSL_SESS_CACHE_NO_INTERNAL;
+#endif
+    CHECK(SSL_CTX_set_session_cache_mode(ctx, mode) == SSL_SESS_CACHE_SERVER);
+    CHECK(SSL_CTX_get_session_cache_mode(ctx) == mode);
+    SSL_CTX_sess_set_new_cb(ctx, save_session);
+    CHECK(SSL_CTX_sess_get_new_cb(ctx) == save_session);
+    copy_reference = strstr(suite, "SHA384") != NULL;
+    if (server) {
+        SSL_CTX_sess_set_get_cb(ctx, find_session);
+        CHECK(SSL_CTX_sess_get_get_cb(ctx) == find_session);
+    }
 }
 
 static SSL_CTX *make_context(int server, const char *suite, int post_auth) {
@@ -46,6 +92,7 @@ static SSL_CTX *make_context(int server, const char *suite, int post_auth) {
             CHECK(SSL_CTX_use_PrivateKey_file(ctx, "compat-client.key", SSL_FILETYPE_PEM));
         }
     }
+    if (!post_auth) configure_callbacks(ctx, server, suite);
     return ctx;
 }
 
@@ -236,12 +283,27 @@ int main(int argc, char **argv) {
             exercise(ssl, server, argv[2]);
         }
         shutdown_peer(ssl);
-        if (!post_auth && !server && !resumed) {
-            session = SSL_get1_session(ssl);
-            CHECK(session && SSL_SESSION_is_resumable(session));
+        if (!post_auth && !resumed) {
+            CHECK(new_count > 0 && saved && SSL_SESSION_is_resumable(saved));
+            if (!server) {
+                CHECK(saved == SSL_get_session(ssl));
+                session = saved;
+                saved = NULL;
+            }
         }
         SSL_free(ssl);
         close_loopback(fd);
+    }
+    if (!post_auth) {
+#ifdef BHASH_OPENSSL_SSL_H
+        if (server) CHECK(lookup_count == 1);
+#else
+        if (server) CHECK(!lookup_count);
+#endif
+        CHECK(new_count >= 2);
+        SSL_SESSION_free(saved);
+        printf("TLS 1.3 %s %s session callbacks passed (%d new, %d lookups)\n",
+               argv[2], server ? "server" : "client", new_count, lookup_count);
     }
     SSL_CTX_free(ctx);
     if (server) close_loopback(listener);
