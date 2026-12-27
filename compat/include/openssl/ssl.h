@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include <time.h>
 #include <openssl/crypto.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -36,6 +37,16 @@ extern "C" {
 #define SSL_EARLY_DATA_NOT_SENT 0
 #define SSL_EARLY_DATA_REJECTED 1
 #define SSL_EARLY_DATA_ACCEPTED 2
+#define SSL_SESS_CACHE_OFF 0x0000
+#define SSL_SESS_CACHE_CLIENT 0x0001
+#define SSL_SESS_CACHE_SERVER 0x0002
+#define SSL_SESS_CACHE_BOTH (SSL_SESS_CACHE_CLIENT | SSL_SESS_CACHE_SERVER)
+#define SSL_SESS_CACHE_NO_AUTO_CLEAR 0x0080
+#define SSL_SESS_CACHE_NO_INTERNAL_LOOKUP 0x0100
+#define SSL_SESS_CACHE_NO_INTERNAL_STORE 0x0200
+#define SSL_SESS_CACHE_NO_INTERNAL (SSL_SESS_CACHE_NO_INTERNAL_LOOKUP | SSL_SESS_CACHE_NO_INTERNAL_STORE)
+#define SSL_MAX_SSL_SESSION_ID_LENGTH 32
+
 #define SSL_SENT_SHUTDOWN 1
 #define SSL_RECEIVED_SHUTDOWN 2
 #define SSL_TLSEXT_ERR_OK 0
@@ -76,6 +87,24 @@ uint32_t SSL_get_max_early_data(const SSL *ssl);
 int SSL_write_early_data(SSL *ssl, const void *buf, size_t length, size_t *written);
 int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes);
 int SSL_get_early_data_status(const SSL *ssl);
+typedef int (*SSL_new_session_cb)(SSL *, SSL_SESSION *);
+typedef void (*SSL_remove_session_cb)(SSL_CTX *, SSL_SESSION *);
+typedef SSL_SESSION *(*SSL_get_session_cb)(SSL *, const unsigned char *, int, int *);
+
+void SSL_CTX_sess_set_new_cb(SSL_CTX *ctx, SSL_new_session_cb callback);
+void SSL_CTX_sess_set_remove_cb(SSL_CTX *ctx, SSL_remove_session_cb callback);
+void SSL_CTX_sess_set_get_cb(SSL_CTX *ctx, SSL_get_session_cb callback);
+SSL_new_session_cb SSL_CTX_sess_get_new_cb(SSL_CTX *ctx);
+SSL_remove_session_cb SSL_CTX_sess_get_remove_cb(SSL_CTX *ctx);
+SSL_get_session_cb SSL_CTX_sess_get_get_cb(SSL_CTX *ctx);
+long SSL_CTX_set_session_cache_mode(SSL_CTX *ctx, long mode);
+long SSL_CTX_get_session_cache_mode(const SSL_CTX *ctx);
+long SSL_CTX_sess_number(const SSL_CTX *ctx);
+int SSL_CTX_add_session(SSL_CTX *ctx, SSL_SESSION *session);
+int SSL_CTX_remove_session(SSL_CTX *ctx, SSL_SESSION *session);
+void SSL_CTX_flush_sessions(SSL_CTX *ctx, long time);
+void SSL_CTX_flush_sessions_ex(SSL_CTX *ctx, time_t time);
+const unsigned char *SSL_SESSION_get_id(const SSL_SESSION *session, unsigned int *length);
 SSL_SESSION *SSL_get_session(const SSL *ssl);
 #define SSL_get0_session SSL_get_session
 SSL_SESSION *SSL_get1_session(SSL *ssl);

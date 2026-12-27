@@ -1457,6 +1457,88 @@ static void send_early(SSL *ssl, const char *data, size_t length) {
     CHECK(!SSL_SESSION_is_resumable(SSL_get_session(ssl)));
 }
 
+static int client_events, server_events, removals, lookup_events;
+static SSL_SESSION *retained;
+static int notify_client(SSL *ssl, SSL_SESSION *session) {
+    CHECK(SSL_get_session(ssl) == session && SSL_SESSION_is_resumable(session));
+    CHECK(SSL_SESSION_get0_peer(session) == SSL_get0_peer_certificate(ssl));
+    client_events++;
+    return 0;
+}
+
+static int notify_server(SSL *ssl, SSL_SESSION *session) {
+    CHECK(SSL_get_session(ssl) == session && SSL_SESSION_is_resumable(session));
+    CHECK(SSL_SESSION_get_max_early_data(session) == 1024);
+    server_events++;
+    SSL_SESSION_free(retained);
+    retained = session;
+    return 1;
+}
+
+static void removed(SSL_CTX *ctx, SSL_SESSION *session) {
+    CHECK(!SSL_SESSION_is_resumable(session));
+    CHECK(SSL_CTX_sess_number(ctx) == 0);
+    removals++;
+}
+
+static SSL_SESSION *unexpected_lookup(SSL *ssl, const unsigned char *id, int length, int *copy) {
+    (void)ssl;
+    (void)id;
+    (void)length;
+    (void)copy;
+    lookup_events++;
+    return NULL;
+}
+
+static void session_callback_test(void) {
+    SSL_CTX *clients = ticket_context(0, "MLKEM768", cipher);
+    SSL_CTX *servers = ticket_context(1, "MLKEM768", cipher);
+    CHECK(SSL_CTX_get_session_cache_mode(clients) == SSL_SESS_CACHE_SERVER);
+    CHECK(SSL_CTX_set_session_cache_mode(clients, SSL_SESS_CACHE_CLIENT) == SSL_SESS_CACHE_SERVER);
+    SSL_CTX_sess_set_new_cb(clients, notify_client);
+    SSL_CTX_sess_set_new_cb(servers, notify_server);
+    SSL_CTX_sess_set_remove_cb(clients, removed);
+    SSL_CTX_sess_set_remove_cb(servers, removed);
+    SSL_CTX_sess_set_get_cb(servers, unexpected_lookup);
+    CHECK(SSL_CTX_sess_get_new_cb(clients) == notify_client);
+    CHECK(SSL_CTX_sess_get_remove_cb(servers) == removed);
+    CHECK(SSL_CTX_sess_get_get_cb(servers) == unexpected_lookup);
+    SSL_SESSION *ticket = NULL;
+    for (int round = 0; round < 2; ++round) {
+        SSL *client = ticket_client(clients, ticket);
+        SSL *server = SSL_new(servers);
+        BIO *a = NULL, *b = NULL;
+        CHECK(server && BIO_new_bio_pair(&a, 4096, &b, 4096));
+        SSL_set_bio(client, a, a);
+        SSL_set_bio(server, b, b);
+        connect_endpoints(client, server);
+        CHECK(SSL_session_reused(client) == round && SSL_session_reused(server) == round);
+        CHECK(!lookup_events && server_events == round + 1 && client_events == round);
+        char byte;
+        size_t n = 0;
+        CHECK(!SSL_peek_ex(client, &byte, 1, &n) && SSL_get_error(client, 0) == SSL_ERROR_WANT_READ);
+        CHECK(client_events == round + 1 && SSL_CTX_sess_number(clients) == 1);
+        CHECK(SSL_CTX_sess_number(servers) == 1 && removals == round * 2);
+        ticket = take_ticket(client, 1024);
+        unsigned int client_length, server_length;
+        const unsigned char *client_id = SSL_SESSION_get_id(ticket, &client_length);
+        const unsigned char *server_id = SSL_SESSION_get_id(retained, &server_length);
+        CHECK(client_length == 32 && server_length == 32 && !memcmp(client_id, server_id, 32));
+        CHECK(!SSL_CTX_add_session(clients, ticket) && !SSL_CTX_add_session(servers, ticket));
+        SSL_free(client);
+        SSL_free(server);
+    }
+    CHECK(SSL_CTX_remove_session(clients, ticket) && !SSL_CTX_remove_session(clients, ticket));
+    CHECK(removals == 3 && !SSL_SESSION_is_resumable(ticket));
+    SSL_SESSION_free(ticket);
+    SSL_CTX_free(clients);
+    SSL_CTX_free(servers);
+    CHECK(removals == 4 && !SSL_SESSION_is_resumable(retained));
+    SSL_SESSION_free(retained);
+    retained = NULL;
+    puts("TLS 1.3 session callback timing, ownership, cache hits and removal passed");
+}
+
 static void session_memory_test(const char *suite, int alpn) {
     SSL_CTX *clients = ticket_context(0, "MLKEM768", suite);
     SSL_CTX *servers = ticket_context(1, "MLKEM768", suite);
@@ -1735,6 +1817,7 @@ int main(int argc, char **argv) {
         void mldsa_native_test(void);
         tls12_native_test();
         kem_native_test();
+        session_callback_test();
         for (size_t i = 0; i < sizeof(ticket_suites) / sizeof(ticket_suites[0]); i++)
             for (int alpn = 0; alpn <= 1; ++alpn)
                 session_memory_test(ticket_suites[i], alpn);

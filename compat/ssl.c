@@ -30,10 +30,20 @@ struct response_files {
     size_t count;
 };
 
+// Sessions retain a scope token instead of keeping their owning cache alive.
+struct session_scope { atomic_uint refs; };
+enum { CACHE_CAPACITY = 64 };
+
 struct ssl_ctx_st {
     atomic_uint refs;
-    atomic_uint cache_lock;
-    bhash_tls13_server_sessions cache;
+    atomic_uint cache_lock, cached;
+    struct session_scope *scope;
+    SSL_SESSION *cache[CACHE_CAPACITY];
+    unsigned next_slot;
+    long cache_mode;
+    SSL_new_session_cb new_cb;
+    SSL_remove_session_cb remove_cb;
+    SSL_get_session_cb get_cb;
     uint32_t early_limit;
     unsigned int trust_generation;
     const SSL_METHOD *method;
@@ -60,7 +70,10 @@ struct ssl_ctx_st {
 struct ssl_session_st {
     atomic_uint refs, used;
     bhash_tls13_session ticket;
-    SSL_CTX *ctx;
+    struct session_scope *scope;
+    unsigned char id[SSL_MAX_SSL_SESSION_ID_LENGTH];
+    uint64_t expires_ms;
+    size_t record_size;
     X509 *peer;
     X509_VERIFY_PARAM param;
     struct verification verify;
@@ -71,6 +84,8 @@ struct ssl_session_st {
     int cipher;
     unsigned char selected[255];
     unsigned int selected_size;
+    // Server records are immutable snapshots. Only the native core interprets their contents.
+    unsigned char record[];
 };
 
 struct peer_identity {
@@ -81,9 +96,9 @@ struct peer_identity {
 enum post_auth_state { PHA_IDLE, PHA_SCHEDULED, PHA_QUEUED, PHA_WAITING };
 
 struct ssl_st {
-    SSL_SESSION *session;
+    SSL_SESSION *session, *issued, *lookup;
     uint32_t early_limit, early_sent;
-    int early_write, early_read, early_finished, reused, tickets;
+    int early_write, early_read, early_finished, reused;
     SSL_CTX *ctx, *initial_ctx;
     enum role role;
     struct verification verify;
@@ -121,8 +136,17 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) {
         compat_error(NO_MEMORY);
         return NULL;
     }
+    ctx->scope = malloc(sizeof(*ctx->scope));
+    if (!ctx->scope) {
+        free(ctx);
+        compat_error(NO_MEMORY);
+        return NULL;
+    }
+    atomic_init(&ctx->scope->refs, 1);
+    ctx->cache_mode = SSL_SESS_CACHE_SERVER;
     atomic_init(&ctx->refs, 1);
     atomic_init(&ctx->cache_lock, 0);
+    atomic_init(&ctx->cached, 0);
     ctx->method = method;
     ctx->store.ctx = ctx;
     ctx->verify.depth = -1;
@@ -143,9 +167,14 @@ static void clear_files(struct response_files *files) {
     while (files->count) free(files->paths[--files->count]);
 }
 
+static void free_scope(struct session_scope *scope) {
+    if (atomic_fetch_sub(&scope->refs, 1) == 1) free(scope);
+}
+
 void SSL_CTX_free(SSL_CTX *ctx) {
     if (!ctx || atomic_fetch_sub(&ctx->refs, 1) != 1) return;
-    bhash_tls13_server_sessions_free(ctx->cache);
+    SSL_CTX_flush_sessions_ex(ctx, 0);
+    free_scope(ctx->scope);
     clear_chain(ctx);
     EVP_PKEY_free(ctx->key);
     clear_store(&ctx->store);
@@ -785,6 +814,8 @@ void SSL_free(SSL *ssl) {
     else if (ssl->tls) bhash_tls13_free(ssl->tls);
     release_bios(ssl);
     SSL_SESSION_free(ssl->session);
+    SSL_SESSION_free(ssl->issued);
+    SSL_SESSION_free(ssl->lookup);
     if (ssl->ctx != ssl->initial_ctx) SSL_CTX_free(ssl->ctx);
     SSL_CTX_free(ssl->initial_ctx);
     clear_identity(&ssl->identity);
@@ -937,6 +968,119 @@ int SSL_set_max_early_data(SSL *ssl, uint32_t limit) {
 
 uint32_t SSL_get_max_early_data(const SSL *ssl) { return ssl ? ssl->early_limit : 0; }
 
+void SSL_CTX_sess_set_new_cb(SSL_CTX *ctx, SSL_new_session_cb cb) { if (ctx) ctx->new_cb = cb; }
+void SSL_CTX_sess_set_remove_cb(SSL_CTX *ctx, SSL_remove_session_cb cb) { if (ctx) ctx->remove_cb = cb; }
+void SSL_CTX_sess_set_get_cb(SSL_CTX *ctx, SSL_get_session_cb cb) { if (ctx) ctx->get_cb = cb; }
+SSL_new_session_cb SSL_CTX_sess_get_new_cb(SSL_CTX *ctx) { return ctx ? ctx->new_cb : NULL; }
+SSL_remove_session_cb SSL_CTX_sess_get_remove_cb(SSL_CTX *ctx) { return ctx ? ctx->remove_cb : NULL; }
+SSL_get_session_cb SSL_CTX_sess_get_get_cb(SSL_CTX *ctx) { return ctx ? ctx->get_cb : NULL; }
+
+long SSL_CTX_set_session_cache_mode(SSL_CTX *ctx, long mode) {
+    if (!ctx) return SSL_SESS_CACHE_OFF;
+    long previous = ctx->cache_mode;
+    ctx->cache_mode = mode;
+    return previous;
+}
+
+long SSL_CTX_get_session_cache_mode(const SSL_CTX *ctx) { return ctx ? ctx->cache_mode : SSL_SESS_CACHE_OFF; }
+
+const unsigned char *SSL_SESSION_get_id(const SSL_SESSION *session, unsigned int *length) {
+    if (length) *length = session ? sizeof(session->id) : 0;
+    return session ? session->id : NULL;
+}
+
+static void lock_cache(SSL_CTX *ctx) {
+    while (atomic_exchange(&ctx->cache_lock, 1)) {}
+}
+
+static void unlock_cache(SSL_CTX *ctx) { atomic_store(&ctx->cache_lock, 0); }
+
+long SSL_CTX_sess_number(const SSL_CTX *ctx) { return ctx ? (long)atomic_load(&ctx->cached) : 0; }
+
+// A detached slot owns one reference through the callback. Never run application code under the lock.
+static void removed_session(SSL_CTX *ctx, SSL_SESSION *session) {
+    if (!session) return;
+    if (ctx->remove_cb) ctx->remove_cb(ctx, session);
+    SSL_SESSION_free(session);
+}
+
+int SSL_CTX_add_session(SSL_CTX *ctx, SSL_SESSION *session) {
+    if (!ctx || !session || session->scope != ctx->scope) return 0;
+    lock_cache(ctx);
+    if (!SSL_SESSION_is_resumable(session)) {
+        unlock_cache(ctx);
+        return 0;
+    }
+    unsigned slot = ctx->next_slot;
+    for (unsigned i = 0; i < CACHE_CAPACITY; i++) {
+        SSL_SESSION *entry = ctx->cache[i];
+        if (entry && !memcmp(entry->id, session->id, sizeof(session->id))) {
+            slot = i;
+            break;
+        }
+        if (!entry && ctx->cache[slot]) slot = i;
+    }
+    SSL_SESSION *old = ctx->cache[slot];
+    if (old == session) {
+        unlock_cache(ctx);
+        return 0;
+    }
+    if (old) atomic_store(&old->used, 1);
+    else atomic_fetch_add(&ctx->cached, 1);
+    SSL_SESSION_up_ref(session);
+    ctx->cache[slot] = session;
+    ctx->next_slot = (slot + 1) % CACHE_CAPACITY;
+    unlock_cache(ctx);
+    removed_session(ctx, old);
+    return 1;
+}
+
+enum retirement { ALREADY_USED, EXTERNAL_SESSION, CACHED_SESSION };
+
+static enum retirement retire_session(SSL_CTX *ctx, SSL_SESSION *session) {
+    if (!ctx || !session || session->scope != ctx->scope) return ALREADY_USED;
+    lock_cache(ctx);
+    if (atomic_exchange(&session->used, 1)) {
+        unlock_cache(ctx);
+        return ALREADY_USED;
+    }
+    for (unsigned i = 0; i < CACHE_CAPACITY; i++) {
+        if (ctx->cache[i] != session) continue;
+        ctx->cache[i] = NULL;
+        atomic_fetch_sub(&ctx->cached, 1);
+        unlock_cache(ctx);
+        removed_session(ctx, session);
+        return CACHED_SESSION;
+    }
+    unlock_cache(ctx);
+    // An external cache still needs to discard its copy after successful resumption.
+    if (ctx->remove_cb) ctx->remove_cb(ctx, session);
+    return EXTERNAL_SESSION;
+}
+
+int SSL_CTX_remove_session(SSL_CTX *ctx, SSL_SESSION *session) {
+    return retire_session(ctx, session) == CACHED_SESSION;
+}
+
+void SSL_CTX_flush_sessions_ex(SSL_CTX *ctx, time_t when) {
+    if (!ctx || when < 0) return;
+    SSL_SESSION *detached[CACHE_CAPACITY];
+    unsigned count = 0;
+    lock_cache(ctx);
+    for (unsigned i = 0; i < CACHE_CAPACITY; i++) {
+        SSL_SESSION *entry = ctx->cache[i];
+        if (!entry || (when && (uint64_t)when < entry->expires_ms / 1000)) continue;
+        ctx->cache[i] = NULL;
+        atomic_store(&entry->used, 1);
+        detached[count++] = entry;
+    }
+    atomic_fetch_sub(&ctx->cached, count);
+    unlock_cache(ctx);
+    for (unsigned i = 0; i < count; i++) removed_session(ctx, detached[i]);
+}
+
+void SSL_CTX_flush_sessions(SSL_CTX *ctx, long when) { SSL_CTX_flush_sessions_ex(ctx, (time_t)when); }
+
 int SSL_SESSION_up_ref(SSL_SESSION *session) {
     if (!session) return 0;
     atomic_fetch_add(&session->refs, 1);
@@ -947,7 +1091,8 @@ void SSL_SESSION_free(SSL_SESSION *session) {
     if (!session || atomic_fetch_sub(&session->refs, 1) != 1) return;
     bhash_tls13_session_free(session->ticket);
     X509_free(session->peer);
-    SSL_CTX_free(session->ctx);
+    free_scope(session->scope);
+    compat_clear(session->record, session->record_size);
     free(session);
 }
 
@@ -959,7 +1104,10 @@ SSL_SESSION *SSL_get1_session(SSL *ssl) {
 }
 
 int SSL_SESSION_is_resumable(const SSL_SESSION *session) {
-    return session && !atomic_load(&session->used) && bhash_compat_session_valid(session->ticket);
+    if (!session || atomic_load(&session->used)) return 0;
+    if (session->ticket) return bhash_compat_session_valid(session->ticket) != 0;
+    time_t now = time(NULL);
+    return now >= 0 && (uint64_t)now * 1000 < session->expires_ms;
 }
 
 uint32_t SSL_SESSION_get_max_early_data(const SSL_SESSION *session) {
@@ -990,7 +1138,7 @@ int SSL_get_early_data_status(const SSL *ssl) {
 
 int SSL_set_session(SSL *ssl, SSL_SESSION *session) {
     if (!ssl || ssl->tls || ssl->role == SERVER ||
-        (session && (session->ctx != ssl->ctx || !SSL_SESSION_is_resumable(session))))
+        (session && (!session->ticket || session->scope != ssl->ctx->scope || !SSL_SESSION_is_resumable(session))))
         return compat_error(BAD_CONFIGURATION);
     SSL_SESSION_up_ref(session);
     SSL_SESSION_free(ssl->session);
@@ -1007,32 +1155,103 @@ static int ticket_policy(const SSL *ssl) {
         !ssl->verify.callback && !ssl->param.ip_length;
 }
 
-static int collect_ticket(SSL *ssl) {
-    if (ssl->role != CLIENT || !ticket_policy(ssl)) return 1;
-    bhash_tls13_session ticket = bhash_tls13_take_session(ssl->tls);
-    if (!ticket) return 1;
-    SSL_SESSION *session = calloc(1, sizeof(*session));
-    if (!session) {
-        bhash_tls13_session_free(ticket);
-        return 0;
-    }
-    atomic_init(&session->refs, 1);
-    atomic_init(&session->used, 0);
-    session->ticket = ticket;
-    session->early_limit = (uint32_t)bhash_tls13_session_max_early_data(ticket);
-    session->ctx = ssl->ctx;
-    SSL_CTX_up_ref(session->ctx);
-    session->trust_generation = ssl->ctx->trust_generation;
-    session->peer = SSL_get1_peer_certificate(ssl);
-    session->param = ssl->param;
-    session->verify = ssl->verify;
+static void publish_session(SSL *ssl, SSL_SESSION *session) {
+    SSL_CTX *ctx = ssl->initial_ctx;
+    SSL_SESSION_free(ssl->session);
+    ssl->session = session;
     session->group = (uint16_t)bhash_tls13_get_group(ssl->tls);
     session->cipher = ssl->cipher->id;
     session->selected_size = ssl->selected_size;
     memcpy(session->selected, ssl->selected, ssl->selected_size);
     if (ssl->sni) memcpy(session->sni, ssl->sni, strlen(ssl->sni) + 1);
-    SSL_SESSION_free(ssl->session);
-    ssl->session = session;
+    session->peer = SSL_get1_peer_certificate(ssl);
+    session->param = ssl->param;
+    session->verify = ssl->verify;
+    long mode = ctx->cache_mode;
+    if (!(mode & (ssl->role == CLIENT ? SSL_SESS_CACHE_CLIENT : SSL_SESS_CACHE_SERVER))) return;
+    if (!(mode & SSL_SESS_CACHE_NO_AUTO_CLEAR)) SSL_CTX_flush_sessions_ex(ctx, time(NULL));
+    if (!(mode & SSL_SESS_CACHE_NO_INTERNAL_STORE)) SSL_CTX_add_session(ctx, session);
+    if (ctx->new_cb) {
+        SSL_SESSION_up_ref(session);
+        if (!ctx->new_cb(ssl, session)) SSL_SESSION_free(session);
+    }
+}
+
+static SSL_SESSION *lookup_session(SSL *ssl, const unsigned char *id) {
+    SSL_CTX *ctx = ssl->initial_ctx;
+    SSL_SESSION *session = NULL;
+    if ((ctx->cache_mode & SSL_SESS_CACHE_SERVER) && !(ctx->cache_mode & SSL_SESS_CACHE_NO_INTERNAL_LOOKUP)) {
+        lock_cache(ctx);
+        for (unsigned i = 0; i < CACHE_CAPACITY; ++i) {
+            SSL_SESSION *entry = ctx->cache[i];
+            if (entry && entry->record_size && !memcmp(entry->id, id, sizeof(entry->id))) {
+                session = entry;
+                SSL_SESSION_up_ref(session);
+                break;
+            }
+        }
+        unlock_cache(ctx);
+        if (session && !SSL_SESSION_is_resumable(session)) {
+            SSL_CTX_remove_session(ctx, session);
+            SSL_SESSION_free(session);
+            session = NULL;
+        }
+    }
+    if (!session && ctx->get_cb) {
+        int copy = 1;
+        session = ctx->get_cb(ssl, id, SSL_MAX_SSL_SESSION_ID_LENGTH, &copy);
+        if (session && copy) SSL_SESSION_up_ref(session);
+    }
+    if (session && (session->scope != ctx->scope || !session->record_size ||
+        memcmp(session->id, id, sizeof(session->id)) || !SSL_SESSION_is_resumable(session))) {
+        SSL_SESSION_free(session);
+        return NULL;
+    }
+    return session;
+}
+
+enum session_event { CLIENT_TICKET = 1, SERVER_TICKET, LOOKUP_TICKET, CONSUME_TICKET };
+struct session_info {
+    uintptr_t id;
+    uint64_t expires_ms, early_limit, record_size;
+};
+
+static int64_t on_session(uintptr_t context, const void *data, int64_t event, const void *metadata) {
+    SSL *ssl = (SSL *)context;
+    if (event == LOOKUP_TICKET) {
+        SSL_SESSION_free(ssl->lookup);
+        ssl->lookup = lookup_session(ssl, data);
+        return ssl->lookup ? (int64_t)(uintptr_t)ssl->lookup->record : 0;
+    }
+    if (event == CONSUME_TICKET) {
+        SSL_SESSION *session = ssl->lookup;
+        if (!session || data != session->record) return 0;
+        return retire_session(ssl->initial_ctx, session) != ALREADY_USED;
+    }
+    const struct session_info *info = metadata;
+    SSL_SESSION *session = calloc(1, sizeof(*session) + info->record_size);
+    if (!session) {
+        if (event == CLIENT_TICKET) bhash_tls13_session_free((uintptr_t)data);
+        return compat_error(NO_MEMORY);
+    }
+    atomic_init(&session->refs, 1);
+    atomic_init(&session->used, 0);
+    session->scope = ssl->initial_ctx->scope;
+    atomic_fetch_add(&session->scope->refs, 1);
+    session->trust_generation = ssl->initial_ctx->trust_generation;
+    memcpy(session->id, (const void *)info->id, sizeof(session->id));
+    session->expires_ms = info->expires_ms;
+    session->early_limit = (uint32_t)info->early_limit;
+    if (event == CLIENT_TICKET) {
+        session->ticket = (uintptr_t)data;
+        publish_session(ssl, session);
+    } else {
+        session->record_size = info->record_size;
+        memcpy(session->record, data, session->record_size);
+        // The native ticket is queued before the server's handshake has returned.
+        SSL_SESSION_free(ssl->issued);
+        ssl->issued = session;
+    }
     return 1;
 }
 
@@ -1050,7 +1269,7 @@ static int permits_protocol(const SSL *ssl, const SSL_SESSION *session) {
 static int resume_client(SSL *ssl) {
     SSL_SESSION *session = ssl->session;
     SSL_CTX *ctx = ssl->ctx;
-    if (!ticket_policy(ssl) || !ssl->param.host[0] || session->ctx != ctx ||
+    if (!ticket_policy(ssl) || !ssl->param.host[0] || session->scope != ctx->scope ||
         (ctx->cipher && ctx->cipher != session->cipher) || !permits_protocol(ssl, session) ||
         session->trust_generation != ctx->trust_generation ||
         strcmp(session->param.host, ssl->param.host) || session->param.flags != ssl->param.flags ||
@@ -1059,37 +1278,31 @@ static int resume_client(SSL *ssl) {
     int allowed = !ctx->group_count && session->group == BHASH_TLS13_X25519;
     for (int i = 0; i < ctx->group_count; i++)
         if (ctx->groups[i] == session->group) allowed = 1;
-    if (!allowed || atomic_exchange(&session->used, 1)) return 0;
+    if (!allowed || retire_session(ctx, session) == ALREADY_USED) return 0;
     ssl->tls = bhash_compat_resume(session->ticket, ssl->input->native, ssl->output->native,
                                    ssl->early_write ? BHASH_TLS13_CLIENT_EARLY_DATA : 0);
     return ssl->tls != 0;
 }
 
-// A context owns one bounded, single-use cache. Serialize the native cache
-// operations across connections sharing that context.
-static void lock_cache(SSL_CTX *ctx) {
-    while (atomic_exchange(&ctx->cache_lock, 1)) {}
-}
-
 static int enable_tickets(SSL *ssl) {
-    SSL_CTX *ctx = ssl->ctx;
-    if (ssl->version != TLS1_3_VERSION || ssl->verify.mode ||
-        (!ctx->group_count && !ssl->early_limit)) return 1;
-    lock_cache(ctx);
-    if (!ctx->cache) ctx->cache = bhash_tls13_server_sessions_new(64, 300);
-    atomic_store(&ctx->cache_lock, 0);
-    if (!ctx->cache || !bhash_compat_enable_tickets(ssl->tls, ctx->cache, ssl->early_limit, ssl->early_read))
-        return 0;
-    ssl->tickets = 1;
-    return 1;
+    SSL_CTX *ctx = ssl->initial_ctx;
+    if (ssl->version != TLS1_3_VERSION) return 1;
+    if (ssl->role == CLIENT) {
+        if (!ticket_policy(ssl)) return 1;
+    } else {
+        if (ssl->verify.mode || (!(ctx->cache_mode & SSL_SESS_CACHE_SERVER) && !ctx->get_cb) ||
+            (!ctx->group_count && !ssl->early_limit && !ctx->new_cb && !ctx->get_cb)) return 1;
+    }
+    return (int)bhash_compat_enable_tickets(ssl->tls, (uintptr_t)on_session, (uintptr_t)ssl,
+                                            ssl->early_limit, ssl->early_read);
 }
 
 static int64_t step(SSL *ssl) {
     if (ssl->version == TLS1_2_VERSION) return bhash_tls12_step(ssl->tls);
-    if (!ssl->tickets) return bhash_tls13_step(ssl->tls);
-    lock_cache(ssl->initial_ctx);
     int64_t result = bhash_tls13_step(ssl->tls);
-    atomic_store(&ssl->initial_ctx->cache_lock, 0);
+    // A rejected scope or invalid binder must release the lookup without consuming it.
+    SSL_SESSION_free(ssl->lookup);
+    ssl->lookup = NULL;
     return result;
 }
 
@@ -1293,6 +1506,12 @@ static int finish(SSL *ssl) {
             ssl->reused = ssl->version == TLS1_3_VERSION &&
                 (ssl->role == CLIENT ? ssl->session != NULL : bhash_compat_reused(ssl->tls) != 0);
             ssl->param.authenticated = 1;
+            if (ssl->role == CLIENT && !enable_tickets(ssl)) return 0;
+            if (ssl->issued) {
+                SSL_SESSION *session = ssl->issued;
+                ssl->issued = NULL;
+                publish_session(ssl, session);
+            }
             return 1;
         }
     }
@@ -1532,8 +1751,6 @@ static int read_data(SSL *ssl, void *buf, int length, int peek) {
     else if (ssl->version == TLS1_2_VERSION) n = bhash_tls12_read(ssl->tls, (uintptr_t)buf, length);
     else n = bhash_tls13_read(ssl->tls, (uintptr_t)buf, length);
     if (ssl->post_auth == PHA_WAITING && !finish_client_request(ssl)) return fail(ssl, BAD_RECORD);
-    if (ssl->version == TLS1_3_VERSION && n != BHASH_TLS13_ERROR && !collect_ticket(ssl))
-        return fail(ssl, NO_MEMORY);
     return n > 0 ? (int)n : retry(ssl, n, BAD_RECORD);
 }
 
