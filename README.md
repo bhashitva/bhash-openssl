@@ -1,5 +1,15 @@
 # Bhash OpenSSL milestone
 
+## हिंदी मार्गदर्शिकाएँ
+
+| मार्गदर्शिका | स्रोत | PDF डाउनलोड |
+| --- | --- | --- |
+| bhash-openssl कमांड लाइन | [CLI-HI.md](CLI-HI.md) | [CLI-HI.pdf](https://github.com/bhashitva/bhash-openssl/releases/latest/download/CLI-HI.pdf) |
+| Bhash प्रोग्रामर संदर्भ | [API-HI.md](API-HI.md) | [API-HI.pdf](https://github.com/bhashitva/bhash-openssl/releases/latest/download/API-HI.pdf) |
+
+हर [GitHub रिलीज़](https://github.com/bhashitva/bhash-openssl/releases) के साथ
+उसके टैग से बने दोनों PDF मिलते हैं।
+
 The Linux and Windows x86-64 static libraries provide memory and TCP socket BIOs, a generic
 PEM reader, and TLS 1.2, TLS 1.3 and DTLS 1.2 client and server handshakes with encrypted reads and
 writes. These features are implemented in Bhash. The C ABI is declared in
