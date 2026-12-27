@@ -1,0 +1,88 @@
+name: Hindi release guides
+
+on:
+  pull_request:
+    paths:
+      - CLI-HI.md
+      - API-HI.md
+      - src/exports.txt
+      - tools/build-guides.cjs
+      - .github/workflows/hindi-guides.yml
+  release:
+    types: [published]
+  push:
+    tags: ['guides-*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify Hindi PDFs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install PDF tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-core poppler-utils
+          npm install --prefix "$RUNNER_TEMP/guides" --ignore-scripts --no-audit --no-fund marked@17.0.5 playwright@1.58.2
+      - name: Render the guides from the checked-out revision
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/guides/node_modules"
+          export CHROME_BIN="$(command -v google-chrome)"
+          node tools/build-guides.cjs
+      - name: Check fonts, searchable content and exported API names
+        run: |
+          for name in CLI-HI API-HI; do
+            pdf="output/pdf/$name.pdf"
+            pdfinfo "$pdf"
+            pdffonts "$pdf" | grep -E 'NotoSansDevanagari.*yes +yes +yes'
+            pdftotext -layout "$pdf" "$RUNNER_TEMP/$name.txt"
+          done
+          grep -Fq 'bhash-openssl s_client' "$RUNNER_TEMP/CLI-HI.txt"
+          awk '/^bhash_/ {print $1}' src/exports.txt | sort -u > "$RUNNER_TEMP/expected"
+          grep -oE 'bhash_[a-zA-Z0-9_]+' "$RUNNER_TEMP/API-HI.txt" | sort -u > "$RUNNER_TEMP/actual"
+          comm -23 "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual" > "$RUNNER_TEMP/missing"
+          if [[ -s "$RUNNER_TEMP/missing" ]]; then
+            cat "$RUNNER_TEMP/missing"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hindi-guides
+          path: output/pdf/*.pdf
+          if-no-files-found: error
+
+  publish:
+    name: Publish Hindi PDF assets
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hindi-guides
+      - name: Attach both guides to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            gh release create "$TAG" --verify-tag --title "BhashOpenSSL हिंदी मार्गदर्शिकाएँ ($TAG)" \
+              --notes 'इस दस्तावेज़ रिलीज़ में कमांड लाइन उपयोगकर्ता मार्गदर्शक और Bhash प्रोग्रामर संदर्भ के हिंदी PDF हैं।' \
+              CLI-HI.pdf API-HI.pdf
+          else
+            gh release upload "$TAG" CLI-HI.pdf API-HI.pdf
+          fi
