@@ -13,6 +13,9 @@
 int64_t bhash_compat_file(uintptr_t path, uintptr_t dest, int64_t capacity);
 uintptr_t bhash_compat_bio_data(bhash_bio bio);
 bhash_bio bhash_compat_bio_stream(uintptr_t context, uintptr_t read, uintptr_t write);
+int64_t bhash_compat_key_update(bhash_tls13 tls, int64_t request);
+int64_t bhash_compat_export(bhash_tls13 tls, uintptr_t out, int64_t length, uintptr_t label,
+                            int64_t label_length, uintptr_t context, int64_t context_length, int64_t early);
 int64_t bhash_compat_peek(bhash_tls13 tls, uintptr_t dest, int64_t size, int64_t version);
 int64_t bhash_compat_trust(uintptr_t file, uintptr_t directory);
 bhash_tls13 bhash_compat_client(uintptr_t file, uintptr_t directory, uintptr_t reference,

@@ -527,6 +527,19 @@ with `X509_free`. An optional handshake without a client certificate returns
 `X509_V_OK` from `SSL_get_verify_result` and a null peer certificate.
 
 Use `SSL_set_fd` for a connected TCP socket. The caller owns the descriptor.
+For TLS 1.3, `SSL_key_update` schedules a sending key change. Use
+`SSL_KEY_UPDATE_REQUESTED` to ask the peer to rotate its key too.
+`SSL_do_handshake` or the next I/O operation sends the update.
+`SSL_get_key_update_type` returns `SSL_KEY_UPDATE_NONE` once the update
+has been sent. Retry a blocked operation with the same arguments.
+
+`SSL_export_keying_material` derives bytes from the completed handshake.
+Both peers must use the same label, context and output length. Key updates
+leave this material unchanged. With `use_context` set to zero, the context
+is ignored. `SSL_export_keying_material_early` uses the 0-RTT secret after
+the client sends early data or the server accepts it. Labels allow 1–249
+bytes. The output limit is 8160 bytes with SHA-256 and 12240 with SHA-384.
+
 For memory transport, give `SSL_set_bio` distinct input and output BIOs and
 transfer queued bytes between endpoints. For bounded buffers, use
 `BIO_new_bio_pair` and give each SSL object one end as both its read and

@@ -74,17 +74,34 @@ $quic = Join-Path $output 'quic.exe'
 $quicReference = Join-Path $output 'quic-reference.exe'
 Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
 # Link the independent reference listener to the same OpenSSL DLL as the CLI.
-$quicImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
+$sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
     'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites','SSL_CTX_ctrl',
     'SSL_new_listener','SSL_set_fd','SSL_listen','SSL_accept_connection','SSL_read','SSL_write',
-    'SSL_stream_conclude','SSL_shutdown','SSL_free')
-$definition = Join-Path $output 'quic-reference.def'
-@("LIBRARY $($sslDll.Name)",'EXPORTS') + $quicImports | Set-Content -Encoding ascii $definition
-$importLibrary = Join-Path $output 'quic-reference.lib'
+    'SSL_stream_conclude','SSL_shutdown','SSL_free','TLS_server_method','TLS_client_method',
+    'SSL_CTX_load_verify_locations','SSL_CTX_set_verify','SSL_set1_host','SSL_new','SSL_accept','SSL_connect',
+    'SSL_version','SSL_get_error','SSL_do_handshake','SSL_key_update','SSL_get_key_update_type',
+    'SSL_export_keying_material','SSL_export_keying_material_early','SSL_CTX_set_max_early_data',
+    'SSL_get1_session','SSL_SESSION_is_resumable','SSL_set_session','SSL_SESSION_free','SSL_session_reused',
+    'SSL_read_early_data','SSL_write_early_data','SSL_get_early_data_status')
+$definition = Join-Path $output 'ssl-reference.def'
+@("LIBRARY $($sslDll.Name)",'EXPORTS') + $sslImports | Set-Content -Encoding ascii $definition
+$importLibrary = Join-Path $output 'ssl-reference.lib'
 Invoke-Checked (Join-Path $LlvmBin 'lld-link.exe') @('/lib','/machine:x64',"/def:$definition","/out:$importLibrary")
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
     '-Wall','-Wextra','-Werror','-fuse-ld=lld',(Join-Path $PSScriptRoot '../tests/quic_reference.c'),
     $importLibrary,'-lws2_32','-o',$quicReference)
+
+$controls = Join-Path $output 'tls13-controls.exe'
+$controlsReference = Join-Path $output 'tls13-controls-reference.exe'
+$controlSources = @((Join-Path $PSScriptRoot '../tests/tls13_controls.c'),
+    (Join-Path $PSScriptRoot '../tests/openssl_compat_tcp.c'))
+$controlFlags = @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',
+    '-fuse-ld=lld',('-I' + (Join-Path $PSScriptRoot '../compat/include')),('-I' + (Join-Path $PSScriptRoot '../include')))
+$controlLibs = @('-lws2_32','-lbcrypt','-ladvapi32','-lcrypt32','-lshell32')
+Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + $controlSources +
+    @((Join-Path $output 'bhashopenssl-compat.lib'),'-o',$controls) + $controlLibs)
+Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + $controlSources +
+    @('-DBHASH_REFERENCE',(Join-Path $output 'bhashopenssl.lib'),$importLibrary,'-o',$controlsReference) + $controlLibs)
 
 # Use the OpenSSL CLI's libcrypto for the independent EVP peers.
 $kem = Join-Path $output 'evp-mlkem.exe'
@@ -1197,6 +1214,31 @@ try {
         }
     }
     Invoke-Checked $compat @()
+    foreach ($suite in 'TLS_AES_128_GCM_SHA256','TLS_AES_256_GCM_SHA384','TLS_CHACHA20_POLY1305_SHA256') {
+        foreach ($server in $controls,$controlsReference) {
+            $client = if ($server -eq $controls) { $controlsReference } else { $controls }
+            $portFile = Join-Path $stage "$([IO.Path]::GetFileNameWithoutExtension($server))-$suite.port"
+            $nativeServer = Start-Process -FilePath $server -ArgumentList @('0',$suite) -WorkingDirectory $stage `
+                -WindowStyle Hidden -PassThru -RedirectStandardOutput $portFile -RedirectStandardError (Join-Path $stage 'controls.err')
+            try {
+                $port = 0
+                for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
+                    if ((Get-Content -LiteralPath $portFile -First 1) -match '^(\d+)$') {
+                        $port = [int]$Matches[1]
+                        break
+                    }
+                    Start-Sleep -Milliseconds 25
+                }
+                Assert-Condition ($port -gt 0) "TLS controls listener failed. $(Get-Content controls.err)"
+                Invoke-Checked $client @("$port",$suite)
+                Wait-Success $nativeServer
+                Get-Content $portFile
+            } finally {
+                if (!$nativeServer.HasExited) { $nativeServer.Kill() }
+                Get-Content controls.err
+            }
+        }
+    }
     $dtls = Join-Path $output 'dtls12.exe'
     Invoke-Checked $dtls @()
     Invoke-Checked $quic @()

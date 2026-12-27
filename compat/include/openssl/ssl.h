@@ -19,6 +19,10 @@ extern "C" {
 #define SSL_VERIFY_PEER 1
 #define SSL_VERIFY_FAIL_IF_NO_PEER_CERT 2
 #define SSL_VERIFY_CLIENT_ONCE 4
+#define SSL_KEY_UPDATE_NONE -1
+#define SSL_KEY_UPDATE_NOT_REQUESTED 0
+#define SSL_KEY_UPDATE_REQUESTED 1
+
 #define SSL_ERROR_NONE 0
 #define SSL_ERROR_SSL 1
 #define SSL_ERROR_WANT_READ 2
@@ -151,6 +155,14 @@ void SSL_set_accept_state(SSL *ssl);
 int SSL_connect(SSL *ssl);
 int SSL_accept(SSL *ssl);
 int SSL_do_handshake(SSL *ssl);
+int SSL_key_update(SSL *ssl, int updatetype);
+int SSL_get_key_update_type(const SSL *ssl);
+int SSL_export_keying_material(SSL *ssl, unsigned char *out, size_t olen,
+                               const char *label, size_t llen, const unsigned char *context,
+                               size_t contextlen, int use_context);
+int SSL_export_keying_material_early(SSL *ssl, unsigned char *out, size_t olen,
+                                     const char *label, size_t llen, const unsigned char *context,
+                                     size_t contextlen);
 int SSL_is_init_finished(const SSL *ssl);
 int SSL_get_error(const SSL *ssl, int result);
 int SSL_read(SSL *ssl, void *buf, int length);

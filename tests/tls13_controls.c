@@ -1,0 +1,196 @@
+#include <openssl/ssl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifdef BHASH_REFERENCE
+// The Windows reference uses OpenSSL's DLL and the project's source headers.
+extern long SSL_CTX_ctrl(SSL_CTX *, int, long, void *);
+#define SSL_CTX_set1_groups_list(ctx, groups) SSL_CTX_ctrl(ctx, 92, 0, (void *)(groups))
+#endif
+
+int open_loopback(int port);
+int accept_loopback(int listener);
+void close_loopback(int fd);
+
+#define CHECK(condition) do { if (!(condition)) { \
+    fprintf(stderr, "TLS control check failed at line %d: %s\n", __LINE__, #condition); \
+    exit(1); \
+} } while (0)
+
+static time_t deadline;
+
+static void retry(SSL *ssl, int result) {
+    int error = SSL_get_error(ssl, result);
+    CHECK(error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE);
+    CHECK(time(NULL) < deadline);
+}
+
+static SSL_CTX *make_context(int server, const char *suite) {
+    SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+    CHECK(ctx && SSL_CTX_set_ciphersuites(ctx, suite));
+    CHECK(SSL_CTX_set1_groups_list(ctx, "MLKEM768"));
+    if (server) {
+        CHECK(SSL_CTX_set_max_early_data(ctx, 1024));
+        CHECK(SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
+        CHECK(SSL_CTX_use_PrivateKey_file(ctx, "compat-key.pem", SSL_FILETYPE_PEM));
+    } else {
+        CHECK(SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    }
+    return ctx;
+}
+
+static void early_export(SSL *ssl, int server, int resumed) {
+    unsigned char key[97], received[sizeof(key) + 1];
+    size_t count = 0;
+    if (!server && !resumed) return;
+    if (server) {
+        for (;;) {
+            size_t n = 0;
+            int result = SSL_read_early_data(ssl, received + count, sizeof(received) - count, &n);
+            if (result == SSL_READ_EARLY_DATA_ERROR) {
+                retry(ssl, result);
+                continue;
+            }
+            if (result == SSL_READ_EARLY_DATA_FINISH) break;
+            CHECK(result == SSL_READ_EARLY_DATA_SUCCESS && n);
+            count += n;
+            if (count == sizeof(received)) break;
+        }
+        CHECK(count == (resumed ? sizeof(received) : 0));
+        if (!resumed) return;
+    } else {
+        while (!SSL_write_early_data(ssl, "x", 1, &count)) retry(ssl, 0);
+        CHECK(count == 1);
+    }
+    CHECK(SSL_export_keying_material_early(ssl, key, sizeof(key), "early", 5, NULL, 0));
+    if (server) {
+        CHECK(received[0] == 'x' && !memcmp(received + 1, key, sizeof(key)));
+        while (SSL_read_early_data(ssl, received, sizeof(received), &count) == SSL_READ_EARLY_DATA_ERROR)
+            retry(ssl, 0);
+        CHECK(!count);
+    } else {
+        while (!SSL_write_early_data(ssl, key, sizeof(key), &count)) retry(ssl, 0);
+        CHECK(count == sizeof(key));
+    }
+}
+
+static SSL *connect_peer(SSL_CTX *ctx, int fd, int server, int resumed, SSL_SESSION *session) {
+    SSL *ssl = SSL_new(ctx);
+    CHECK(ssl && SSL_set_fd(ssl, fd));
+    if (!server) CHECK(SSL_set1_host(ssl, "server.example.test"));
+    if (session) CHECK(SSL_set_session(ssl, session));
+    unsigned char byte;
+    CHECK(SSL_export_keying_material(ssl, &byte, 1, "test", 4, NULL, 0, 0) <= 0);
+    early_export(ssl, server, resumed);
+    int result;
+    while ((result = server ? SSL_accept(ssl) : SSL_connect(ssl)) != 1) retry(ssl, result);
+    CHECK(SSL_version(ssl) == TLS1_3_VERSION);
+    CHECK(SSL_get_key_update_type(ssl) == SSL_KEY_UPDATE_NONE);
+    CHECK(SSL_session_reused(ssl) == resumed);
+    if (resumed) CHECK(SSL_get_early_data_status(ssl) == SSL_EARLY_DATA_ACCEPTED);
+    else CHECK(!SSL_export_keying_material_early(ssl, &byte, 1, "test", 4, NULL, 0));
+    return ssl;
+}
+
+static void send_data(SSL *ssl, const unsigned char *data, int length) {
+    int result;
+    while ((result = SSL_write(ssl, data, length)) <= 0) retry(ssl, result);
+    CHECK(result == length && SSL_get_key_update_type(ssl) == SSL_KEY_UPDATE_NONE);
+}
+
+static void receive_data(SSL *ssl, const unsigned char *expected, int length) {
+    unsigned char block[1024];
+    while (length) {
+        int count = length < (int)sizeof(block) ? length : (int)sizeof(block);
+        int result = SSL_read(ssl, block, count);
+        if (result <= 0) {
+            retry(ssl, result);
+            continue;
+        }
+        CHECK(!memcmp(block, expected, (size_t)result));
+        expected += result;
+        length -= result;
+    }
+}
+
+static void update(SSL *ssl, int request, int explicit_handshake) {
+    CHECK(SSL_key_update(ssl, request) && SSL_get_key_update_type(ssl) == request);
+    if (explicit_handshake) {
+        int result;
+        while ((result = SSL_do_handshake(ssl)) != 1) retry(ssl, result);
+        CHECK(SSL_get_key_update_type(ssl) == SSL_KEY_UPDATE_NONE);
+    }
+}
+
+static void exercise(SSL *ssl, int server, const char *suite) {
+    char label[249];
+    unsigned char context[513], key[255 * 48], after[97], empty[97];
+    for (size_t i = 0; i < sizeof(label); i++) label[i] = (char)i;
+    for (size_t i = 0; i < sizeof(context); i++) context[i] = (unsigned char)(i % 251);
+    int length = 255 * (strstr(suite, "SHA384") ? 48 : 32);
+    CHECK(SSL_export_keying_material(ssl, key, length, label, sizeof(label), context, sizeof(context), 1));
+    CHECK(SSL_export_keying_material(ssl, after, sizeof(after), "test", 4, context, sizeof(context), 0));
+    CHECK(SSL_export_keying_material(ssl, empty, sizeof(empty), "test", 4, NULL, 0, 1));
+    CHECK(!memcmp(after, empty, sizeof(empty)));
+    CHECK(SSL_export_keying_material(ssl, empty, sizeof(empty), "test", 4, context, sizeof(context), 1));
+    CHECK(memcmp(after, empty, sizeof(empty)));
+
+    // The first client record follows an explicit update. The server replies
+    // on its new sending key and then requests an update via the next write.
+    if (server) {
+        receive_data(ssl, key, length);
+        send_data(ssl, after, sizeof(after));
+        update(ssl, SSL_KEY_UPDATE_REQUESTED, 0);
+        send_data(ssl, empty, sizeof(empty));
+        receive_data(ssl, empty, sizeof(empty));
+        receive_data(ssl, after, sizeof(after));
+    } else {
+        update(ssl, SSL_KEY_UPDATE_REQUESTED, 1);
+        send_data(ssl, key, length);
+        receive_data(ssl, after, sizeof(after));
+        receive_data(ssl, empty, sizeof(empty));
+        send_data(ssl, empty, sizeof(empty));
+        update(ssl, SSL_KEY_UPDATE_NOT_REQUESTED, 0);
+        send_data(ssl, after, sizeof(after));
+    }
+    CHECK(SSL_export_keying_material(ssl, empty, sizeof(empty), "test", 4, NULL, 0, 0));
+    CHECK(!memcmp(after, empty, sizeof(empty)));
+    int result;
+    while ((result = SSL_shutdown(ssl)) != 1) {
+        if (result < 0) retry(ssl, result);
+        CHECK(time(NULL) < deadline);
+    }
+}
+
+int main(int argc, char **argv) {
+    CHECK(argc == 3);
+    int port = atoi(argv[1]);
+    CHECK(port >= 0 && port <= 65535);
+    int server = !port;
+    int listener = server ? open_loopback(0) : -1;
+    CHECK(!server || listener >= 0);
+    SSL_CTX *ctx = make_context(server, argv[2]);
+    SSL_SESSION *session = NULL;
+    for (int resumed = 0; resumed <= 1; ++resumed) {
+        int fd = server ? accept_loopback(listener) : open_loopback(port);
+        CHECK(fd >= 0);
+        deadline = time(NULL) + 10;
+        SSL *ssl = connect_peer(ctx, fd, server, resumed, session);
+        SSL_SESSION_free(session);
+        session = NULL;
+        exercise(ssl, server, argv[2]);
+        if (!server && !resumed) {
+            session = SSL_get1_session(ssl);
+            CHECK(session && SSL_SESSION_is_resumable(session));
+        }
+        SSL_free(ssl);
+        close_loopback(fd);
+    }
+    SSL_CTX_free(ctx);
+    if (server) close_loopback(listener);
+    printf("TLS 1.3 %s %s key updates, regular exporters and 0-RTT exporters passed\n", argv[2], server ? "server" : "client");
+    return 0;
+}

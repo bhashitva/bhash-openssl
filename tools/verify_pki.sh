@@ -23,6 +23,8 @@ dtls=$PWD/build/dtls12
 quic=$PWD/build/quic
 quic_reference=$PWD/build/quic-reference
 compat_reference=$PWD/build/compat-reference
+controls=$PWD/build/tls13-controls
+controls_reference=$PWD/build/tls13-controls-reference
 kem=$PWD/build/evp-mlkem
 kem_reference=$PWD/build/evp-mlkem-reference
 dsa=$PWD/build/evp-mldsa
@@ -331,6 +333,24 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 120 "$slh_reference" verify bhash openssl
     timeout 20 "$compat_reference" >compat-reference.log
     timeout 20 "$compat"
+    for suite in TLS_AES_128_GCM_SHA256 TLS_AES_256_GCM_SHA384 TLS_CHACHA20_POLY1305_SHA256; do
+        for server in "$controls" "$controls_reference"; do
+            client=$controls_reference
+            if [[ $server == "$controls_reference" ]]; then client=$controls; fi
+            port_file="controls-$(basename "$server")-$suite.port"
+            timeout 20 "$server" 0 "$suite" >"$port_file" &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if [[ -s $port_file ]]; then break; fi
+                sleep .05
+            done
+            port=$(head -1 "$port_file")
+            [[ $port =~ ^[1-9][0-9]*$ ]]
+            timeout 20 "$client" "$port" "$suite"
+            wait "$listener"
+            cat "$port_file"
+        done
+    done
     timeout 20 "$dtls"
     timeout 20 "$quic"
     # Keep stdin open until the UDP peer sends close_notify. A regular file

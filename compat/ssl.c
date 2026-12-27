@@ -99,6 +99,7 @@ struct ssl_st {
     X509 *peer;
     const SSL_CIPHER *cipher;
     int error, failed, sent;
+    int key_update, update_queued;
     const unsigned char *write_data;
     int write_size, written;
 };
@@ -228,7 +229,7 @@ int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
 }
 
 const char *SSL_get0_group_name(SSL *ssl) {
-    if (!SSL_is_init_finished(ssl)) return NULL;
+    if (!ssl || !ssl->cipher || ssl->failed) return NULL;
     int64_t id = ssl->version == TLS1_2_VERSION ? BHASH_TLS13_X25519 : bhash_tls13_get_group(ssl->tls);
     for (size_t i = 0; i < sizeof(tls_groups) / sizeof(tls_groups[0]); i++)
         if (tls_groups[i].id == id) return tls_groups[i].name;
@@ -720,6 +721,7 @@ SSL *SSL_new(SSL_CTX *ctx) {
     SSL_CTX_up_ref(ctx);
     ssl->ctx = ctx;
     ssl->initial_ctx = ctx;
+    ssl->key_update = SSL_KEY_UPDATE_NONE;
     ssl->role = ctx->method->role;
     ssl->verify = ctx->verify;
     ssl->param = ctx->param;
@@ -953,10 +955,10 @@ void SSL_SESSION_get0_alpn_selected(const SSL_SESSION *session, const unsigned c
     *data = *length ? session->selected : NULL;
 }
 
-int SSL_session_reused(const SSL *ssl) { return SSL_is_init_finished(ssl) && ssl->reused; }
+int SSL_session_reused(const SSL *ssl) { return ssl && ssl->cipher && !ssl->failed && ssl->reused; }
 
 int SSL_get_early_data_status(const SSL *ssl) {
-    if (!SSL_is_init_finished(ssl) || ssl->version != TLS1_3_VERSION) return SSL_EARLY_DATA_NOT_SENT;
+    if (!ssl || !ssl->cipher || ssl->failed || ssl->version != TLS1_3_VERSION) return SSL_EARLY_DATA_NOT_SENT;
     switch (bhash_tls13_early_status(ssl->tls)) {
     case BHASH_TLS13_EARLY_ACCEPTED: return SSL_EARLY_DATA_ACCEPTED;
     case BHASH_TLS13_EARLY_REJECTED: return SSL_EARLY_DATA_REJECTED;
@@ -1269,7 +1271,57 @@ static int finish(SSL *ssl) {
 
 void SSL_set_connect_state(SSL *ssl) { if (ssl && !ssl->tls) ssl->role = CLIENT; }
 void SSL_set_accept_state(SSL *ssl) { if (ssl && !ssl->tls) ssl->role = SERVER; }
-int SSL_is_init_finished(const SSL *ssl) { return ssl && ssl->cipher && !ssl->failed; }
+int SSL_is_init_finished(const SSL *ssl) {
+    return ssl && ssl->cipher && !ssl->failed && ssl->key_update == SSL_KEY_UPDATE_NONE;
+}
+
+int SSL_get_key_update_type(const SSL *ssl) {
+    return ssl ? ssl->key_update : SSL_KEY_UPDATE_NONE;
+}
+
+int SSL_key_update(SSL *ssl, int updatetype) {
+    if (!SSL_is_init_finished(ssl) || ssl->version != TLS1_3_VERSION ||
+        ssl->write_data || SSL_get_shutdown(ssl)) return compat_error(BAD_CONFIGURATION);
+    if (updatetype != SSL_KEY_UPDATE_NOT_REQUESTED && updatetype != SSL_KEY_UPDATE_REQUESTED)
+        return compat_error(BAD_ARGUMENT);
+    ssl->key_update = updatetype;
+    return 1;
+}
+
+static int send_key_update(SSL *ssl) {
+    if (!ssl->update_queued) {
+        int64_t status = bhash_compat_key_update(ssl->tls, ssl->key_update);
+        if (status != 1) return retry(ssl, status, BAD_RECORD);
+        ssl->update_queued = 1;
+    }
+    // A blocked transport has already advanced its sending key. Retry only the flush.
+    int64_t status = bhash_bio_flush(ssl->output->native);
+    if (status != 1) return retry(ssl, status, BAD_RECORD);
+    ssl->update_queued = 0;
+    ssl->key_update = SSL_KEY_UPDATE_NONE;
+    return 1;
+}
+
+static int export_material(SSL *ssl, unsigned char *out, size_t olen, const char *label,
+                           size_t llen, const unsigned char *context, size_t contextlen, int early) {
+    if (!ssl || !ssl->tls || ssl->failed || ssl->version != TLS1_3_VERSION) return 0;
+    if (early ? (!ssl->early_sent && !ssl->early_read) : !ssl->cipher) return 0;
+    if (!out || !olen || olen > 255 * 48 || !label || !llen || llen > 249 ||
+        contextlen > INT_MAX || (contextlen && !context)) return compat_error(BAD_ARGUMENT);
+    return (int)bhash_compat_export(ssl->tls, (uintptr_t)out, (int64_t)olen, (uintptr_t)label,
+                                     (int64_t)llen, (uintptr_t)context, (int64_t)contextlen, early);
+}
+
+int SSL_export_keying_material(SSL *ssl, unsigned char *out, size_t olen, const char *label,
+                               size_t llen, const unsigned char *context, size_t contextlen, int use_context) {
+    return export_material(ssl, out, olen, label, llen, use_context ? context : NULL,
+                           use_context ? contextlen : 0, 0);
+}
+
+int SSL_export_keying_material_early(SSL *ssl, unsigned char *out, size_t olen, const char *label,
+                                     size_t llen, const unsigned char *context, size_t contextlen) {
+    return export_material(ssl, out, olen, label, llen, context, contextlen, 1);
+}
 
 int SSL_write_early_data(SSL *ssl, const void *buf, size_t length, size_t *written) {
     if (written) *written = 0;
@@ -1368,6 +1420,7 @@ int SSL_do_handshake(SSL *ssl) {
     BIO_clear_retry_flags(ssl->input);
     BIO_clear_retry_flags(ssl->output);
     ssl->error = SSL_ERROR_NONE;
+    if (ssl->key_update != SSL_KEY_UPDATE_NONE) return send_key_update(ssl);
     if (ssl->cipher) return 1;
     if (!ssl->tls && !start(ssl)) return fail(ssl, BAD_CONFIGURATION);
     int64_t result = step(ssl);
@@ -1457,19 +1510,20 @@ int SSL_write_ex(SSL *ssl, const void *buf, size_t length, size_t *written) {
 
 int SSL_pending(const SSL *ssl) {
     uint64_t info[3];
-    return SSL_is_init_finished(ssl) && bhash_compat_tls_info(ssl->tls, (uintptr_t)info)
+    return ssl && ssl->cipher && !ssl->failed && bhash_compat_tls_info(ssl->tls, (uintptr_t)info)
         ? (int)info[1] : 0;
 }
 
 int SSL_get_shutdown(const SSL *ssl) {
     uint64_t info[3];
-    if (!SSL_is_init_finished(ssl) || !bhash_compat_tls_info(ssl->tls, (uintptr_t)info)) return 0;
+    if (!ssl || !ssl->cipher || ssl->failed || !bhash_compat_tls_info(ssl->tls, (uintptr_t)info)) return 0;
     return (info[2] & 1 ? SSL_RECEIVED_SHUTDOWN : 0) | (info[2] & 2 ? SSL_SENT_SHUTDOWN : 0);
 }
 
 int SSL_shutdown(SSL *ssl) {
     if (!ssl || ssl->failed) return -1;
     if (!ssl->cipher || ssl->write_data) return fail(ssl, BAD_CONFIGURATION);
+    if (ssl->key_update != SSL_KEY_UPDATE_NONE && send_key_update(ssl) != 1) return -1;
     BIO_clear_retry_flags(ssl->input);
     BIO_clear_retry_flags(ssl->output);
     ssl->error = SSL_ERROR_NONE;
@@ -1488,7 +1542,7 @@ int SSL_shutdown(SSL *ssl) {
     return result == BHASH_TLS13_CLOSED ? 1 : retry(ssl, result, BAD_RECORD);
 }
 
-int SSL_version(const SSL *ssl) { return SSL_is_init_finished(ssl) ? ssl->version : 0; }
+int SSL_version(const SSL *ssl) { return ssl && ssl->cipher && !ssl->failed ? ssl->version : 0; }
 const char *SSL_get_version(const SSL *ssl) {
     int version = SSL_version(ssl);
     if (version == TLS1_2_VERSION) return "TLSv1.2";
@@ -1500,11 +1554,11 @@ const char *SSL_CIPHER_get_name(const SSL_CIPHER *cipher) { return cipher ? ciph
 long SSL_get_verify_result(const SSL *ssl) {
     if (ssl && ssl->verify_error) return (long)ssl->verify_error;
     if (ssl && ssl->status_active && ssl->role == CLIENT) return X509_V_OK;
-    return SSL_is_init_finished(ssl) ? X509_V_OK : X509_V_ERR_UNSPECIFIED;
+    return ssl && ssl->cipher && !ssl->failed ? X509_V_OK : X509_V_ERR_UNSPECIFIED;
 }
 
 static int peer_available(const SSL *ssl) {
-    return ssl && (ssl->verifying || ssl->status_active || SSL_is_init_finished(ssl));
+    return ssl && (ssl->verifying || ssl->status_active || (ssl->cipher && !ssl->failed));
 }
 
 STACK_OF(X509) *SSL_get_peer_cert_chain(const SSL *ssl) {
