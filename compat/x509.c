@@ -187,6 +187,11 @@ int X509_check_private_key(const X509 *cert, const EVP_PKEY *key) {
 
 const char *X509_verify_cert_error_string(long error) {
     if (error == X509_V_OK) return "ok";
+    if (error == X509_V_ERR_CERT_SIGNATURE_FAILURE) return "certificate signature failure";
+    if (error == X509_V_ERR_CERT_NOT_YET_VALID) return "certificate is not yet valid";
+    if (error == X509_V_ERR_CERT_HAS_EXPIRED) return "certificate has expired";
+    if (error == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY) return "unable to get local issuer certificate";
+    if (error == X509_V_ERR_CERT_CHAIN_TOO_LONG) return "certificate chain too long";
     if (error == X509_V_ERR_UNABLE_TO_GET_CRL) return "unable to get certificate CRL";
     if (error == X509_V_ERR_CERT_REVOKED) return "certificate revoked";
     if (error == X509_V_ERR_OCSP_VERIFY_NEEDED) return "OCSP response required";

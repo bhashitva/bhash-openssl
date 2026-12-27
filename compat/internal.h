@@ -45,8 +45,9 @@ int64_t bhash_compat_slh_dsa_operation(int64_t profile, uintptr_t key, uintptr_t
                                       uintptr_t sig, uintptr_t context);
 int64_t bhash_compat_check_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
 int64_t bhash_compat_check_client_key(uintptr_t chain, int64_t count, uintptr_t key, int64_t length);
-int64_t bhash_compat_verify_peer(bhash_tls13 tls, uintptr_t file, uintptr_t directory,
-    int64_t required, uintptr_t capture, int64_t depth, uintptr_t error);
+int64_t bhash_compat_verify_chain(bhash_tls13 tls, uintptr_t file, uintptr_t directory,
+    int64_t required, uintptr_t callback, uintptr_t context, int64_t depth, uintptr_t error);
+int64_t bhash_compat_verify_cert(uintptr_t request, uintptr_t callback, uintptr_t context);
 int64_t bhash_compat_status_requested(bhash_tls13 tls);
 int64_t bhash_compat_staple(bhash_tls13 tls, uintptr_t file, uintptr_t directory, uintptr_t paths,
     int64_t count, uintptr_t response, int64_t length);
@@ -96,11 +97,38 @@ struct X509_crl_st {
 };
 struct x509_store_st {
     SSL_CTX *ctx;
+    char *file, *directory;
+    X509_VERIFY_PARAM param;
+    STACK_OF(X509) *roots;
     char *files[32];
     size_t file_count;
     X509_CRL *lists[32];
     size_t list_count;
 };
+
+struct x509_store_ctx_st {
+    X509_STORE *store;
+    SSL *ssl;
+    X509 *cert;
+    STACK_OF(X509) *untrusted, *chain;
+    X509_VERIFY_PARAM param;
+    X509_STORE_CTX_verify_cb callback;
+    int depth, error, used;
+};
+
+struct verification_path {
+    int64_t error, count, depth;
+    bhash_tls13_der_certificate entries[32];
+};
+
+struct crl_sources {
+    uintptr_t paths[32];
+    bhash_tls13_der_certificate lists[32];
+};
+void collect_crls(const X509_STORE *store, struct crl_sources *sources);
+
+int verify_path(X509_STORE_CTX *ctx, const struct verification_path *path);
+void clear_store(X509_STORE *store);
 #define COMPAT_HOST_FLAGS (X509_CHECK_FLAG_NO_WILDCARDS | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | \
                            X509_CHECK_FLAG_NEVER_CHECK_SUBJECT)
 struct evp_pkey_st {

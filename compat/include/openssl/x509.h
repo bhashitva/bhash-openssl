@@ -12,6 +12,11 @@ extern "C" {
 #define X509_V_OK 0
 #define X509_V_ERR_UNSPECIFIED 1
 #define X509_V_ERR_UNABLE_TO_GET_CRL 3
+#define X509_V_ERR_CERT_SIGNATURE_FAILURE 7
+#define X509_V_ERR_CERT_NOT_YET_VALID 9
+#define X509_V_ERR_CERT_HAS_EXPIRED 10
+#define X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY 20
+#define X509_V_ERR_CERT_CHAIN_TOO_LONG 22
 #define X509_V_ERR_CERT_REVOKED 23
 #define X509_V_ERR_APPLICATION_VERIFICATION 50
 #define X509_V_ERR_HOSTNAME_MISMATCH 62
@@ -22,6 +27,44 @@ extern "C" {
 #define X509_V_FLAG_CRL_CHECK_ALL 0x8
 #define X509_FILETYPE_PEM 1
 #define X509_FILETYPE_ASN1 2
+
+#ifndef STACK_OF
+#define STACK_OF(type) struct stack_st_##type
+#endif
+STACK_OF(X509);
+STACK_OF(X509) *sk_X509_new_null(void);
+int sk_X509_num(const STACK_OF(X509) *stack);
+X509 *sk_X509_value(const STACK_OF(X509) *stack, int index);
+int sk_X509_push(STACK_OF(X509) *stack, X509 *cert);
+void sk_X509_free(STACK_OF(X509) *stack);
+void sk_X509_pop_free(STACK_OF(X509) *stack, void (*release)(X509 *));
+STACK_OF(X509) *X509_chain_up_ref(STACK_OF(X509) *chain);
+
+typedef int (*X509_STORE_CTX_verify_cb)(int, X509_STORE_CTX *);
+X509_STORE *X509_STORE_new(void);
+void X509_STORE_free(X509_STORE *store);
+int X509_STORE_add_cert(X509_STORE *store, X509 *cert);
+int X509_STORE_load_locations(X509_STORE *store, const char *file, const char *directory);
+X509_STORE_CTX *X509_STORE_CTX_new(void);
+void X509_STORE_CTX_free(X509_STORE_CTX *ctx);
+void X509_STORE_CTX_cleanup(X509_STORE_CTX *ctx);
+int X509_STORE_CTX_init(X509_STORE_CTX *ctx, X509_STORE *store, X509 *cert, STACK_OF(X509) *untrusted);
+int X509_verify_cert(X509_STORE_CTX *ctx);
+void X509_STORE_CTX_set_verify_cb(X509_STORE_CTX *ctx, X509_STORE_CTX_verify_cb callback);
+X509_STORE_CTX_verify_cb X509_STORE_CTX_get_verify_cb(const X509_STORE_CTX *ctx);
+int X509_STORE_CTX_get_error(const X509_STORE_CTX *ctx);
+void X509_STORE_CTX_set_error(X509_STORE_CTX *ctx, int error);
+int X509_STORE_CTX_get_error_depth(const X509_STORE_CTX *ctx);
+X509 *X509_STORE_CTX_get_current_cert(const X509_STORE_CTX *ctx);
+X509 *X509_STORE_CTX_get0_current_issuer(const X509_STORE_CTX *ctx);
+X509 *X509_STORE_CTX_get0_cert(const X509_STORE_CTX *ctx);
+X509_STORE *X509_STORE_CTX_get0_store(const X509_STORE_CTX *ctx);
+X509_VERIFY_PARAM *X509_STORE_CTX_get0_param(const X509_STORE_CTX *ctx);
+STACK_OF(X509) *X509_STORE_CTX_get0_untrusted(const X509_STORE_CTX *ctx);
+STACK_OF(X509) *X509_STORE_CTX_get0_chain(const X509_STORE_CTX *ctx);
+#define X509_STORE_CTX_get_chain X509_STORE_CTX_get0_chain
+STACK_OF(X509) *X509_STORE_CTX_get1_chain(const X509_STORE_CTX *ctx);
+void *X509_STORE_CTX_get_ex_data(const X509_STORE_CTX *ctx, int index);
 
 X509 *d2i_X509(X509 **out, const unsigned char **data, long length);
 int i2d_X509(const X509 *cert, unsigned char **out);

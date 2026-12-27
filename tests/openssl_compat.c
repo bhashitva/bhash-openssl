@@ -200,6 +200,70 @@ static SSL *endpoint(int server, const char *expected_host, enum authentication 
     return ssl;
 }
 
+static int callback_depth, callback_error, callback_error_depth;
+static int reject_depth = -1;
+
+static int inspect_chain(int ok, X509_STORE_CTX *ctx) {
+    SSL *ssl = X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx());
+    STACK_OF(X509) *chain = X509_STORE_CTX_get0_chain(ctx);
+    int depth = X509_STORE_CTX_get_error_depth(ctx);
+    CHECK(ssl && X509_STORE_CTX_get0_store(ctx) && X509_STORE_CTX_get0_param(ctx));
+    CHECK(X509_STORE_CTX_get0_cert(ctx) == sk_X509_value(chain, 0));
+    CHECK(X509_STORE_CTX_get_current_cert(ctx) == sk_X509_value(chain, depth));
+    CHECK(X509_STORE_CTX_get0_untrusted(ctx) && X509_STORE_CTX_get_verify_cb(ctx) == inspect_chain);
+    CHECK(sk_X509_value(X509_STORE_CTX_get0_untrusted(ctx), 0) == X509_STORE_CTX_get0_cert(ctx));
+    if (!ok) {
+        callback_error = X509_STORE_CTX_get_error(ctx);
+        callback_error_depth = depth;
+        CHECK(callback_error != X509_V_OK);
+        return 0;
+    }
+    CHECK(X509_STORE_CTX_get_error(ctx) == X509_V_OK && depth == callback_depth--);
+    if (depth == reject_depth) {
+        X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
+        return 0;
+    }
+    return 1;
+}
+
+static void watch_chain(SSL *ssl, int reject) {
+    callback_depth = 2;
+    callback_error = 0;
+    callback_error_depth = -1;
+    reject_depth = reject;
+    SSL_set_verify(ssl, SSL_get_verify_mode(ssl), inspect_chain);
+    SSL_set_verify(ssl, SSL_get_verify_mode(ssl), NULL);
+    CHECK(SSL_get_verify_callback(ssl) == inspect_chain);
+}
+
+static void check_chain(SSL *ssl, int server, int includes_root) {
+    STACK_OF(X509) *sent = SSL_get_peer_cert_chain(ssl);
+    STACK_OF(X509) *verified = SSL_get0_verified_chain(ssl);
+    int sent_count = 2 - server + includes_root;
+    CHECK(callback_depth == -1 && !callback_error);
+    CHECK(sk_X509_num(verified) == 3 && sk_X509_num(sent) == sent_count);
+    CHECK(sk_X509_value(verified, 0) == SSL_get0_peer_certificate(ssl));
+    for (int i = 0; i < 2 - server; ++i)
+        CHECK(sk_X509_value(sent, i) == sk_X509_value(verified, i + server));
+    if (includes_root) {
+        unsigned char actual[EVP_MAX_MD_SIZE], expected[EVP_MAX_MD_SIZE];
+        unsigned int a, b;
+        CHECK(X509_digest(sk_X509_value(sent, sent_count - 1), EVP_sha256(), actual, &a));
+        CHECK(X509_digest(sk_X509_value(verified, 2), EVP_sha256(), expected, &b));
+        CHECK(a == b && !memcmp(actual, expected, a));
+    }
+    CHECK(!sk_X509_value(verified, -1) && !sk_X509_value(verified, 3));
+    unsigned char der[8192];
+    size_t length = load("compat-issuer.der", der, sizeof(der));
+    const unsigned char *cursor = der;
+    X509 *issuer = d2i_X509(NULL, &cursor, (long)length);
+    unsigned char *encoded = NULL;
+    CHECK(issuer && i2d_X509(sk_X509_value(verified, 1), &encoded) == (int)length);
+    CHECK(!memcmp(der, encoded, length));
+    OPENSSL_free(encoded);
+    X509_free(issuer);
+}
+
 static void negotiated(SSL *ssl, const char *fingerprint, const char *expected_protocol) {
     CHECK(SSL_is_init_finished(ssl));
     if (SSL_version(ssl) == TLS1_2_VERSION) {
@@ -256,6 +320,16 @@ static void mismatched_key(void) {
     SSL_CTX_free(ctx);
 }
 
+#ifdef BHASH_OPENSSL_SSL_H
+static int attempt_override(int ok, X509_STORE_CTX *ctx) {
+    if (!ok) {
+        callback_error = X509_STORE_CTX_get_error(ctx);
+        X509_STORE_CTX_set_error(ctx, X509_V_OK);
+    }
+    return 1;
+}
+#endif
+
 static void memory_test(enum authentication auth, int identity, enum outcome expected) {
     SSL *client = endpoint(0, expected == WRONG_HOST ? "wrong.example.test" : host,
                            identity ? REQUIRED : SERVER_ONLY, "compat-ca.pem");
@@ -267,6 +341,13 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
         SSL_set_verify_depth(server, 0);
         CHECK(SSL_get_verify_depth(server) == 0);
     }
+    if (expected == UNTRUSTED_CLIENT) watch_chain(server, -1);
+#ifdef BHASH_OPENSSL_SSL_H
+    if (expected == WRONG_HOST) {
+        callback_error = 0;
+        SSL_set_verify(client, SSL_VERIFY_NONE, attempt_override);
+    }
+#endif
     SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     int connected = 0, accepted = 0;
@@ -274,6 +355,10 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
         int result = SSL_connect(client);
         if (expected == WRONG_HOST && SSL_get_error(client, result) == SSL_ERROR_SSL) {
             CHECK(SSL_get_verify_result(client) != X509_V_OK && ERR_get_error());
+#ifdef BHASH_OPENSSL_SSL_H
+            CHECK(callback_error == X509_V_ERR_HOSTNAME_MISMATCH);
+            CHECK(SSL_get_verify_result(client) == X509_V_ERR_HOSTNAME_MISMATCH);
+#endif
             ERR_clear_error();
             SSL_free(client);
             SSL_free(server);
@@ -286,7 +371,10 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
         if ((expected == MISSING_CLIENT || expected == UNTRUSTED_CLIENT || expected == DEPTH_EXCEEDED) &&
             SSL_get_error(server, result) == SSL_ERROR_SSL) {
             CHECK(!SSL_is_init_finished(server) && !SSL_get0_peer_certificate(server) && ERR_get_error());
-            if (expected == UNTRUSTED_CLIENT) CHECK(SSL_get_verify_result(server) != X509_V_OK);
+            if (expected == UNTRUSTED_CLIENT) {
+                CHECK(SSL_get_verify_result(server) == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY);
+                CHECK(callback_error == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY && callback_error_depth == 1);
+            }
             ERR_clear_error();
             SSL_free(client);
             SSL_free(server);
@@ -486,11 +574,19 @@ static void exchange(SSL *ssl, int fd, int server, const char *protocol, const c
 }
 
 static void network_test(int port) {
+    // Both Windows peers use tls-chain.pem. Linux sends compat-issuer.pem.
+#ifdef _WIN32
+    const int includes_root = 1;
+#else
+    const int includes_root = 0;
+#endif
     int fd = open_loopback(port);
     CHECK(fd >= 0);
     if (port) {
         SSL *client = endpoint(0, host, REQUIRED, "compat-ca.pem");
+        watch_chain(client, -1);
         exchange(client, fd, 0, "http/1.1", "compat.sha256");
+        check_chain(client, 0, includes_root);
         SSL_free(client);
         puts("OpenSSL compatibility mTLS client passed");
     } else {
@@ -506,7 +602,9 @@ static void network_test(int port) {
             int socket = accept_loopback(fd);
             SSL *server = SSL_new(listener);
             CHECK(server);
+            if (protocols[i]) watch_chain(server, -1);
             exchange(server, socket, 1, protocols[i], "compat-client.sha256");
+            if (protocols[i]) check_chain(server, 1, includes_root);
             const char *name = SSL_get_servername(server, TLSEXT_NAMETYPE_host_name);
             CHECK(names[i] ? name && !strcmp(name, names[i]) : !name);
             CHECK(SSL_get_SSL_CTX(server) == (i == 1 ? site : listener));
@@ -521,10 +619,91 @@ static void network_test(int port) {
     close_loopback(fd);
 }
 
+static void callback_test(int reject) {
+    SSL_CTX *ctx = make_context(0, REQUIRED, "compat-ca.pem");
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, inspect_chain);
+    CHECK(SSL_CTX_get_verify_callback(ctx) == inspect_chain);
+    SSL *client = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    CHECK(client && SSL_get_verify_callback(client) == inspect_chain && SSL_set1_host(client, host));
+    SSL *server = endpoint(1, NULL, REQUIRED, "compat-ca.pem");
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    callback_depth = 2;
+    callback_error = 0;
+    reject_depth = reject;
+    for (int i = 0; i < 16 && !SSL_is_init_finished(server); i++) {
+        int result = SSL_connect(client);
+        if (reject >= 0 && SSL_get_error(client, result) == SSL_ERROR_SSL) {
+            CHECK(SSL_get_verify_result(client) == X509_V_ERR_APPLICATION_VERIFICATION);
+            CHECK(callback_depth == reject - 1 && !SSL_is_init_finished(client));
+            ERR_clear_error();
+            SSL_free(client);
+            SSL_free(server);
+            return;
+        }
+        CHECK(result == 1 || wants_io(client, result));
+        copy_wire(client, server);
+        result = SSL_accept(server);
+        CHECK(result == 1 || wants_io(server, result));
+        copy_wire(server, client);
+    }
+    CHECK(reject < 0 && SSL_is_init_finished(client) && SSL_is_init_finished(server));
+    check_chain(client, 0, 0);
+    STACK_OF(X509) *retained = X509_chain_up_ref(SSL_get0_verified_chain(client));
+    SSL_free(client);
+    SSL_free(server);
+    CHECK(sk_X509_num(retained) == 3 && X509_get_subject_name(sk_X509_value(retained, 2)));
+    sk_X509_pop_free(retained, X509_free);
+}
+
+static X509 *fixture_cert(const char *file, int damaged) {
+    unsigned char data[8192];
+    size_t length = load(file, data, sizeof(data));
+    if (damaged) data[length - 1] ^= 1;
+    const unsigned char *cursor = data;
+    X509 *cert = d2i_X509(NULL, &cursor, (long)length);
+    CHECK(cert && cursor == data + length);
+    return cert;
+}
+
+static void offline_test(int damaged, int revoked) {
+    X509_STORE *store = X509_STORE_new();
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    STACK_OF(X509) *untrusted = sk_X509_new_null();
+    X509 *leaf = fixture_cert("compat-leaf.der", 0);
+    CHECK(store && ctx && untrusted && X509_STORE_load_file(store, "compat-ca.pem"));
+    if (revoked) {
+        CHECK(X509_STORE_load_file(store, "compat-server-revoked.crl"));
+        CHECK(X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK));
+    }
+    CHECK(sk_X509_push(untrusted, fixture_cert("compat-issuer.der", damaged)));
+    CHECK(X509_STORE_CTX_init(ctx, store, leaf, untrusted));
+    CHECK(X509_STORE_CTX_get0_cert(ctx) == leaf && X509_STORE_CTX_get0_untrusted(ctx) == untrusted);
+    CHECK(!X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx()));
+    CHECK(X509_VERIFY_PARAM_set1_host(X509_STORE_CTX_get0_param(ctx), host, 0));
+    CHECK(X509_verify_cert(ctx) == !(damaged || revoked));
+    int error = damaged ? X509_V_ERR_CERT_SIGNATURE_FAILURE : revoked ? X509_V_ERR_CERT_REVOKED : X509_V_OK;
+    CHECK(X509_STORE_CTX_get_error(ctx) == error);
+    if (damaged) {
+        CHECK(X509_STORE_CTX_get_error_depth(ctx) == 1);
+        CHECK(X509_STORE_CTX_get_current_cert(ctx) == sk_X509_value(untrusted, 0));
+    }
+    STACK_OF(X509) *verified = X509_STORE_CTX_get1_chain(ctx);
+    X509_STORE_CTX_free(ctx);
+    X509_STORE_free(store);
+    X509_free(leaf);
+    sk_X509_pop_free(untrusted, X509_free);
+    CHECK(sk_X509_num(verified) >= 2 && X509_get_issuer_name(sk_X509_value(verified, 0)));
+    sk_X509_pop_free(verified, X509_free);
+    ERR_clear_error();
+}
+
 static void revocation_pair(SSL_CTX *client_ctx, SSL_CTX *server_ctx, int reject_server, long expected) {
     SSL *client = SSL_new(client_ctx);
     SSL *server = SSL_new(server_ctx);
     CHECK(client && server && SSL_set1_host(client, host));
+    if (expected == X509_V_ERR_CERT_REVOKED) watch_chain(reject_server ? server : client, -1);
     SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     int connected = 0, accepted = 0;
@@ -532,6 +711,7 @@ static void revocation_pair(SSL_CTX *client_ctx, SSL_CTX *server_ctx, int reject
         int result = SSL_connect(client);
         if (!reject_server && expected && SSL_get_error(client, result) == SSL_ERROR_SSL) {
             CHECK(SSL_get_verify_result(client) == expected && ERR_get_error());
+            if (expected == X509_V_ERR_CERT_REVOKED) CHECK(callback_error == expected && callback_error_depth == 0);
             CHECK(!SSL_is_init_finished(client));
             ERR_clear_error();
             SSL_free(client);
@@ -544,6 +724,7 @@ static void revocation_pair(SSL_CTX *client_ctx, SSL_CTX *server_ctx, int reject
         result = SSL_accept(server);
         if (reject_server && expected && SSL_get_error(server, result) == SSL_ERROR_SSL) {
             CHECK(SSL_get_verify_result(server) == expected && ERR_get_error());
+            if (expected == X509_V_ERR_CERT_REVOKED) CHECK(callback_error == expected && callback_error_depth == 0);
             CHECK(!SSL_is_init_finished(server));
             ERR_clear_error();
             SSL_free(client);
@@ -691,12 +872,14 @@ static void network12(int port, int rsa) {
 static void memory12(int rsa, int wrong_host) {
     SSL *client = endpoint12(0, rsa, wrong_host ? "wrong.example.test" : rsa ? alternate : host);
     SSL *server = endpoint12(1, rsa, NULL);
+    if (!rsa) watch_chain(client, -1);
     SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     for (int i = 0; i < 16 && !SSL_is_init_finished(client); i++) {
         int result = SSL_connect(client);
         if (wrong_host && result < 0 && SSL_get_error(client, result) == SSL_ERROR_SSL) {
             CHECK(SSL_get_verify_result(client) != X509_V_OK && !SSL_get0_peer_certificate(client));
+            CHECK(callback_error == X509_V_ERR_HOSTNAME_MISMATCH && callback_error_depth == 0);
             ERR_clear_error();
             SSL_free(client);
             SSL_free(server);
@@ -709,6 +892,7 @@ static void memory12(int rsa, int wrong_host) {
         copy_wire(server, client);
     }
     CHECK(!wrong_host && SSL_version(client) == TLS1_2_VERSION && SSL_version(server) == TLS1_2_VERSION);
+    if (!rsa) check_chain(client, 0, 0);
     negotiated(client, "compat.sha256", "http/1.1");
     negotiated(server, NULL, "http/1.1");
     CHECK(SSL_write(client, "hello", 5) == 5);
@@ -1014,6 +1198,7 @@ static void session_memory_test(const char *suite, int alpn) {
     for (size_t i = 0; i < n; i++) CHECK(buffer[i] == 42);
     copy_wire(server, client);
     CHECK(SSL_connect(client) == 1 && SSL_session_reused(client));
+    CHECK(SSL_get0_peer_certificate(client) && !SSL_get_peer_cert_chain(client) && !SSL_get0_verified_chain(client));
     copy_wire(client, server);
     CHECK(SSL_read_early_data(server, buffer, sizeof(buffer), &n) == SSL_READ_EARLY_DATA_FINISH);
     CHECK(SSL_accept(server) == 1 && SSL_session_reused(server));
@@ -1179,6 +1364,12 @@ int main(int argc, char **argv) {
 #endif
         puts("TLS 1.2 memory BIO, hostname verification and shutdown tests passed");
         san_checks();
+        callback_test(-1);
+        callback_test(1);
+        offline_test(0, 0);
+        offline_test(1, 0);
+        offline_test(0, 1);
+        puts("Peer chains, verification callbacks and offline X509_STORE_CTX checks passed");
         revocation_tests();
 #ifdef BHASH_OPENSSL_SSL_H
         strict_status_tests();

@@ -47,7 +47,6 @@ struct ssl_ctx_st {
     int (*status_cb)(SSL *, void *);
     void *status_arg;
     struct response_files staples, offline;
-    char *file, *directory;
     X509 *certs[32];
     size_t count;
     EVP_PKEY *key;
@@ -95,10 +94,8 @@ struct ssl_st {
     unsigned int selected_size;
     uintptr_t tls;
     int version;
-    struct {
-        uint64_t length;
-        unsigned char data[32768];
-    } *capture;
+    STACK_OF(X509) *peer_chain, *verified;
+    int verifying;
     X509 *peer;
     const SSL_CIPHER *cipher;
     int error, failed, sent;
@@ -143,12 +140,9 @@ void SSL_CTX_free(SSL_CTX *ctx) {
     bhash_tls13_server_sessions_free(ctx->cache);
     clear_chain(ctx);
     EVP_PKEY_free(ctx->key);
-    free(ctx->file);
-    free(ctx->directory);
+    clear_store(&ctx->store);
     clear_files(&ctx->staples);
     clear_files(&ctx->offline);
-    while (ctx->store.file_count) free(ctx->store.files[--ctx->store.file_count]);
-    while (ctx->store.list_count) X509_CRL_free(ctx->store.lists[--ctx->store.list_count]);
     free(ctx);
 }
 
@@ -263,6 +257,8 @@ void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback) {
     }
 }
 
+SSL_verify_cb SSL_CTX_get_verify_callback(const SSL_CTX *ctx) { return ctx ? ctx->verify.callback : NULL; }
+
 int SSL_CTX_get_verify_mode(const SSL_CTX *ctx) { return ctx ? ctx->verify.mode : SSL_VERIFY_NONE; }
 
 void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth) {
@@ -277,6 +273,8 @@ void SSL_set_verify(SSL *ssl, int mode, SSL_verify_cb callback) {
         if (callback) ssl->verify.callback = callback;
     }
 }
+
+SSL_verify_cb SSL_get_verify_callback(const SSL *ssl) { return ssl ? ssl->verify.callback : NULL; }
 
 int SSL_get_verify_mode(const SSL *ssl) { return ssl ? ssl->verify.mode : SSL_VERIFY_NONE; }
 
@@ -294,8 +292,8 @@ static char *copy_string(const char *text) {
     return copy;
 }
 
-static int set_trust(SSL_CTX *ctx, const char *file, const char *directory) {
-    if (!ctx || !bhash_compat_trust((uintptr_t)file, (uintptr_t)directory))
+static int set_trust(X509_STORE *store, const char *file, const char *directory) {
+    if (!store || !bhash_compat_trust((uintptr_t)file, (uintptr_t)directory))
         return compat_error(BAD_TRUST);
     char *f = copy_string(file), *d = copy_string(directory);
     if ((file && !f) || (directory && !d)) {
@@ -303,19 +301,23 @@ static int set_trust(SSL_CTX *ctx, const char *file, const char *directory) {
         free(d);
         return compat_error(NO_MEMORY);
     }
-    free(ctx->file);
-    free(ctx->directory);
-    ctx->file = f;
-    ctx->directory = d;
-    ctx->trust_generation++;
+    free(store->file);
+    free(store->directory);
+    store->file = f;
+    store->directory = d;
+    if (store->ctx) store->ctx->trust_generation++;
     return 1;
 }
 
 int SSL_CTX_load_verify_locations(SSL_CTX *ctx, const char *file, const char *directory) {
-    return (file || directory) ? set_trust(ctx, file, directory) : compat_error(BAD_ARGUMENT);
+    return ctx && X509_STORE_load_locations(&ctx->store, file, directory);
 }
 
-int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx) { return set_trust(ctx, NULL, NULL); }
+int X509_STORE_load_locations(X509_STORE *store, const char *file, const char *directory) {
+    return (file || directory) ? set_trust(store, file, directory) : compat_error(BAD_ARGUMENT);
+}
+
+int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx) { return ctx && set_trust(&ctx->store, NULL, NULL); }
 
 X509_STORE *SSL_CTX_get_cert_store(const SSL_CTX *ctx) {
     return ctx ? (X509_STORE *)&ctx->store : NULL;
@@ -341,7 +343,7 @@ unsigned long X509_VERIFY_PARAM_get_flags(const X509_VERIFY_PARAM *param) {
 }
 
 int X509_STORE_set_flags(X509_STORE *store, unsigned long flags) {
-    return store && X509_VERIFY_PARAM_set_flags(&store->ctx->param, flags);
+    return store && X509_VERIFY_PARAM_set_flags(store->ctx ? &store->ctx->param : &store->param, flags);
 }
 
 int X509_STORE_add_crl(X509_STORE *store, X509_CRL *crl) {
@@ -354,7 +356,7 @@ int X509_STORE_add_crl(X509_STORE *store, X509_CRL *crl) {
 int X509_STORE_load_file(X509_STORE *store, const char *path) {
     if (!store || !path || !*path || store->file_count == 32) return compat_error(BAD_ARGUMENT);
     if (!bhash_compat_crls(0, (uintptr_t)path, 0, 0, 0, 0, 0))
-        return set_trust(store->ctx, path, store->ctx->directory);
+        return set_trust(store, path, store->directory);
     char *copy = copy_string(path);
     if (!copy) return compat_error(NO_MEMORY);
     store->files[store->file_count++] = copy;
@@ -654,7 +656,7 @@ static int staple_site(SSL *ssl) {
     if (!ssl->response && !ctx->staples.count) return 1;
     uintptr_t paths[32];
     for (size_t i = 0; i < ctx->staples.count; i++) paths[i] = (uintptr_t)ctx->staples.paths[i];
-    return (int)bhash_compat_staple(ssl->tls, (uintptr_t)ctx->file, (uintptr_t)ctx->directory,
+    return (int)bhash_compat_staple(ssl->tls, (uintptr_t)ctx->store.file, (uintptr_t)ctx->store.directory,
         (uintptr_t)paths, ssl->response ? 1 : ctx->staples.count,
         (uintptr_t)ssl->response, ssl->response_length);
 }
@@ -762,7 +764,8 @@ void SSL_free(SSL *ssl) {
     SSL_CTX_free(ssl->initial_ctx);
     X509_free(ssl->peer);
     OPENSSL_free(ssl->response);
-    free(ssl->capture);
+    sk_X509_pop_free(ssl->peer_chain, X509_free);
+    sk_X509_pop_free(ssl->verified, X509_free);
     free(ssl->sni);
     free(ssl);
 }
@@ -844,15 +847,10 @@ static int set_revocation(SSL *ssl) {
     X509_STORE *store = &ctx->store;
     unsigned long flags = ssl->param.verify_flags;
     if (flags & X509_V_FLAG_CRL_CHECK) {
-        uintptr_t paths[32];
-        bhash_tls13_der_certificate lists[32];
-        for (size_t i = 0; i < store->file_count; i++) paths[i] = (uintptr_t)store->files[i];
-        for (size_t i = 0; i < store->list_count; i++) {
-            X509_CRL *crl = store->lists[i];
-            lists[i] = (bhash_tls13_der_certificate){(uintptr_t)crl->der, crl->length};
-        }
-        if (!bhash_compat_crls(ssl->tls, (uintptr_t)ctx->file, (uintptr_t)paths, store->file_count,
-                               (uintptr_t)lists, store->list_count, !(flags & X509_V_FLAG_CRL_CHECK_ALL))) {
+        struct crl_sources sources;
+        collect_crls(store, &sources);
+        if (!bhash_compat_crls(ssl->tls, (uintptr_t)store->file, (uintptr_t)sources.paths, store->file_count,
+                               (uintptr_t)sources.lists, store->list_count, !(flags & X509_V_FLAG_CRL_CHECK_ALL))) {
             ssl->verify_error = X509_V_ERR_UNABLE_TO_GET_CRL;
             return compat_error(BAD_REVOCATION);
         }
@@ -1043,6 +1041,8 @@ static int64_t step(SSL *ssl) {
     return result;
 }
 
+static int64_t verify_peer(uintptr_t context, const void *wire, int64_t length, const void *report);
+
 static int start(SSL *ssl) {
     SSL_CTX *ctx = ssl->ctx;
     X509_VERIFY_PARAM *param = &ssl->param;
@@ -1056,14 +1056,11 @@ static int start(SSL *ssl) {
          ssl->status_mode || ctx->offline.count || ctx->staples.count || ctx->status_cb ||
          (ssl->role == SERVER && mode) || (ssl->role == CLIENT && ctx->key))) return 0;
     int flags = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT | SSL_VERIFY_CLIENT_ONCE;
-    if (!ssl->input || !ssl->output || ssl->verify.callback || ssl->role == UNSET ||
+    if (!ssl->input || !ssl->output || ssl->role == UNSET ||
         (mode & ~flags) || (mode && !(mode & SSL_VERIFY_PEER)) || ssl->verify.depth < -1 ||
         (ctx->method->role != UNSET && ctx->method->role != ssl->role)) return 0;
     if (ssl->session) return ssl->role == CLIENT && resume_client(ssl);
-    if (ssl->role == CLIENT || (mode & SSL_VERIFY_PEER)) {
-        ssl->capture = calloc(1, sizeof(*ssl->capture));
-        if (!ssl->capture) return 0;
-    }
+
     if (ssl->role == CLIENT) {
         if ((!param->host[0] && !param->ip_length) || (param->flags & ~COMPAT_HOST_FLAGS) ||
             (ctx->key != NULL) != (ctx->count != 0)) return 0;
@@ -1079,7 +1076,7 @@ static int start(SSL *ssl) {
             ssl->sni ? (uintptr_t)ssl->sni : UINTPTR_MAX,
             (uintptr_t)cipher, 0
         };
-        ssl->tls = bhash_compat_client((uintptr_t)ctx->file, (uintptr_t)ctx->directory,
+        ssl->tls = bhash_compat_client((uintptr_t)ctx->store.file, (uintptr_t)ctx->store.directory,
             (uintptr_t)reference, ssl->input->native, ssl->output->native,
             ssl->alpn.length ? (uintptr_t)ssl->alpn.list : 0, ssl->alpn.length, (uintptr_t)presentation);
         if (ssl->tls && ctx->key) {
@@ -1097,16 +1094,16 @@ static int start(SSL *ssl) {
         if (ssl->tls && !enable_tickets(ssl)) return 0;
     }
     if (!ssl->tls) return 0;
-    if (!ssl->capture) return !ctx->offline.count && !(param->verify_flags & X509_V_FLAG_CRL_CHECK);
-    if (!bhash_compat_verify_peer(ssl->tls, (uintptr_t)ctx->file, (uintptr_t)ctx->directory,
-        mode & SSL_VERIFY_FAIL_IF_NO_PEER_CERT, (uintptr_t)ssl->capture, ssl->verify.depth,
+    if (ssl->role == SERVER && !(mode & SSL_VERIFY_PEER)) return !ctx->offline.count && !(param->verify_flags & X509_V_FLAG_CRL_CHECK);
+    if (!bhash_compat_verify_chain(ssl->tls, (uintptr_t)ctx->store.file, (uintptr_t)ctx->store.directory,
+        mode & SSL_VERIFY_FAIL_IF_NO_PEER_CERT, (uintptr_t)verify_peer, (uintptr_t)ssl, ssl->verify.depth,
         (uintptr_t)&ssl->verify_error)) return 0;
     return set_revocation(ssl);
 }
 
 // The core has validated the complete Certificate list. Expose a private
 // copy of its first status_request payload for the OpenSSL leaf accessor.
-static int receive_status(SSL *ssl, const unsigned char *extensions, size_t available) {
+static int save_status(SSL *ssl, const unsigned char *extensions, size_t available) {
     if (available < 2) return 0;
     size_t length = (size_t)extensions[0] << 8 | extensions[1];
     if (length > available - 2) return 0;
@@ -1117,6 +1114,10 @@ static int receive_status(SSL *ssl, const unsigned char *extensions, size_t avai
         if (!ssl->response) return 0;
         memcpy(ssl->response, extensions + 10, (size_t)ssl->response_length);
     }
+    return 1;
+}
+
+static int receive_status(SSL *ssl) {
     if (ssl->ctx->status_cb) {
         ssl->status_active = 1;
         int ok = ssl->ctx->status_cb(ssl, ssl->ctx->status_arg);
@@ -1126,6 +1127,81 @@ static int receive_status(SSL *ssl, const unsigned char *extensions, size_t avai
             return 0;
         }
     }
+    return 1;
+}
+
+// CertificateEntry records carry a three-byte DER length and a two-byte
+// extension length. The TLS 1.2 reader supplies empty extensions.
+static int decode_peer(SSL *ssl, const unsigned char *wire, size_t length) {
+    ssl->peer_chain = sk_X509_new_null();
+    if (!ssl->peer_chain) return 0;
+    while (length) {
+        if (length < 5 || sk_X509_num(ssl->peer_chain) >= 32) return 0;
+        size_t size = (size_t)wire[0] << 16 | (size_t)wire[1] << 8 | wire[2];
+        if (!size || size > length - 5) return 0;
+        const unsigned char *cursor = wire + 3;
+        X509 *cert = d2i_X509(NULL, &cursor, (long)size);
+        if (!cert || cursor != wire + 3 + size) {
+            X509_free(cert);
+            return 0;
+        }
+        length -= size + 3;
+        size_t extensions = (size_t)cursor[0] << 8 | cursor[1];
+        if (extensions > length - 2) {
+            X509_free(cert);
+            return 0;
+        }
+        if (!ssl->peer) {
+            ssl->peer = cert;
+            if (ssl->role == CLIENT && ssl->status_mode && !save_status(ssl, cursor, length)) return 0;
+            if (ssl->role == CLIENT) X509_up_ref(cert);
+        }
+        if (ssl->role == CLIENT || cert != ssl->peer) {
+            if (!sk_X509_push(ssl->peer_chain, cert)) {
+                X509_free(cert);
+                return 0;
+            }
+        }
+        wire = cursor + extensions + 2;
+        length -= extensions + 2;
+    }
+    return ssl->peer != NULL;
+}
+
+static int64_t verify_peer(uintptr_t context, const void *wire, int64_t length, const void *report) {
+    SSL *ssl = (SSL *)context;
+    if (!wire || length <= 0 || length > 32768 || ssl->peer_chain ||
+        !decode_peer(ssl, wire, (size_t)length)) return 0;
+    X509_STORE_CTX ctx = {
+        .store = &ssl->initial_ctx->store, .ssl = ssl, .cert = ssl->peer,
+        .untrusted = ssl->peer_chain, .param = ssl->param, .callback = ssl->verify.callback,
+        .error = ssl->verify_error ? (int)ssl->verify_error : X509_V_ERR_UNSPECIFIED
+    };
+    // The verifier sees the complete input list even on a server, where
+    // SSL_get_peer_cert_chain omits the leaf.
+    if (ssl->role == SERVER && ctx.callback) {
+        ctx.untrusted = sk_X509_new_null();
+        if (!sk_X509_push(ctx.untrusted, ssl->peer)) {
+            sk_X509_free(ctx.untrusted);
+            return 0;
+        }
+        for (int i = 0; i < sk_X509_num(ssl->peer_chain); ++i) {
+            if (!sk_X509_push(ctx.untrusted, sk_X509_value(ssl->peer_chain, i))) {
+                sk_X509_free(ctx.untrusted);
+                return 0;
+            }
+        }
+    }
+    ssl->verifying = 1;
+    int accepted = verify_path(&ctx, report);
+    ssl->verifying = 0;
+    if (ctx.untrusted != ssl->peer_chain) sk_X509_free(ctx.untrusted);
+    ssl->verify_error = (uint64_t)ctx.error;
+    if (!accepted) {
+        sk_X509_pop_free(ctx.chain, X509_free);
+        return 0;
+    }
+    ssl->verified = ctx.chain;
     return 1;
 }
 
@@ -1141,18 +1217,8 @@ static int finish(SSL *ssl) {
     if (!bhash_compat_tls_info(ssl->tls, (uintptr_t)info)) return 0;
     if (ssl->version == TLS1_2_VERSION) info[0] = (uint64_t)bhash_tls12_get_cipher(ssl->tls);
     if (!read_protocol(ssl)) return 0;
-    if (ssl->capture && ssl->capture->length) {
-        const unsigned char *p = ssl->capture->data;
-        size_t n = (size_t)p[0] << 16 | (size_t)p[1] << 8 | p[2];
-        if (ssl->capture->length > sizeof(ssl->capture->data) || n + 3 > ssl->capture->length) return 0;
-        p += 3;
-        ssl->peer = d2i_X509(NULL, &p, (long)n);
-        if (!ssl->peer || ssl->peer->length != n) return 0;
-        if (ssl->role == CLIENT && ssl->status_mode && !receive_status(ssl, p, ssl->capture->length - n - 3)) {
-            X509_free(ssl->peer);
-            ssl->peer = NULL;
-            return 0;
-        }
+    if (ssl->peer) {
+        if (ssl->role == CLIENT && ssl->status_mode && !receive_status(ssl)) return 0;
     } else if (ssl->role == CLIENT && ssl->session) {
         if (!X509_up_ref(ssl->session->peer)) return 0;
         ssl->peer = ssl->session->peer;
@@ -1160,8 +1226,6 @@ static int finish(SSL *ssl) {
     } else if (ssl->role == CLIENT || (ssl->verify.mode & SSL_VERIFY_FAIL_IF_NO_PEER_CERT)) {
         return 0;
     }
-    free(ssl->capture);
-    ssl->capture = NULL;
     for (size_t i = 0; i < sizeof(suites) / sizeof(suites[0]); i++) {
         if (info[0] == (uint64_t)suites[i].id) {
             ssl->cipher = &suites[i];
@@ -1223,7 +1287,7 @@ int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
     if (!ssl || ssl->failed) return SSL_READ_EARLY_DATA_ERROR;
     SSL_set_accept_state(ssl);
     if (!buf || !length || !readbytes || ssl->role != SERVER || ssl->early_finished ||
-        (ssl->tls && !ssl->early_read) || ssl->selecting || ssl->status_active) {
+        (ssl->tls && !ssl->early_read) || ssl->selecting || ssl->status_active || ssl->verifying) {
         fail(ssl, BAD_ARGUMENT);
         return SSL_READ_EARLY_DATA_ERROR;
     }
@@ -1268,7 +1332,7 @@ int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
 }
 
 int SSL_do_handshake(SSL *ssl) {
-    if (!ssl || ssl->failed || ssl->selecting || ssl->status_active) return -1;
+    if (!ssl || ssl->failed || ssl->selecting || ssl->status_active || ssl->verifying) return -1;
     if ((ssl->early_read && !ssl->early_finished) || (ssl->early_write && ssl->write_data))
         return fail(ssl, BAD_CONFIGURATION);
     ssl->early_write = 0;
@@ -1394,7 +1458,19 @@ long SSL_get_verify_result(const SSL *ssl) {
     return SSL_is_init_finished(ssl) ? X509_V_OK : X509_V_ERR_UNSPECIFIED;
 }
 
-X509 *SSL_get0_peer_certificate(const SSL *ssl) { return ssl ? ssl->peer : NULL; }
+static int peer_available(const SSL *ssl) {
+    return ssl && (ssl->verifying || ssl->status_active || SSL_is_init_finished(ssl));
+}
+
+STACK_OF(X509) *SSL_get_peer_cert_chain(const SSL *ssl) {
+    return peer_available(ssl) ? ssl->peer_chain : NULL;
+}
+
+STACK_OF(X509) *SSL_get0_verified_chain(const SSL *ssl) {
+    return peer_available(ssl) ? ssl->verified : NULL;
+}
+
+X509 *SSL_get0_peer_certificate(const SSL *ssl) { return peer_available(ssl) ? ssl->peer : NULL; }
 X509 *SSL_get1_peer_certificate(const SSL *ssl) {
     X509 *cert = SSL_get0_peer_certificate(ssl);
     return X509_up_ref(cert) ? cert : NULL;
