@@ -313,15 +313,20 @@ int main(int argc, char **argv) {
     }
     if (!post_auth) {
 #if defined(BHASH_OPENSSL_SSL_H) && !defined(BHASH_REFERENCE)
-        if (server) CHECK(lookup_count == 1);
+        if (server) CHECK(lookup_count == 1 && remove_count == 1);
 #else
         if (server) CHECK(!lookup_count);
 #endif
         CHECK(new_count >= 2);
         if (!server) {
             // An external client cache may explicitly add and remove a retained ticket.
-            CHECK(!remove_count && SSL_CTX_add_session(ctx, saved));
-            CHECK(SSL_CTX_remove_session(ctx, saved) && remove_count == 1);
+            int before = remove_count;
+#if defined(BHASH_OPENSSL_SSL_H) && !defined(BHASH_REFERENCE)
+            CHECK(before == 1);
+#endif
+            CHECK(SSL_SESSION_is_resumable(saved));
+            CHECK(SSL_CTX_add_session(ctx, saved));
+            CHECK(SSL_CTX_remove_session(ctx, saved) && remove_count == before + 1);
             CHECK(!SSL_SESSION_is_resumable(saved));
         }
         SSL_SESSION_free(saved);

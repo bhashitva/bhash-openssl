@@ -1035,20 +1035,31 @@ int SSL_CTX_add_session(SSL_CTX *ctx, SSL_SESSION *session) {
     return 1;
 }
 
-int SSL_CTX_remove_session(SSL_CTX *ctx, SSL_SESSION *session) {
-    if (!ctx || !session || session->scope != ctx->scope) return 0;
+enum retirement { ALREADY_USED, EXTERNAL_SESSION, CACHED_SESSION };
+
+static enum retirement retire_session(SSL_CTX *ctx, SSL_SESSION *session) {
+    if (!ctx || !session || session->scope != ctx->scope) return ALREADY_USED;
     lock_cache(ctx);
+    if (atomic_exchange(&session->used, 1)) {
+        unlock_cache(ctx);
+        return ALREADY_USED;
+    }
     for (unsigned i = 0; i < CACHE_CAPACITY; i++) {
         if (ctx->cache[i] != session) continue;
         ctx->cache[i] = NULL;
-        atomic_store(&session->used, 1);
         atomic_fetch_sub(&ctx->cached, 1);
         unlock_cache(ctx);
         removed_session(ctx, session);
-        return 1;
+        return CACHED_SESSION;
     }
     unlock_cache(ctx);
-    return 0;
+    // An external cache still needs to discard its copy after successful resumption.
+    if (ctx->remove_cb) ctx->remove_cb(ctx, session);
+    return EXTERNAL_SESSION;
+}
+
+int SSL_CTX_remove_session(SSL_CTX *ctx, SSL_SESSION *session) {
+    return retire_session(ctx, session) == CACHED_SESSION;
 }
 
 void SSL_CTX_flush_sessions_ex(SSL_CTX *ctx, time_t when) {
@@ -1214,9 +1225,8 @@ static int64_t on_session(uintptr_t context, const void *data, int64_t event, co
     }
     if (event == CONSUME_TICKET) {
         SSL_SESSION *session = ssl->lookup;
-        if (!session || data != session->record || atomic_exchange(&session->used, 1)) return 0;
-        SSL_CTX_remove_session(ssl->initial_ctx, session);
-        return 1;
+        if (!session || data != session->record) return 0;
+        return retire_session(ssl->initial_ctx, session) != ALREADY_USED;
     }
     const struct session_info *info = metadata;
     SSL_SESSION *session = calloc(1, sizeof(*session) + info->record_size);
@@ -1268,8 +1278,7 @@ static int resume_client(SSL *ssl) {
     int allowed = !ctx->group_count && session->group == BHASH_TLS13_X25519;
     for (int i = 0; i < ctx->group_count; i++)
         if (ctx->groups[i] == session->group) allowed = 1;
-    if (!allowed || atomic_exchange(&session->used, 1)) return 0;
-    SSL_CTX_remove_session(ctx, session);
+    if (!allowed || retire_session(ctx, session) == ALREADY_USED) return 0;
     ssl->tls = bhash_compat_resume(session->ticket, ssl->input->native, ssl->output->native,
                                    ssl->early_write ? BHASH_TLS13_CLIENT_EARLY_DATA : 0);
     return ssl->tls != 0;

@@ -291,9 +291,9 @@ to retain your own. Use `SSL_SESS_CACHE_NO_INTERNAL` with the server mode
 for external storage. The returned session must belong to the same context.
 The server still validates the ticket scope and binder before consuming it.
 
-`SSL_CTX_sess_set_remove_cb` reports removal from the internal cache, including
-single-use consumption, expiration, eviction, explicit removal and context
-destruction. The callback receives a borrowed reference. Use
+`SSL_CTX_sess_set_remove_cb` reports single-use consumption for internal and
+external tickets. It also reports expiration, eviction, explicit removal and
+context destruction for cached entries. The callback receives a borrowed reference. Use
 `SSL_CTX_remove_session` for one entry or `SSL_CTX_flush_sessions(ctx, 0)`
 to clear all entries.
 
