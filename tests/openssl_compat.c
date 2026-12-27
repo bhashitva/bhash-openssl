@@ -211,6 +211,7 @@ static int inspect_chain(int ok, X509_STORE_CTX *ctx) {
     CHECK(X509_STORE_CTX_get0_cert(ctx) == sk_X509_value(chain, 0));
     CHECK(X509_STORE_CTX_get_current_cert(ctx) == sk_X509_value(chain, depth));
     CHECK(X509_STORE_CTX_get0_untrusted(ctx) && X509_STORE_CTX_get_verify_cb(ctx) == inspect_chain);
+    CHECK(sk_X509_value(X509_STORE_CTX_get0_untrusted(ctx), 0) == X509_STORE_CTX_get0_cert(ctx));
     if (!ok) {
         callback_error = X509_STORE_CTX_get_error(ctx);
         callback_error_depth = depth;
@@ -238,11 +239,23 @@ static void watch_chain(SSL *ssl, int reject) {
 static void check_chain(SSL *ssl, int server) {
     STACK_OF(X509) *sent = SSL_get_peer_cert_chain(ssl);
     STACK_OF(X509) *verified = SSL_get0_verified_chain(ssl);
+    int sent_count = 2 - server;
+#ifdef _WIN32
+    // The Windows s_client uses tls-chain.pem, which includes the root.
+    if (server) sent_count++;
+#endif
     CHECK(callback_depth == -1 && !callback_error);
-    CHECK(sk_X509_num(verified) == 3 && sk_X509_num(sent) == 2 - server);
+    CHECK(sk_X509_num(verified) == 3 && sk_X509_num(sent) == sent_count);
     CHECK(sk_X509_value(verified, 0) == SSL_get0_peer_certificate(ssl));
     for (int i = 0; i < 2 - server; ++i)
         CHECK(sk_X509_value(sent, i) == sk_X509_value(verified, i + server));
+    if (sent_count + server == 3) {
+        unsigned char actual[EVP_MAX_MD_SIZE], expected[EVP_MAX_MD_SIZE];
+        unsigned int a, b;
+        CHECK(X509_digest(sk_X509_value(sent, sent_count - 1), EVP_sha256(), actual, &a));
+        CHECK(X509_digest(sk_X509_value(verified, 2), EVP_sha256(), expected, &b));
+        CHECK(a == b && !memcmp(actual, expected, a));
+    }
     CHECK(!sk_X509_value(verified, -1) && !sk_X509_value(verified, 3));
     unsigned char der[8192];
     size_t length = load("compat-issuer.der", der, sizeof(der));
@@ -311,6 +324,16 @@ static void mismatched_key(void) {
     SSL_CTX_free(ctx);
 }
 
+#ifdef BHASH_OPENSSL_SSL_H
+static int attempt_override(int ok, X509_STORE_CTX *ctx) {
+    if (!ok) {
+        callback_error = X509_STORE_CTX_get_error(ctx);
+        X509_STORE_CTX_set_error(ctx, X509_V_OK);
+    }
+    return 1;
+}
+#endif
+
 static void memory_test(enum authentication auth, int identity, enum outcome expected) {
     SSL *client = endpoint(0, expected == WRONG_HOST ? "wrong.example.test" : host,
                            identity ? REQUIRED : SERVER_ONLY, "compat-ca.pem");
@@ -323,6 +346,12 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
         CHECK(SSL_get_verify_depth(server) == 0);
     }
     if (expected == UNTRUSTED_CLIENT) watch_chain(server, -1);
+#ifdef BHASH_OPENSSL_SSL_H
+    if (expected == WRONG_HOST) {
+        callback_error = 0;
+        SSL_set_verify(client, SSL_VERIFY_NONE, attempt_override);
+    }
+#endif
     SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     int connected = 0, accepted = 0;
@@ -330,6 +359,10 @@ static void memory_test(enum authentication auth, int identity, enum outcome exp
         int result = SSL_connect(client);
         if (expected == WRONG_HOST && SSL_get_error(client, result) == SSL_ERROR_SSL) {
             CHECK(SSL_get_verify_result(client) != X509_V_OK && ERR_get_error());
+#ifdef BHASH_OPENSSL_SSL_H
+            CHECK(callback_error == X509_V_ERR_HOSTNAME_MISMATCH);
+            CHECK(SSL_get_verify_result(client) == X509_V_ERR_HOSTNAME_MISMATCH);
+#endif
             ERR_clear_error();
             SSL_free(client);
             SSL_free(server);
@@ -632,19 +665,24 @@ static X509 *fixture_cert(const char *file, int damaged) {
     return cert;
 }
 
-static void offline_test(int damaged) {
+static void offline_test(int damaged, int revoked) {
     X509_STORE *store = X509_STORE_new();
     X509_STORE_CTX *ctx = X509_STORE_CTX_new();
     STACK_OF(X509) *untrusted = sk_X509_new_null();
     X509 *leaf = fixture_cert("compat-leaf.der", 0);
     CHECK(store && ctx && untrusted && X509_STORE_load_file(store, "compat-ca.pem"));
+    if (revoked) {
+        CHECK(X509_STORE_load_file(store, "compat-server-revoked.crl"));
+        CHECK(X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK));
+    }
     CHECK(sk_X509_push(untrusted, fixture_cert("compat-issuer.der", damaged)));
     CHECK(X509_STORE_CTX_init(ctx, store, leaf, untrusted));
     CHECK(X509_STORE_CTX_get0_cert(ctx) == leaf && X509_STORE_CTX_get0_untrusted(ctx) == untrusted);
     CHECK(!X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx()));
     CHECK(X509_VERIFY_PARAM_set1_host(X509_STORE_CTX_get0_param(ctx), host, 0));
-    CHECK(X509_verify_cert(ctx) == !damaged);
-    CHECK(X509_STORE_CTX_get_error(ctx) == (damaged ? X509_V_ERR_CERT_SIGNATURE_FAILURE : X509_V_OK));
+    CHECK(X509_verify_cert(ctx) == !(damaged || revoked));
+    int error = damaged ? X509_V_ERR_CERT_SIGNATURE_FAILURE : revoked ? X509_V_ERR_CERT_REVOKED : X509_V_OK;
+    CHECK(X509_STORE_CTX_get_error(ctx) == error);
     if (damaged) {
         CHECK(X509_STORE_CTX_get_error_depth(ctx) == 1);
         CHECK(X509_STORE_CTX_get_current_cert(ctx) == sk_X509_value(untrusted, 0));
@@ -1326,8 +1364,9 @@ int main(int argc, char **argv) {
         san_checks();
         callback_test(-1);
         callback_test(1);
-        offline_test(0);
-        offline_test(1);
+        offline_test(0, 0);
+        offline_test(1, 0);
+        offline_test(0, 1);
         puts("Peer chains, verification callbacks and offline X509_STORE_CTX checks passed");
         revocation_tests();
 #ifdef BHASH_OPENSSL_SSL_H

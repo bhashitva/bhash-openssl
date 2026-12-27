@@ -117,9 +117,15 @@ struct x509_store_ctx_st {
 };
 
 struct verification_path {
-    int64_t error, count;
+    int64_t error, count, depth;
     bhash_tls13_der_certificate entries[32];
 };
+
+struct crl_sources {
+    uintptr_t paths[32];
+    bhash_tls13_der_certificate lists[32];
+};
+void collect_crls(const X509_STORE *store, struct crl_sources *sources);
 
 int verify_path(X509_STORE_CTX *ctx, const struct verification_path *path);
 void clear_store(X509_STORE *store);

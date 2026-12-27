@@ -847,15 +847,10 @@ static int set_revocation(SSL *ssl) {
     X509_STORE *store = &ctx->store;
     unsigned long flags = ssl->param.verify_flags;
     if (flags & X509_V_FLAG_CRL_CHECK) {
-        uintptr_t paths[32];
-        bhash_tls13_der_certificate lists[32];
-        for (size_t i = 0; i < store->file_count; i++) paths[i] = (uintptr_t)store->files[i];
-        for (size_t i = 0; i < store->list_count; i++) {
-            X509_CRL *crl = store->lists[i];
-            lists[i] = (bhash_tls13_der_certificate){(uintptr_t)crl->der, crl->length};
-        }
-        if (!bhash_compat_crls(ssl->tls, (uintptr_t)ctx->store.file, (uintptr_t)paths, store->file_count,
-                               (uintptr_t)lists, store->list_count, !(flags & X509_V_FLAG_CRL_CHECK_ALL))) {
+        struct crl_sources sources;
+        collect_crls(store, &sources);
+        if (!bhash_compat_crls(ssl->tls, (uintptr_t)store->file, (uintptr_t)sources.paths, store->file_count,
+                               (uintptr_t)sources.lists, store->list_count, !(flags & X509_V_FLAG_CRL_CHECK_ALL))) {
             ssl->verify_error = X509_V_ERR_UNABLE_TO_GET_CRL;
             return compat_error(BAD_REVOCATION);
         }
@@ -1182,9 +1177,25 @@ static int64_t verify_peer(uintptr_t context, const void *wire, int64_t length, 
         .untrusted = ssl->peer_chain, .param = ssl->param, .callback = ssl->verify.callback,
         .error = ssl->verify_error ? (int)ssl->verify_error : X509_V_ERR_UNSPECIFIED
     };
+    // The verifier sees the complete input list even on a server, where
+    // SSL_get_peer_cert_chain omits the leaf.
+    if (ssl->role == SERVER && ctx.callback) {
+        ctx.untrusted = sk_X509_new_null();
+        if (!sk_X509_push(ctx.untrusted, ssl->peer)) {
+            sk_X509_free(ctx.untrusted);
+            return 0;
+        }
+        for (int i = 0; i < sk_X509_num(ssl->peer_chain); ++i) {
+            if (!sk_X509_push(ctx.untrusted, sk_X509_value(ssl->peer_chain, i))) {
+                sk_X509_free(ctx.untrusted);
+                return 0;
+            }
+        }
+    }
     ssl->verifying = 1;
     int accepted = verify_path(&ctx, report);
     ssl->verifying = 0;
+    if (ctx.untrusted != ssl->peer_chain) sk_X509_free(ctx.untrusted);
     ssl->verify_error = (uint64_t)ctx.error;
     if (!accepted) {
         sk_X509_pop_free(ctx.chain, X509_free);

@@ -58,6 +58,14 @@ STACK_OF(X509) *X509_chain_up_ref(STACK_OF(X509) *chain) {
 
 X509_STORE *X509_STORE_new(void) { return calloc(1, sizeof(X509_STORE)); }
 
+void collect_crls(const X509_STORE *store, struct crl_sources *sources) {
+    for (size_t i = 0; i < store->file_count; i++) sources->paths[i] = (uintptr_t)store->files[i];
+    for (size_t i = 0; i < store->list_count; i++) {
+        X509_CRL *crl = store->lists[i];
+        sources->lists[i] = (bhash_tls13_der_certificate){(uintptr_t)crl->der, crl->length};
+    }
+}
+
 void clear_store(X509_STORE *store) {
     free(store->file);
     free(store->directory);
@@ -159,7 +167,8 @@ static X509 *path_entry(X509_STORE_CTX *ctx, const bhash_tls13_der_certificate *
 }
 
 int verify_path(X509_STORE_CTX *ctx, const struct verification_path *path) {
-    if (!ctx || !ctx->cert || (path && (path->count < 0 || path->count > 32))) return 0;
+    if (!ctx || !ctx->cert || (path && (path->count < 0 || path->count > 32 ||
+        path->depth < 0 || path->depth >= 32))) return 0;
     ctx->chain = sk_X509_new_null();
     if (!ctx->chain) return 0;
     int count = path ? (int)path->count : 0;
@@ -184,6 +193,7 @@ int verify_path(X509_STORE_CTX *ctx, const struct verification_path *path) {
     ctx->depth = sk_X509_num(ctx->chain) - 1;
     if (ctx->error) {
         int reason = ctx->error;
+        if (path && path->depth < sk_X509_num(ctx->chain)) ctx->depth = (int)path->depth;
         if (reason == X509_V_ERR_HOSTNAME_MISMATCH || reason == X509_V_ERR_IP_ADDRESS_MISMATCH)
             ctx->depth = 0;
         if (ctx->callback) ctx->callback(0, ctx);
@@ -212,10 +222,6 @@ int X509_verify_cert(X509_STORE_CTX *ctx) {
     ctx->used = 1;
     ctx->param.locked = 1;
     ctx->error = X509_V_ERR_UNSPECIFIED;
-    if (ctx->param.verify_flags & X509_V_FLAG_CRL_CHECK) {
-        ctx->error = X509_V_ERR_UNABLE_TO_GET_CRL;
-        return 0;
-    }
     bhash_tls13_der_certificate chain[32], roots[32];
     int count = 1, trusted = 0;
     chain[0] = (bhash_tls13_der_certificate){(uintptr_t)ctx->cert->der, ctx->cert->length};
@@ -230,7 +236,11 @@ int X509_verify_cert(X509_STORE_CTX *ctx) {
         X509 *cert = sk_X509_value(store->roots, i);
         roots[trusted++] = (bhash_tls13_der_certificate){(uintptr_t)cert->der, cert->length};
     }
+    struct crl_sources sources;
+    collect_crls(store, &sources);
     uintptr_t request[] = {(uintptr_t)store->file, (uintptr_t)store->directory,
-        (uintptr_t)chain, (uintptr_t)count, (uintptr_t)roots, (uintptr_t)trusted};
+        (uintptr_t)chain, (uintptr_t)count, (uintptr_t)roots, (uintptr_t)trusted,
+        ctx->param.verify_flags, (uintptr_t)sources.paths, store->file_count,
+        (uintptr_t)sources.lists, store->list_count};
     return (int)bhash_compat_verify_cert((uintptr_t)request, (uintptr_t)offline_path, (uintptr_t)ctx);
 }
