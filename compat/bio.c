@@ -9,87 +9,121 @@ void compat_clear(void *ptr, size_t length) {
     while (length--) *bytes++ = 0;
 }
 
-static _Thread_local struct {
-    unsigned long codes[16];
-    unsigned first, count;
-} errors;
-
-int compat_error(enum compat_error code) {
-    if (errors.count == 16) ERR_get_error();
-    errors.codes[(errors.first + errors.count++) % 16] = code;
-    return 0;
-}
-
-unsigned long ERR_peek_error(void) {
-    return errors.count ? errors.codes[errors.first] : 0;
-}
-
-unsigned long ERR_get_error(void) {
-    unsigned long code = ERR_peek_error();
-    if (code) {
-        errors.first = (errors.first + 1) % 16;
-        errors.count--;
-    }
-    return code;
-}
-
-void ERR_clear_error(void) { errors.count = 0; }
-
-const char *ERR_reason_error_string(unsigned long code) {
-    static const char *const reasons[] = {
-        NULL, "invalid argument", "allocation failed", "BIO operation failed",
-        "invalid certificate", "invalid or mismatched private key", "trust store unavailable",
-        "digest operation failed", "unsupported TLS configuration", "TLS handshake failed",
-        "TLS record operation failed", "certificate revocation check failed"
-    };
-    return code < sizeof(reasons) / sizeof(*reasons) ? reasons[code] : NULL;
-}
-
-void ERR_error_string_n(unsigned long code, char *buf, size_t length) {
-    const char *reason = ERR_reason_error_string(code);
-    if (buf && length) snprintf(buf, length, "error:%08lX:BhashOpenSSL:%s", code,
-                                reason ? reason : "unknown error");
-}
-
-void ERR_print_errors(BIO *bio) {
-    char message[128];
-    unsigned long code;
-    while ((code = ERR_get_error()) != 0) {
-        ERR_error_string_n(code, message, sizeof(message));
-        if (BIO_puts(bio, message) <= 0 || BIO_puts(bio, "\n") <= 0) break;
-    }
-}
-
-struct bio_method_st { int kind; };
-static const BIO_METHOD memory = {1}, socket_method = {2};
+struct bio_method_st { enum bio_kind kind; };
+static const BIO_METHOD memory = {MEMORY_BIO}, socket_method = {SOCKET_BIO},
+                        file_method = {FILE_BIO}, pair_method = {PAIR_BIO};
 const BIO_METHOD *BIO_s_mem(void) { return &memory; }
 const BIO_METHOD *BIO_s_socket(void) { return &socket_method; }
+const BIO_METHOD *BIO_s_file(void) { return &file_method; }
+const BIO_METHOD *BIO_s_bio(void) { return &pair_method; }
 
-static BIO *wrap(bhash_bio native, int fd) {
-    BIO *bio = native ? calloc(1, sizeof(*bio)) : NULL;
-    if (!bio) {
-        if (native) bhash_bio_free(native);
+static BIO *wrap(enum bio_kind kind, bhash_bio native) {
+    if (!native && (kind == MEMORY_BIO || kind == SOCKET_BIO)) {
         compat_error(BAD_BIO);
         return NULL;
     }
+    BIO *bio = calloc(1, sizeof(*bio));
+    if (!bio) {
+        if (native) bhash_bio_free(native);
+        compat_error(NO_MEMORY);
+        return NULL;
+    }
     atomic_init(&bio->refs, 1);
+    bio->kind = kind;
     bio->native = native;
-    bio->fd = fd;
+    bio->fd = -1;
+    if (kind == PAIR_BIO && !pair_init(bio)) {
+        free(bio);
+        compat_error(NO_MEMORY);
+        return NULL;
+    }
     return bio;
 }
 
 BIO *BIO_new(const BIO_METHOD *method) {
-    return wrap(method == &memory ? bhash_bio_new() : 0, -1);
+    if (!method || method == &socket_method) {
+        compat_error(BAD_BIO);
+        return NULL;
+    }
+    return wrap(method->kind, method == &memory ? bhash_bio_new() : 0);
 }
 
 BIO *BIO_new_mem_buf(const void *buf, int len) {
-    if (!buf || len < -1) return wrap(0, -1);
+    if (!buf || len < -1) return wrap(MEMORY_BIO, 0);
     size_t length = len < 0 ? strlen(buf) : (size_t)len;
-    return wrap(bhash_bio_new_view((uintptr_t)buf, length), -1);
+    return wrap(MEMORY_BIO, bhash_bio_new_view((uintptr_t)buf, length));
 }
 
 BIO *BIO_new_socket(int fd, int close_flag) {
-    return wrap(fd < 0 ? 0 : bhash_bio_new_tcp(fd, close_flag != 0), fd);
+    BIO *bio = wrap(SOCKET_BIO, fd < 0 ? 0 : bhash_bio_new_tcp(fd, 0));
+    if (bio) {
+        bio->fd = fd;
+        bio->close_flag = close_flag;
+    }
+    return bio;
+}
+
+int BIO_set_close(BIO *bio, int close_flag) {
+    if (!bio) return 0;
+    bio->close_flag = close_flag;
+    return 1;
+}
+
+int BIO_get_close(BIO *bio) { return bio ? bio->close_flag : 0; }
+
+int BIO_set_fp(BIO *bio, FILE *stream, int close_flag) {
+    if (!bio || bio->kind != FILE_BIO || !stream) return compat_error(BAD_BIO);
+    if (bio->stream && bio->stream != stream && bio->close_flag) fclose(bio->stream);
+    bio->stream = stream;
+    return BIO_set_close(bio, close_flag);
+}
+
+int BIO_get_fp(BIO *bio, FILE **stream) {
+    if (!bio || !bio->stream || !stream) return 0;
+    *stream = bio->stream;
+    return 1;
+}
+
+BIO *BIO_new_fp(FILE *stream, int close_flag) {
+    BIO *bio = BIO_new(BIO_s_file());
+    if (bio && !BIO_set_fp(bio, stream, close_flag)) {
+        BIO_free(bio);
+        return NULL;
+    }
+    return bio;
+}
+
+BIO *BIO_new_file(const char *filename, const char *mode) {
+    FILE *stream = NULL;
+    if (filename && mode) {
+#ifdef _WIN32
+        if (fopen_s(&stream, filename, mode) != 0) stream = NULL;
+#else
+        stream = fopen(filename, mode);
+#endif
+    }
+    if (!stream) {
+        compat_error(BAD_BIO);
+        return NULL;
+    }
+    BIO *bio = BIO_new_fp(stream, BIO_CLOSE);
+    if (!bio) fclose(stream);
+    return bio;
+}
+
+int BIO_seek(BIO *bio, long offset) {
+    if (bio && bio->stream && !fseek(bio->stream, offset, SEEK_SET)) return 0;
+    compat_error(BAD_BIO);
+    return -1;
+}
+
+long BIO_tell(BIO *bio) { return bio && bio->stream ? ftell(bio->stream) : -1; }
+
+int BIO_eof(BIO *bio) {
+    if (!bio) return 0;
+    if (bio->kind == PAIR_BIO) return !bio->peer || (bio->peer->write_closed && !bio->peer->used);
+    if (bio->kind == FILE_BIO) return bio->stream && feof(bio->stream);
+    return bio->kind == MEMORY_BIO && !BIO_ctrl_pending(bio);
 }
 
 int BIO_up_ref(BIO *bio) {
@@ -101,7 +135,10 @@ int BIO_up_ref(BIO *bio) {
 int BIO_free(BIO *bio) {
     if (!bio) return 0;
     if (atomic_fetch_sub(&bio->refs, 1) == 1) {
-        bhash_bio_free(bio->native);
+        if (bio->peer) BIO_destroy_bio_pair(bio);
+        if (bio->native) bhash_bio_free(bio->native);
+        if (bio->close_flag && bio->stream) fclose(bio->stream);
+        if (bio->close_flag && bio->fd >= 0) bhash_tcp_close(bio->fd);
         free(bio);
     }
     return 1;
@@ -110,22 +147,71 @@ int BIO_free(BIO *bio) {
 void BIO_free_all(BIO *bio) { BIO_free(bio); }
 
 static int result(BIO *bio, int64_t value, int reading) {
-    bio->retry = 0;
-    if (value == BHASH_BIO_WANT_READ || (reading && bio->fd < 0 && value == -1))
-        bio->retry = BHASH_BIO_WANT_READ;
-    if (value == BHASH_BIO_WANT_WRITE) bio->retry = BHASH_BIO_WANT_WRITE;
-    if (value < 0 && !bio->retry) compat_error(BAD_BIO);
+    BIO_clear_retry_flags(bio);
+    if (value == BHASH_BIO_WANT_READ || (reading && bio->kind == MEMORY_BIO && value < 0))
+        BIO_set_retry_read(bio);
+    if (value == BHASH_BIO_WANT_WRITE) BIO_set_retry_write(bio);
+    if (value < 0 && !BIO_should_retry(bio)) compat_error(BAD_BIO);
     return value < 0 ? -1 : (int)value;
 }
 
 int BIO_read(BIO *bio, void *buf, int len) {
     if (!bio || !buf || len < 0) return -1;
+    if (bio->kind == FILE_BIO) {
+        if (!bio->stream) return result(bio, -1, 1);
+        size_t n = fread(buf, 1, (size_t)len, bio->stream);
+        return result(bio, !n && ferror(bio->stream) ? -1 : (int64_t)n, 1);
+    }
     return result(bio, bhash_bio_read(bio->native, (uintptr_t)buf, len), 1);
 }
 
 int BIO_write(BIO *bio, const void *buf, int len) {
     if (!bio || !buf || len < 0) return -1;
+    if (bio->kind == FILE_BIO) {
+        if (!bio->stream) return result(bio, -1, 0);
+        size_t n = fwrite(buf, 1, (size_t)len, bio->stream);
+        return result(bio, !n && ferror(bio->stream) ? -1 : (int64_t)n, 0);
+    }
     return result(bio, bhash_bio_write(bio->native, (uintptr_t)buf, len), 0);
+}
+
+int BIO_gets(BIO *bio, char *buf, int size) {
+    if (!bio || !buf || size <= 0) return -1;
+    BIO_clear_retry_flags(bio);
+    if (bio->kind == FILE_BIO && bio->stream) {
+        if (fgets(buf, size, bio->stream)) return (int)strlen(buf);
+        return result(bio, ferror(bio->stream) ? -1 : 0, 1);
+    }
+    if (bio->kind != MEMORY_BIO) return -1;
+    char *data = NULL;
+    long length = BIO_get_mem_data(bio, &data);
+    if (length >= size) length = size - 1;
+    const char *end = length ? memchr(data, '\n', (size_t)length) : NULL;
+    if (end) length = (long)(end - data + 1);
+    buf[length] = 0;
+    return length ? BIO_read(bio, buf, (int)length) : 0;
+}
+
+bhash_pem compat_read_pem(BIO *bio) {
+    if (!bio || bio->kind != FILE_BIO) return bio ? bhash_pem_read(bio->native) : 0;
+    // Read a single block so the next PEM reader starts at the next object.
+    bhash_bio memory_bio = bhash_bio_new();
+    if (!memory_bio) return 0;
+    char line[256];
+    int started = 0;
+    bhash_pem pem = 0;
+    while (bhash_bio_pending(memory_bio) < 65536) {
+        int n = BIO_gets(bio, line, sizeof(line));
+        if (n <= 0 || bhash_bio_write(memory_bio, (uintptr_t)line, n) != n) break;
+        if (!strncmp(line, "-----BEGIN ", 11)) started = 1;
+        if (started && !strncmp(line, "-----END ", 9)) {
+            pem = bhash_pem_read(memory_bio);
+            break;
+        }
+    }
+    compat_clear(line, sizeof(line));
+    bhash_bio_free(memory_bio);
+    return pem;
 }
 
 int BIO_puts(BIO *bio, const char *text) {
@@ -147,14 +233,16 @@ int BIO_write_ex(BIO *bio, const void *buf, size_t len, size_t *written) {
 }
 
 size_t BIO_ctrl_pending(BIO *bio) {
-    int64_t n = bio ? bhash_bio_pending(bio->native) : 0;
+    int64_t n = bio && bio->native ? bhash_bio_pending(bio->native) : 0;
     return n > 0 ? (size_t)n : 0;
 }
 
+size_t BIO_ctrl_wpending(BIO *bio) { return bio && bio->kind == PAIR_BIO ? bio->used : 0; }
 long BIO_pending(BIO *bio) { return (long)BIO_ctrl_pending(bio); }
+long BIO_wpending(BIO *bio) { return (long)BIO_ctrl_wpending(bio); }
 
 long BIO_get_mem_data(BIO *bio, char **data) {
-    if (!bio || bio->fd >= 0) return 0;
+    if (!bio || bio->kind != MEMORY_BIO) return 0;
     if (data) *data = (char *)bhash_compat_bio_data(bio->native);
     return BIO_pending(bio);
 }
@@ -166,19 +254,36 @@ long BIO_get_fd(BIO *bio, int *fd) {
 }
 
 long BIO_set_mem_eof_return(BIO *bio, int value) {
-    return bio && bhash_bio_set_eof(bio->native, value);
+    return bio && bio->kind == MEMORY_BIO && bhash_bio_set_eof(bio->native, value);
 }
 
 int BIO_reset(BIO *bio) {
     if (!bio) return 0;
-    bio->retry = 0;
+    BIO_clear_retry_flags(bio);
+    if (bio->kind == FILE_BIO) return BIO_seek(bio, 0);
+    if (bio->kind == PAIR_BIO) {
+        bio->offset = bio->used = 0;
+        return 0;
+    }
     return (int)bhash_bio_reset(bio->native);
 }
 
 int BIO_flush(BIO *bio) {
-    return bio ? result(bio, bhash_bio_flush(bio->native), 0) : 0;
+    if (!bio) return 0;
+    if (bio->kind == FILE_BIO) return bio->stream && !fflush(bio->stream);
+    return result(bio, bhash_bio_flush(bio->native), 0);
 }
 
-int BIO_should_retry(const BIO *bio) { return bio && bio->retry; }
-int BIO_should_read(const BIO *bio) { return bio && bio->retry == BHASH_BIO_WANT_READ; }
-int BIO_should_write(const BIO *bio) { return bio && bio->retry == BHASH_BIO_WANT_WRITE; }
+void BIO_set_flags(BIO *bio, int flags) { if (bio) bio->flags |= flags; }
+void BIO_clear_flags(BIO *bio, int flags) { if (bio) bio->flags &= ~flags; }
+int BIO_test_flags(const BIO *bio, int flags) { return bio ? bio->flags & flags : 0; }
+int BIO_should_retry(const BIO *bio) { return BIO_test_flags(bio, BIO_FLAGS_SHOULD_RETRY); }
+int BIO_should_read(const BIO *bio) { return BIO_test_flags(bio, BIO_FLAGS_READ); }
+int BIO_should_write(const BIO *bio) { return BIO_test_flags(bio, BIO_FLAGS_WRITE); }
+int BIO_should_io_special(const BIO *bio) { return BIO_test_flags(bio, BIO_FLAGS_IO_SPECIAL); }
+int BIO_get_retry_reason(BIO *bio) { return bio ? bio->retry_reason : 0; }
+void BIO_set_retry_reason(BIO *bio, int reason) { if (bio) bio->retry_reason = reason; }
+BIO *BIO_get_retry_BIO(BIO *bio, int *reason) {
+    if (reason) *reason = BIO_get_retry_reason(bio);
+    return bio;
+}

@@ -750,7 +750,7 @@ SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx) {
 }
 
 static void release_bios(SSL *ssl) {
-    if (ssl->output != ssl->input) BIO_free(ssl->output);
+    BIO_free(ssl->output);
     BIO_free(ssl->input);
 }
 
@@ -770,16 +770,40 @@ void SSL_free(SSL *ssl) {
     free(ssl);
 }
 
+void SSL_set0_rbio(SSL *ssl, BIO *input) {
+    if (!ssl || ssl->tls) {
+        compat_error(BAD_CONFIGURATION);
+        return;
+    }
+    BIO_free(ssl->input);
+    ssl->input = input;
+}
+
+void SSL_set0_wbio(SSL *ssl, BIO *output) {
+    if (!ssl || ssl->tls) {
+        compat_error(BAD_CONFIGURATION);
+        return;
+    }
+    BIO_free(ssl->output);
+    ssl->output = output;
+}
+
 void SSL_set_bio(SSL *ssl, BIO *input, BIO *output) {
     if (!ssl || ssl->tls) {
         compat_error(BAD_CONFIGURATION);
         return;
     }
-    if (ssl->input != input && ssl->input != output) BIO_free(ssl->input);
-    if (ssl->output != ssl->input && ssl->output != input && ssl->output != output)
-        BIO_free(ssl->output);
-    ssl->input = input;
-    ssl->output = output;
+    if (ssl->input == input && ssl->output == output) return;
+    // Each set0 consumes one reference. SSL_set_bio consumes a single reference for a shared BIO.
+    if (input && input == output) BIO_up_ref(input);
+    if (ssl->input == input) {
+        SSL_set0_wbio(ssl, output);
+    } else if (ssl->output == output && ssl->input != ssl->output) {
+        SSL_set0_rbio(ssl, input);
+    } else {
+        SSL_set0_rbio(ssl, input);
+        SSL_set0_wbio(ssl, output);
+    }
 }
 
 BIO *SSL_get_rbio(const SSL *ssl) { return ssl ? ssl->input : NULL; }
@@ -833,9 +857,13 @@ static int fail(SSL *ssl, enum compat_error reason) {
 }
 
 static int retry(SSL *ssl, int64_t result, enum compat_error reason) {
-    if (result == BHASH_TLS13_WANT_WRITE) ssl->error = SSL_ERROR_WANT_WRITE;
-    else if (result == BHASH_TLS13_WANT_READ || result == 0) ssl->error = SSL_ERROR_WANT_READ;
-    else if (result == BHASH_TLS13_CLOSED) {
+    if (result == BHASH_TLS13_WANT_WRITE) {
+        ssl->error = SSL_ERROR_WANT_WRITE;
+        BIO_set_retry_write(ssl->output);
+    } else if (result == BHASH_TLS13_WANT_READ || result == 0) {
+        ssl->error = SSL_ERROR_WANT_READ;
+        BIO_set_retry_read(ssl->input);
+    } else if (result == BHASH_TLS13_CLOSED) {
         ssl->error = SSL_ERROR_ZERO_RETURN;
         return 0;
     } else return fail(ssl, reason);
@@ -1056,7 +1084,8 @@ static int start(SSL *ssl) {
          ssl->status_mode || ctx->offline.count || ctx->staples.count || ctx->status_cb ||
          (ssl->role == SERVER && mode) || (ssl->role == CLIENT && ctx->key))) return 0;
     int flags = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT | SSL_VERIFY_CLIENT_ONCE;
-    if (!ssl->input || !ssl->output || ssl->role == UNSET ||
+    if (!ssl->input || !ssl->output || !ssl->input->native || !ssl->output->native ||
+        ssl->role == UNSET ||
         (mode & ~flags) || (mode && !(mode & SSL_VERIFY_PEER)) || ssl->verify.depth < -1 ||
         (ctx->method->role != UNSET && ctx->method->role != ssl->role)) return 0;
     if (ssl->session) return ssl->role == CLIENT && resume_client(ssl);
@@ -1336,6 +1365,8 @@ int SSL_do_handshake(SSL *ssl) {
     if ((ssl->early_read && !ssl->early_finished) || (ssl->early_write && ssl->write_data))
         return fail(ssl, BAD_CONFIGURATION);
     ssl->early_write = 0;
+    BIO_clear_retry_flags(ssl->input);
+    BIO_clear_retry_flags(ssl->output);
     ssl->error = SSL_ERROR_NONE;
     if (ssl->cipher) return 1;
     if (!ssl->tls && !start(ssl)) return fail(ssl, BAD_CONFIGURATION);
@@ -1361,16 +1392,21 @@ int SSL_get_error(const SSL *ssl, int result) {
     return ssl && ssl->error ? ssl->error : SSL_ERROR_SYSCALL;
 }
 
-int SSL_read(SSL *ssl, void *buf, int length) {
+static int read_data(SSL *ssl, void *buf, int length, int peek) {
     if (!ssl || ssl->failed) return -1;
     if (!buf || length <= 0 || ssl->write_data) return fail(ssl, BAD_ARGUMENT);
     if (SSL_do_handshake(ssl) != 1) return -1;
-    int64_t n = ssl->version == TLS1_2_VERSION ? bhash_tls12_read(ssl->tls, (uintptr_t)buf, length)
-                                               : bhash_tls13_read(ssl->tls, (uintptr_t)buf, length);
+    int64_t n;
+    if (peek) n = bhash_compat_peek(ssl->tls, (uintptr_t)buf, length, ssl->version);
+    else if (ssl->version == TLS1_2_VERSION) n = bhash_tls12_read(ssl->tls, (uintptr_t)buf, length);
+    else n = bhash_tls13_read(ssl->tls, (uintptr_t)buf, length);
     if (ssl->version == TLS1_3_VERSION && n != BHASH_TLS13_ERROR && !collect_ticket(ssl))
         return fail(ssl, NO_MEMORY);
     return n > 0 ? (int)n : retry(ssl, n, BAD_RECORD);
 }
+
+int SSL_read(SSL *ssl, void *buf, int length) { return read_data(ssl, buf, length, 0); }
+int SSL_peek(SSL *ssl, void *buf, int length) { return read_data(ssl, buf, length, 1); }
 
 int SSL_write(SSL *ssl, const void *buf, int length) {
     if (!ssl || ssl->failed) return -1;
@@ -1396,6 +1432,13 @@ int SSL_write(SSL *ssl, const void *buf, int length) {
 int SSL_read_ex(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
     if (!readbytes) return 0;
     int n = SSL_read(ssl, buf, length > INT_MAX ? INT_MAX : (int)length);
+    *readbytes = n > 0 ? (size_t)n : 0;
+    return n > 0;
+}
+
+int SSL_peek_ex(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
+    if (!readbytes) return 0;
+    int n = SSL_peek(ssl, buf, length > INT_MAX ? INT_MAX : (int)length);
     *readbytes = n > 0 ? (size_t)n : 0;
     return n > 0;
 }
@@ -1427,6 +1470,8 @@ int SSL_get_shutdown(const SSL *ssl) {
 int SSL_shutdown(SSL *ssl) {
     if (!ssl || ssl->failed) return -1;
     if (!ssl->cipher || ssl->write_data) return fail(ssl, BAD_CONFIGURATION);
+    BIO_clear_retry_flags(ssl->input);
+    BIO_clear_retry_flags(ssl->output);
     ssl->error = SSL_ERROR_NONE;
     int64_t result = ssl->version == TLS1_2_VERSION ? bhash_tls12_shutdown(ssl->tls) : bhash_tls13_shutdown(ssl->tls);
     if (result != 1) return retry(ssl, result, BAD_RECORD);

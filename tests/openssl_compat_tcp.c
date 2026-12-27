@@ -5,8 +5,10 @@
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
-__declspec(dllimport) long __stdcall BCryptGenRandom(void *, unsigned char *, unsigned long, unsigned long);
+#include <winsock2.h>
+#include <bcrypt.h>
 #else
+#include <sys/socket.h>
 #include <sys/random.h>
 #endif
 
@@ -49,6 +51,22 @@ int accept_loopback(int listener) {
 }
 
 void close_loopback(int fd) { bhash_tcp_close(fd); }
+
+void open_loopback_pair(int *client, int *server) {
+    bhash_tcp_endpoint local = {.address = {127, 0, 0, 1}, .family = BHASH_TCP_IPV4};
+    int64_t listener = bhash_tcp_listen(&local, 1);
+    assert(listener >= 0 && listener <= INT_MAX);
+    int port = (int)bhash_tcp_local_port(listener);
+    assert(port > 0);
+    *client = open_loopback(port);
+    assert(*client >= 0);
+    *server = accept_loopback((int)listener);
+    assert(*server >= 0);
+    bhash_tcp_close(listener);
+    const int size = 4096;
+    assert(!setsockopt(*client, SOL_SOCKET, SO_SNDBUF, (const char *)&size, sizeof(size)));
+    assert(!setsockopt(*server, SOL_SOCKET, SO_RCVBUF, (const char *)&size, sizeof(size)));
+}
 
 static size_t fixture(const char *name, unsigned char *data, size_t capacity) {
 #ifdef _WIN32
