@@ -1323,7 +1323,7 @@ static void network12(int port, int suite) {
     SSL_free(ssl);
     close_loopback(fd);
     if (!port) close_loopback(listener);
-    printf("TLS 1.2 %s with OpenSSL %s passed\n", port ? "client" : "server", suites12[rsa]);
+    printf("TLS 1.2 %s with OpenSSL %s passed\n", port ? "client" : "server", suites12[suite]);
 }
 
 #ifdef BHASH_OPENSSL_SSL_H
