@@ -183,7 +183,7 @@ static void exchange(int openssl_server, int early) {
     assert(SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256"));
     bhash_tls13_server_sessions cache = 0;
     uint64_t limits[8] = {0};
-    if (early) assert(SSL_CTX_set_max_early_data(ctx, UINT32_MAX));
+    if (early && openssl_server) assert(SSL_CTX_set_max_early_data(ctx, UINT32_MAX));
     if (openssl_server) {
         assert(SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
         assert(SSL_CTX_use_PrivateKey_file(ctx, "compat-key.pem", SSL_FILETYPE_PEM));
@@ -235,7 +235,8 @@ static void exchange(int openssl_server, int early) {
         }
         assert(SSL_set_quic_tls_cbs(ssl, callbacks, &b));
         assert(SSL_set_quic_tls_transport_params(ssl, b.params, size));
-        if (early) assert(SSL_set_quic_tls_early_data_enabled(ssl, 1));
+        // OpenSSL requires an early-capable ticket before a client can opt in.
+        if (early && (openssl_server || round)) assert(SSL_set_quic_tls_early_data_enabled(ssl, 1));
 
         for (int step = 0; step < 8; step++) {
             int result = SSL_do_handshake(ssl);
