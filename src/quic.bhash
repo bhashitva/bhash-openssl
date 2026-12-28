@@ -7,10 +7,13 @@
     साफकरो(ग्राहक + 0x14EA0, 432);
     लौटाओ बारहविफल(ग्राहक);
 }
+// A blocking shutdown must drain paced stream frames before closing.
+फलन संगतक्यूबाकी(ग्राहक: पूर्णांक) -> पूर्णांक {
+    यदि (क्यूस्थिति(ग्राहक) == 1 && क्यूअनुप्रयोगबाकी(शब्दपढ़ो(ग्राहक))) { लौटाओ 1; }
+    लौटाओ 0;
+}
 
-
-
-// Report the first active flight timer without consuming any elapsed time.
+// Report the next event deadline without consuming any elapsed time.
 फलन संगतक्यूसमय(ग्राहक: पूर्णांक, समय: पूर्णांक) -> पूर्णांक {
     शब्दलिखो(समय, एकदिशमिलीसमय());
     यदि (क्यूस्थिति(ग्राहक) < 0) { लौटाओ -1; }

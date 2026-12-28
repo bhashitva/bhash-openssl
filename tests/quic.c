@@ -109,6 +109,53 @@ static bhash_quic_recovery_stats recovery(bhash_quic peer) {
     return stats;
 }
 
+// Exercise the same stream operations used by the English API with a
+// deterministic clock and explicit datagram delivery.
+extern int64_t bhash_compat_quic_open(bhash_quic conn, int64_t mode);
+extern int64_t bhash_compat_quic_read(bhash_quic conn, int64_t id, uintptr_t dest, int64_t length);
+extern int64_t bhash_compat_quic_write(bhash_quic conn, int64_t id, uintptr_t data, int64_t length);
+
+static void fair_recovery(void) {
+    bhash_quic client = client_new("server.example.test", BHASH_TLS13_X25519);
+    bhash_quic server = server_new(0, BHASH_TLS13_X25519);
+    for (int i = 0; i < 3; i++) {
+        transfer(client, server);
+        transfer(server, client);
+    }
+    assert(bhash_quic_status(client) == 1 && bhash_quic_status(server) == 1);
+    assert(bhash_compat_quic_open(client, 0) == 0 && bhash_compat_quic_open(client, 0) == 4);
+    unsigned char input[32768], output[32768];
+    for (size_t i = 0; i < sizeof(input); i++) input[i] = (unsigned char)(i ^ (i >> 8));
+    assert(bhash_quic_write(client, (uintptr_t)input, sizeof(input)) == sizeof(input));
+    assert(bhash_compat_quic_write(client, 4, (uintptr_t)"x", 1) == 1);
+    assert(bhash_quic_write(client, (uintptr_t)"y", 1) == 0);
+    struct packet packets[4];
+    for (int i = 0; i < 4; i++) assert(next(client, &packets[i]));
+    // Lose the first fragment on stream 0. Stream 4 must make progress
+    // even though its first packet arrives after a later fragment on 0.
+    assert(feed(server, &packets[2]) == 1 && feed(server, &packets[1]) == 1);
+    assert(!feed(server, &packets[1]) && feed(server, &packets[3]) == 1);
+    assert(bhash_compat_quic_open(server, 1) == 0 && bhash_compat_quic_open(server, 1) == 4);
+    assert(bhash_compat_quic_read(server, 4, (uintptr_t)output, 1) == 1 && output[0] == 'x');
+    assert(!bhash_quic_read(server, (uintptr_t)output, sizeof(output)));
+    transfer(server, client);
+    assert(recovery(client).packets_lost[2] == 1);
+    assert(!bhash_quic_write(client, (uintptr_t)"y", 1));
+    for (int i = 0; i < 32; i++) {
+        assert(bhash_quic_timeout(client, 10) >= 0);
+        transfer(client, server);
+        transfer(server, client);
+    }
+    assert(!recovery(client).bytes_in_flight);
+    assert(bhash_quic_read(server, (uintptr_t)output, sizeof(output)) == sizeof(output));
+    assert(!memcmp(input, output, sizeof(input)));
+    transfer(server, client);
+    assert(bhash_quic_write(client, (uintptr_t)"y", 1) == 1);
+    bhash_quic_free(client);
+    bhash_quic_free(server);
+    puts("QUIC stream fairness and bounded flow control during recovery passed");
+}
+
 static void recovery_test(int server_sender) {
     int group = BHASH_TLS13_X25519;
     bhash_quic client = client_new("server.example.test", group), server = server_new(0, group);
@@ -437,6 +484,7 @@ int main(int argc, char **argv) {
         reject_wrong_group();
         recovery_test(0);
         recovery_test(1);
+        fair_recovery();
     } else {
         assert((argc == 3 || argc == 4) && (!strcmp(argv[2], "rsa") || !strcmp(argv[2], "ec")));
         const char *name = argc == 4 ? argv[3] : "X25519";

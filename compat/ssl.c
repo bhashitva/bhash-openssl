@@ -2400,6 +2400,13 @@ int SSL_shutdown(SSL *ssl) {
     if (!ssl->cipher || ssl->write_data) return fail(ssl, BAD_CONFIGURATION);
     if (ssl->quic) {
         if (ssl->stream) return SSL_stream_conclude(ssl, 0) ? 1 : -1;
+        // CONNECTION_CLOSE takes priority over stream frames. Let the
+        // normal event loop transmit queued bytes and FIN first.
+        while (ssl->blocking && !ssl->sent && (ssl->quic->pending || bhash_compat_quic_queued(ssl->quic->conn))) {
+            if (!SSL_handle_events(ssl)) return -1;
+            if (!ssl->quic->pending && !bhash_compat_quic_queued(ssl->quic->conn)) break;
+            if (!quic_wait(ssl)) return fail(ssl, BAD_BIO);
+        }
         if (!ssl->sent && bhash_quic_close(ssl->quic->conn) != 1) return fail(ssl, BAD_RECORD);
         ssl->sent = 1;
         if (!SSL_handle_events(ssl)) return -1;
