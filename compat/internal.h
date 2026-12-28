@@ -72,6 +72,7 @@ enum compat_error {
 int compat_error_at(enum compat_error code, const char *file, int line, const char *function);
 #define compat_error(code) compat_error_at((code), __FILE__, __LINE__, __func__)
 void compat_clear(void *ptr, size_t length);
+int64_t bhash_compat_quic_match_id(bhash_quic conn, uintptr_t id);
 int64_t bhash_compat_quic_timer(bhash_quic conn, uintptr_t now);
 int64_t bhash_compat_quic_queued(bhash_quic conn);
 struct quic_options {
