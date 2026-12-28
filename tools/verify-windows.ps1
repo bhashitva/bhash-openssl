@@ -1598,6 +1598,7 @@ try {
                 }
             }
         }
+        $caseNumber = 0
         foreach ($case in @(
             'MLKEM512,MLKEM512,TLS_AES_128_GCM_SHA256,MLKEM512',
             'MLKEM768,MLKEM768,TLS_AES_128_GCM_SHA256,MLKEM768',
@@ -1609,11 +1610,12 @@ try {
             'X25519:MLKEM1024,MLKEM1024,TLS_CHACHA20_POLY1305_SHA256,MLKEM1024',
             'X25519:SecP256r1MLKEM768,SecP256r1MLKEM768,TLS_AES_128_GCM_SHA256,SecP256r1MLKEM768'
         )) {
+            $caseNumber++
             $clientGroups, $serverGroups, $suite, $expected = $case.Split(',')
             Write-Host "QUIC negotiation $profile $case"
             foreach ($serverDriver in $quicCompat,$quicCompatReference) {
                 $clientDriver = if ($serverDriver -eq $quicCompat) { $quicCompatReference } else { $quicCompat }
-                $portPath = Join-Path $stage "quic-negotiation-$profile-$(Split-Path $serverDriver -Leaf)"
+                $portPath = Join-Path $stage "quic-negotiation-$profile-$caseNumber-$(Split-Path $serverDriver -Leaf)"
                 $native = Start-BhashListener $serverDriver $stage $portPath $profile @($serverGroups,$suite,$expected)
                 try {
                     $nativeClient = Start-Process -FilePath $clientDriver -WorkingDirectory $stage -WindowStyle Hidden `
