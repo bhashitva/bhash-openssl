@@ -46,7 +46,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256 and Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA |
+| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256, P-384 and Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -378,7 +378,9 @@ if (!SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACH
     return 0;
 ```
 
-The server selects the suite that matches its P-256 or RSA-2048 certificate.
+The server selects the suite that matches its P-256, P-384 or RSA-2048 certificate.
+P-384 leaves use ECDSA with SHA-384 for TLS 1.2 ServerKeyExchange and
+CertificateVerify, independently of the negotiated cipher suite and group.
 The client verifies the chain and DNS or IP SAN. SNI and ALPN use the same callbacks as TLS 1.3.
 For mutual authentication, load the server's trusted client CAs and set
 the verification policy before creating the connection. The same policy
@@ -399,8 +401,9 @@ With `SSL_VERIFY_PEER` alone the server accepts an empty client certificate
 list. A supplied certificate must pass chain validation, the client-auth
 usage check and proof of private key possession. The client sends its
 identity only when the server requests a compatible certificate. TLS 1.2
-supports P-256 with ECDSA and RSA-2048 with RSA-PSS or PKCS#1 v1.5, all
-using SHA-256. The client's key type is independent of the server's suite.
+supports ECDSA with SHA-256 for P-256 and SHA-384 for P-384, and RSA-2048
+with RSA-PSS or PKCS#1 v1.5 using SHA-256. The client's key type is
+independent of the server's suite.
 After success, use `SSL_get0_peer_certificate`, `SSL_get_peer_cert_chain`
 and `SSL_get0_verified_chain` to inspect the peer.
 
@@ -820,7 +823,7 @@ Configure the client identity with `SSL_CTX_use_certificate_chain_file` and
 Use the client leaf first, followed by its intermediates, and omit the root.
 The leaf must support client authentication. The client sends its identity
 only when the server requests a suitable certificate and the server has
-passed verification. RSA-2048, P-256 and Ed25519 keys are supported.
+passed verification. RSA-2048, P-256, P-384 and Ed25519 keys are supported.
 
 On the server, load the client CA with `SSL_CTX_load_verify_locations` or
 select system roots with `SSL_CTX_set_default_verify_paths`. Choose the policy
@@ -935,10 +938,13 @@ when applicable, and the reference identity against the leaf's SAN. The CA must 
 critical CA basic constraints and the certificate-signing key usage. The
 client rejects unsupported critical extensions. It checks TLS
 `CertificateVerify` with `ed25519` for Ed25519 leaves,
-`ecdsa_secp256r1_sha256` for P-256 leaves and `rsa_pss_rsae_sha256` for RSA leaves.
+`ecdsa_secp256r1_sha256` for P-256 leaves, `ecdsa_secp384r1_sha384` for
+P-384 leaves and `rsa_pss_rsae_sha256` for RSA leaves. The leaf key selects
+the signature scheme. The cipher suite selects the transcript hash.
 The verifier accepts ECDSA with SHA-384 from P-384 issuers, including intermediates
 and trust anchors. A P-256 leaf can therefore authenticate the handshake with a
-P-384 issuer. TLS 1.3 advertises this combination in `signature_algorithms_cert`.
+P-384 issuer. TLS 1.3 advertises both curves in `signature_algorithms` and
+`signature_algorithms_cert`.
 RSA keys use exponent 65537 and
 2048, 3072 or 4096 bits. The client accepts Ed25519 leaves issued by RSA
 or Ed25519 CAs and verifies Ed25519 signatures across the chain. RSA
@@ -1307,16 +1313,17 @@ if (!bhash_tls13_client_set_certificate(client, (uintptr_t)chain, 2,
 
 The client copies the inputs during the call. For Ed25519, supply a 32-byte
 seed or an unencrypted PKCS#8 DER key in the [RFC 8410 format](https://www.rfc-editor.org/rfc/rfc8410.html#section-7).
-For RSA-2048, use unencrypted PKCS#8 or PKCS#1 DER. For P-256, use SEC1 or
-unencrypted PKCS#8 DER with the named curve `prime256v1`. The leaf must permit
+For RSA-2048, use unencrypted PKCS#8 or PKCS#1 DER. For EC keys, use SEC1 or
+unencrypted PKCS#8 DER with the named curve `prime256v1` or `secp384r1`.
+The leaf must permit
 digital signatures and client authentication when those usage extensions are
 present. The encoded list fits in one TLS record, with up to 32 certificates
 of at most 8192 bytes each and a 16000-byte limit including the entry headers.
 
 The client sends the chain only after the server requests it and the client
 verifies the server certificate, signature and Finished message. It signs
-the handshake transcript with Ed25519, ECDSA P-256 with SHA-256 or RSA-PSS with SHA-256 according to
-the leaf key. It checks the issuer signatures against the server's certificate
+the handshake transcript with Ed25519, ECDSA P-256 with SHA-256, ECDSA P-384
+with SHA-384 or RSA-PSS with SHA-256 according to the leaf key. It checks the issuer signatures against the server's certificate
 signature list separately. If the client lacks a matching identity, it sends
 an empty list and the server decides whether to continue. This API covers
 initial handshakes. Session tickets carry
@@ -1379,11 +1386,11 @@ bhash_tls13 server = bhash_tls13_server_new_x509_rsa(
     (uintptr_t)entropy, input, output);
 ```
 
-The P-256 constructor takes the same arguments as the RSA constructor.
+The EC constructor takes the same arguments as the RSA constructor.
 It accepts SEC1 or unencrypted PKCS#8 DER, derives the public point and
 checks it against the leaf. Each endpoint signs its TLS `CertificateVerify`
-with ECDSA and SHA-256 using a fresh random nonce. X25519 remains the key
-exchange group. Certificates can be signed by P-256, Ed25519 or RSA issuers
+with ECDSA and SHA-256 or SHA-384 using a fresh random nonce. X25519 remains the key
+exchange group. Certificates can be signed by P-256, P-384, Ed25519 or RSA issuers
 with the corresponding supported signature scheme.
 
 The Ed25519 constructor checks the seed against the leaf key and uses
