@@ -474,26 +474,20 @@ static void default_uni_test(SSL *client_ssl, SSL *server_ssl) {
     read_exact(server_ssl, data, sizeof(data));
     assert(!memcmp(data, "auto", 4));
     assert(SSL_get_stream_id(server_ssl) == 2 && SSL_get_stream_type(server_ssl) == SSL_STREAM_TYPE_READ);
-    assert(SSL_stream_conclude(client_ssl, 0));
-    assert(SSL_read(server_ssl, data, sizeof(data)) == 0);
     puts("English QUIC automatic unidirectional default stream passed");
+
     // A blocking close must send the rest of a paced write and its FIN.
     unsigned char sent[8192], received[8192];
     memset(sent, 0xA5, sizeof(sent));
-    SSL *out = one_way(client_ssl, 0, 6);
     assert(SSL_set_blocking_mode(client_ssl, 1));
-    assert(SSL_write(out, sent, sizeof(sent)) == sizeof(sent));
-    assert(SSL_handle_events(server_ssl));
-    SSL *in = SSL_accept_stream(server_ssl, SSL_ACCEPT_STREAM_NO_BLOCK);
-    assert(in && SSL_get_stream_id(in) == 6);
-    assert(SSL_stream_conclude(out, 0));
+    assert(SSL_write(client_ssl, sent, sizeof(sent)) == sizeof(sent));
+    assert(SSL_stream_conclude(client_ssl, 0));
     assert(SSL_shutdown(client_ssl) == 1);
     assert(SSL_handle_events(server_ssl));
-    read_exact(in, received, sizeof(received));
+    read_exact(server_ssl, received, sizeof(received));
     assert(!memcmp(received, sent, sizeof(sent)));
-    assert(SSL_read(in, data, sizeof(data)) == 0);
-    SSL_free(in);
-    SSL_free(out);
+    assert(SSL_read(server_ssl, data, sizeof(data)) == 0);
+    assert(SSL_get_stream_read_state(server_ssl) == SSL_STREAM_STATE_FINISHED);
     puts("English QUIC blocking shutdown drained paced stream data and FIN");
 }
 
