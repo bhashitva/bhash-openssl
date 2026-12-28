@@ -660,7 +660,7 @@ trap 'rm -rf -- "$stage"' EXIT
         options=(-min_protocol TLSv1.2 -max_protocol TLSv1.3)
         if [[ $version != both ]]; then options=(-"$version"); fi
         timeout 10 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" \
-            -cipher ECDHE-ECDSA-AES128-GCM-SHA256 -ciphersuites TLS_AES_128_GCM_SHA256 \
+            -cipher ECDHE-ECDSA-AES256-GCM-SHA384 -ciphersuites TLS_AES_128_GCM_SHA256 \
             -groups X25519:P-256 -alpn http/1.1 -servername server.example.test \
             -verify_hostname server.example.test -verify_return_error -CAfile compat-ca.pem \
             -quiet <cli-request >tls-range-response
@@ -669,7 +669,7 @@ trap 'rm -rf -- "$stage"' EXIT
     wait "$listener"
     cat tls-range-port
 
-    for profile in ec rsa mtls-ec mtls-rsa; do
+    for profile in ec rsa ec256 rsa256 mtls-ec mtls-rsa mtls-ec256 mtls-rsa256; do
         driver=tls12
         key_profile=$profile
         request=()
@@ -679,7 +679,7 @@ trap 'rm -rf -- "$stage"' EXIT
             key_profile=${profile#mtls-}
             request=(-Verify 2 -verify_return_error -CAfile compat-ca.pem)
             client_identity=(-cert compat-client-leaf.pem -cert_chain compat-issuer.pem -key compat-client.key)
-            if [[ $key_profile == rsa ]]; then
+            if [[ $key_profile == rsa* ]]; then
                 request+=(-client_sigalgs rsa_pkcs1_sha256)
                 client_identity=(-cert compat-rsa-client-leaf.pem -cert_chain compat-issuer.pem -key compat-rsa-client.key)
             fi
@@ -687,11 +687,12 @@ trap 'rm -rf -- "$stage"' EXIT
         suite=ECDHE-ECDSA-AES128-GCM-SHA256
         site=server.example.test
         identity=(-cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key)
-        if [[ $profile == rsa ]]; then
+        if [[ $profile == rsa* ]]; then
             suite=ECDHE-RSA-AES128-GCM-SHA256
             site=other.example.test
             identity=(-cert compat-site.pem -key compat-site.key)
         fi
+        if [[ $profile == *256 ]]; then suite=${suite/AES128-GCM-SHA256/AES256-GCM-SHA384}; fi
         options=(-tls1_2 -cipher "$suite" -groups X25519:P-256 -alpn http/1.1)
         port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 \
@@ -758,6 +759,7 @@ trap 'rm -rf -- "$stage"' EXIT
             cat "$port_file"
         done
 
+        if [[ $profile == *256 ]]; then continue; fi
         options=(-dtls1_2 -cipher "$suite" -groups X25519:P-256 -quiet -ign_eof -mtu 1200)
         port=$(python3 -c 'import socket; s=socket.socket(type=socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         printf 'openssl-dtls\n' >&9
