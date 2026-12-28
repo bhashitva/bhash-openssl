@@ -164,12 +164,14 @@ static void unidirectional(SSL *conn, SSL *sync, int server) {
     assert(!memcmp(received, "start", 5));
     // Both endpoints send while their first incoming stream stays unread.
     for (int block = 0; block < 12; block++) {
+        fprintf(stderr, "Unidirectional transfer block %d\n", block + 1);
         for (size_t i = 0; i < sizeof(sent); i++) sent[i] = (unsigned char)(i + block + local);
         assert(SSL_write(busy, sent, sizeof(sent)) == sizeof(sent));
         read_exact(peer_busy, received, sizeof(received));
         for (size_t i = 0; i < sizeof(received); i++)
             assert(received[i] == (unsigned char)(i + block + remote));
     }
+    fprintf(stderr, "Finishing unidirectional transfers\n");
     assert(SSL_stream_conclude(busy, 0));
     char end;
     assert(SSL_read(peer_busy, &end, 1) == 0 && SSL_get_error(peer_busy, 0) == SSL_ERROR_ZERO_RETURN);
@@ -183,10 +185,12 @@ static void unidirectional(SSL *conn, SSL *sync, int server) {
     read_exact(peer_slow, received, 4);
     assert(!memcmp(received, "held", 4));
     // RESET_STREAM may discard unread data. Confirm both reads before resetting.
+    fprintf(stderr, "Synchronizing unidirectional readers\n");
     round_trip(sync, "held-read", server);
     SSL_STREAM_RESET_ARGS args = {.quic_error_code = 0x500 + local};
     assert(SSL_stream_reset(slow, &args, sizeof(args)));
     assert(SSL_get_stream_write_state(slow) == SSL_STREAM_STATE_RESET_LOCAL);
+    fprintf(stderr, "Waiting for peer reset\n");
     assert(SSL_read(peer_slow, &end, 1) <= 0);
     uint64_t code;
     assert(SSL_get_stream_read_state(peer_slow) == SSL_STREAM_STATE_RESET_REMOTE);
@@ -221,12 +225,14 @@ static void multiplex(SSL *conn, int server) {
     }
     // Keep stream 0 unread while stream 4 traverses three receive windows.
     for (int block = 0; block < 24; block++) {
+        fprintf(stderr, "Bidirectional transfer block %d\n", block + 1);
         for (size_t i = 0; i < sizeof(data); i++) data[i] = (unsigned char)(block + i);
         if (!server) assert(SSL_write(busy, data, sizeof(data)) == sizeof(data));
         read_exact(busy, reply, sizeof(reply));
         assert(!memcmp(data, reply, sizeof(data)));
         if (server) assert(SSL_write(busy, reply, sizeof(reply)) == sizeof(reply));
     }
+    fprintf(stderr, "Finishing bidirectional transfer\n");
     finish_stream(busy, server);
     if (server) {
         assert(SSL_pending(slow) == 4);
@@ -256,8 +262,10 @@ static void multiplex(SSL *conn, int server) {
         assert(SSL_stream_conclude(reverse, 0));
     }
     SSL_free(reverse);
+    fprintf(stderr, "Starting unidirectional transfers\n");
     unidirectional(conn, slow, server);
     round_trip(slow, "alive", server);
+    fprintf(stderr, "Closing first connection stream\n");
     finish_stream(slow, server);
     puts("QUIC concurrent bidirectional streams, 96 KiB transfer and independent reset passed");
 }
@@ -293,13 +301,18 @@ static SSL *pair_client(udp_socket fd, const char *host, const char *group, unsi
 static void pair_clients(unsigned short port, const char *profile, const char *group) {
     const char *host = !strcmp(profile, "rsa") ? "other.example.test" : "server.example.test";
     udp_socket first = udp(), second = udp();
+    fprintf(stderr, "Connecting first client\n");
     SSL *a = pair_client(first, host, group, port);
+    fprintf(stderr, "Connecting second client\n");
     SSL *b = pair_client(second, host, group, port);
+    assert(SSL_handle_events(b));
     multiplex(a, 0);
+    fprintf(stderr, "Testing second connection\n");
     round_trip(b, "second", 0);
     char end;
     SSL_free(a);
     closesocket(first);
+    fprintf(stderr, "Testing second connection after closing first\n");
     round_trip(b, "still connected", 0);
     assert(SSL_stream_conclude(b, 0));
     assert(SSL_read(b, &end, 1) == 0);
@@ -380,15 +393,19 @@ static void serve(const char *profile, const char *group) {
     assert(!SSL_get_accept_connection_queue_len(listener));
     printf("%d\n", (int)ntohs(address.sin_port));
     fflush(stdout);
+    fprintf(stderr, "Accepting first client\n");
     SSL *a = accept_peer(listener, group);
+    fprintf(stderr, "Accepting second client\n");
     SSL *b = accept_peer(listener, group);
     assert(a != b && calls == 2 && !SSL_get_accept_connection_queue_len(listener));
     multiplex(a, 1);
+    fprintf(stderr, "Waiting for second connection stream\n");
     SSL *sb = accept_stream(b);
     round_trip(sb, "second", 1);
     assert(SSL_shutdown(a) >= 0);
     SSL_free(a);
     round_trip(sb, "still connected", 1);
+    fprintf(stderr, "Closing second connection\n");
     finish_peer(b, sb);
     SSL_free(listener);
     assert(!getsockname(fd, (struct sockaddr *)&address, &length));
@@ -457,12 +474,63 @@ static void default_uni_test(SSL *client_ssl, SSL *server_ssl) {
     read_exact(server_ssl, data, sizeof(data));
     assert(!memcmp(data, "auto", 4));
     assert(SSL_get_stream_id(server_ssl) == 2 && SSL_get_stream_type(server_ssl) == SSL_STREAM_TYPE_READ);
-    assert(SSL_stream_conclude(client_ssl, 0));
-    assert(SSL_read(server_ssl, data, sizeof(data)) == 0);
     puts("English QUIC automatic unidirectional default stream passed");
+
+    // A blocking close must send the rest of a paced write and its FIN.
+    unsigned char sent[8192], received[8192];
+    memset(sent, 0xA5, sizeof(sent));
+    assert(SSL_set_blocking_mode(client_ssl, 1));
+    assert(SSL_write(client_ssl, sent, sizeof(sent)) == sizeof(sent));
+    assert(SSL_stream_conclude(client_ssl, 0));
+    assert(SSL_shutdown(client_ssl) == 1);
+    assert(SSL_handle_events(server_ssl));
+    read_exact(server_ssl, received, sizeof(received));
+    assert(!memcmp(received, sent, sizeof(sent)));
+    assert(SSL_read(server_ssl, data, sizeof(data)) == 0);
+    assert(SSL_get_stream_read_state(server_ssl) == SSL_STREAM_STATE_FINISHED);
+    puts("English QUIC blocking shutdown drained paced stream data and FIN");
 }
 
 enum stream_case { BIDIRECTIONAL, UNIDIRECTIONAL, DEFAULT_UNIDIRECTIONAL };
+
+static SSL *connect_loopback(SSL *listener, udp_socket fd, unsigned short port, SSL **client_ssl) {
+    SSL *c = client("server.example.test", "X25519");
+    BIO_ADDR *target = loopback(port);
+    assert(SSL_set_fd(c, (int)fd) && SSL_set1_initial_peer_addr(c, target));
+    BIO_ADDR_free(target);
+    assert(SSL_set_default_stream_mode(c, SSL_DEFAULT_STREAM_MODE_NONE));
+    int r = SSL_connect(c);
+    assert(r < 0 && SSL_get_error(c, r) == SSL_ERROR_WANT_READ);
+    SSL *s = NULL;
+    for (int turn = 0; turn < 100 && !s; turn++) {
+        assert(SSL_handle_events(c));
+        s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    }
+    assert(s && SSL_is_init_finished(c));
+    assert(SSL_handle_events(c) && SSL_handle_events(listener));
+    *client_ssl = c;
+    return s;
+}
+
+static void shared_deadline(SSL *listener, SSL *sender, unsigned short port) {
+    udp_socket fd = udp();
+    SSL *peer;
+    SSL *idle = connect_loopback(listener, fd, port, &peer);
+    struct timeval tv;
+    int infinite;
+    assert(SSL_get_event_timeout(idle, &tv, &infinite) && infinite);
+    SSL *stream = SSL_new_stream(sender, SSL_STREAM_FLAG_UNI);
+    assert(stream && SSL_write(stream, "timer", 5) == 5);
+    // The idle connection shares the socket and needs the sender's deadline.
+    assert(SSL_get_event_timeout(idle, &tv, &infinite) && !infinite);
+    assert(SSL_get_event_timeout(listener, &tv, &infinite) && !infinite);
+    assert(SSL_stream_conclude(stream, 0));
+    SSL_free(stream);
+    SSL_free(idle);
+    SSL_free(peer);
+    closesocket(fd);
+    puts("QUIC shared listener deadline passed");
+}
 
 static void credit_test(enum stream_case mode) {
     int uni = mode == UNIDIRECTIONAL;
@@ -481,22 +549,15 @@ static void credit_test(enum stream_case mode) {
     socklen_t length = sizeof(address);
     assert(!getsockname(fd, (struct sockaddr *)&address, &length));
     assert(SSL_set_fd(listener, (int)fd) && SSL_set_blocking_mode(listener, 0) && SSL_listen(listener));
-    SSL *c = client("server.example.test", "X25519");
-    BIO_ADDR *target = loopback(ntohs(address.sin_port));
-    assert(SSL_set_fd(c, (int)peer) && SSL_set1_initial_peer_addr(c, target));
-    BIO_ADDR_free(target);
-    assert(SSL_set_default_stream_mode(c, SSL_DEFAULT_STREAM_MODE_NONE));
-    int r = SSL_connect(c);
-    assert(r < 0 && SSL_get_error(c, r) == SSL_ERROR_WANT_READ);
-    SSL *s = NULL;
-    for (int turn = 0; turn < 100 && !s; turn++) {
-        assert(SSL_handle_events(c));
-        s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    SSL *c;
+    unsigned short port = ntohs(address.sin_port);
+    SSL *s = connect_loopback(listener, peer, port, &c);
+    if (mode == BIDIRECTIONAL) {
+        shared_deadline(listener, s, port);
+        assert(SSL_handle_events(c) && SSL_handle_events(listener));
     }
-    assert(s && SSL_is_init_finished(c));
     if (mode == DEFAULT_UNIDIRECTIONAL) {
         default_uni_test(c, s);
-        SSL_shutdown(c);
         SSL_free(c);
         SSL_free(s);
         SSL_free(listener);

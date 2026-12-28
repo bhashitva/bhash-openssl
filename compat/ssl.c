@@ -1996,14 +1996,19 @@ int SSL_net_read_desired(SSL *ssl) {
 
 int SSL_net_write_desired(SSL *ssl) {
     if (!SSL_is_quic(ssl) || ssl->failed) return 0;
-    if (!ssl->listener) return ssl->quic->pending != 0;
-    for (SSL *peer = ssl->connections; peer; peer = peer->next)
+    SSL *listener = SSL_get0_listener(ssl);
+    if (!listener) return ssl->quic->pending != 0;
+    for (SSL *peer = listener->connections; peer; peer = peer->next)
         if (!peer->failed && peer->quic->pending) return 1;
     return 0;
 }
 
 int SSL_get_event_timeout(SSL *ssl, struct timeval *tv, int *infinite) {
     if (!ssl || ssl->failed) return 0;
+    // A child shares the listener's receive queue. An event loop waiting
+    // on it must also wake when another peer needs to send a paced flight.
+    SSL *listener = SSL_get0_listener(ssl);
+    if (listener) ssl = listener;
     int64_t delay = quic_delay(ssl->quic);
     if (ssl->listener) {
         for (SSL *peer = ssl->connections; peer; peer = peer->next) {
@@ -2395,6 +2400,13 @@ int SSL_shutdown(SSL *ssl) {
     if (!ssl->cipher || ssl->write_data) return fail(ssl, BAD_CONFIGURATION);
     if (ssl->quic) {
         if (ssl->stream) return SSL_stream_conclude(ssl, 0) ? 1 : -1;
+        // CONNECTION_CLOSE takes priority over stream frames. Let the
+        // normal event loop transmit queued bytes and FIN first.
+        while (ssl->blocking && !ssl->sent && (ssl->quic->pending || bhash_compat_quic_queued(ssl->quic->conn))) {
+            if (!SSL_handle_events(ssl)) return -1;
+            if (!ssl->quic->pending && !bhash_compat_quic_queued(ssl->quic->conn)) break;
+            if (!quic_wait(ssl)) return fail(ssl, BAD_BIO);
+        }
         if (!ssl->sent && bhash_quic_close(ssl->quic->conn) != 1) return fail(ssl, BAD_RECORD);
         ssl->sent = 1;
         if (!SSL_handle_events(ssl)) return -1;

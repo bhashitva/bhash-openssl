@@ -73,6 +73,7 @@ int compat_error_at(enum compat_error code, const char *file, int line, const ch
 #define compat_error(code) compat_error_at((code), __FILE__, __LINE__, __func__)
 void compat_clear(void *ptr, size_t length);
 int64_t bhash_compat_quic_timer(bhash_quic conn, uintptr_t now);
+int64_t bhash_compat_quic_queued(bhash_quic conn);
 bhash_quic bhash_compat_quic_server(uintptr_t chain, int64_t count, uintptr_t key, int64_t key_size,
     uintptr_t alpn, int64_t alpn_size, int64_t group, uintptr_t callback, uintptr_t context);
 int64_t bhash_compat_quic_stream(bhash_quic conn, int64_t id, uintptr_t info);
