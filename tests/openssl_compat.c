@@ -1572,18 +1572,23 @@ static void range_network(void) {
     puts("TLS version range on one listener passed with OpenSSL TLS 1.2 P-256 ChaCha20-Poly1305, incompatible, TLS 1.3 and dual-version clients");
 }
 
-static void fragmented_hello(int version) {
+static void fragmented_hello(int version, int preset) {
     SSL_CTX *ctx = range_context();
     SSL *server = SSL_new(ctx);
     SSL_CTX_free(ctx);
     SSL *client = version == TLS1_2_VERSION ? endpoint12(0, 0, host) : endpoint(0, host, SERVER_ONLY, "compat-ca.pem");
     CHECK(server);
+    if (preset) {
+        CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(client), "DEFAULT"));
+        CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(server), "DEFAULT"));
+    }
     SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
     CHECK(wants_io(client, SSL_connect(client)));
     unsigned char hello[4096], first[7];
     int length = BIO_read(SSL_get_wbio(client), hello, sizeof(hello));
     CHECK(length > 7 && hello[0] == 22 && length == 5 + 256 * hello[3] + hello[4]);
+    if (preset) CHECK(length > 1280);
     // Split the handshake header across records and pause before the second record.
     memcpy(first, hello, sizeof(first));
     first[3] = 0;
@@ -1610,6 +1615,10 @@ static void fragmented_hello(int version) {
         copy_wire(server, client);
     }
     CHECK(SSL_version(client) == version && SSL_version(server) == version);
+    if (preset) {
+        CHECK(!strcmp(SSL_get0_group_name(client), "X25519MLKEM768"));
+        CHECK(!strcmp(SSL_get0_group_name(server), "X25519MLKEM768"));
+    }
     SSL_free(client);
     SSL_free(server);
 }
@@ -1728,13 +1737,16 @@ static void group_list_checks(void) {
 }
 #endif
 
-enum kem_mode { SINGLE_GROUP, DEFERRED_SHARE, GROUP_LIST, MULTIPLE_SHARES, TUPLE_SELECTION };
+enum kem_mode { SINGLE_GROUP, DEFERRED_SHARE, GROUP_LIST, MULTIPLE_SHARES, TUPLE_SELECTION, DEFAULT_GROUPS };
 
 static void kem_network(int port, const char *group, enum kem_mode mode) {
     SSL_CTX *ctx = make_context(!port, SERVER_ONLY, "compat-ca.pem");
     CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
     char groups[128];
-    if (mode == MULTIPLE_SHARES) {
+    if (mode == DEFAULT_GROUPS) {
+        // Restrict the server to X25519 for the classical fallback case.
+        snprintf(groups, sizeof(groups), "%s", port || strcmp(group, "X25519") ? "DEFAULT" : group);
+    } else if (mode == MULTIPLE_SHARES) {
         const char *other = !strcmp(group, "MLKEM512") ? "MLKEM1024" : "MLKEM512";
         if (!strcmp(group, "X25519")) {
             snprintf(groups, sizeof(groups), "%s", port ? "*MLKEM512:*X25519" : "X25519:MLKEM512");
@@ -1776,7 +1788,8 @@ static void kem_network(int port, const char *group, enum kem_mode mode) {
     SSL_free(ssl);
     close_loopback(fd);
     if (!port) close_loopback(listener);
-    const char *description = mode == MULTIPLE_SHARES ? " multiple shares" :
+    const char *description = mode == DEFAULT_GROUPS ? " DEFAULT preset" :
+        mode == MULTIPLE_SHARES ? " multiple shares" :
         mode == TUPLE_SELECTION ? " tuple selection" : mode == GROUP_LIST ? " group list" :
         mode == DEFERRED_SHARE ? " HelloRetryRequest" : "";
     printf("TLS 1.3 %s %s%s with OpenSSL passed\n", group, port ? "client" : "server", description);
@@ -2547,8 +2560,9 @@ int main(int argc, char **argv) {
         mtls12_proof(0);
         mtls12_proof(1);
         puts("TLS 1.2 mTLS policy, callbacks, shared listener and CertificateVerify checks passed");
-        fragmented_hello(TLS1_2_VERSION);
-        fragmented_hello(TLS1_3_VERSION);
+        fragmented_hello(TLS1_2_VERSION, 0);
+        fragmented_hello(TLS1_3_VERSION, 0);
+        fragmented_hello(TLS1_3_VERSION, 1);
         range_rejections();
         puts("TLS version range fragmented ClientHello, downgrade marker and rejection checks passed");
         kem_native_test();
@@ -2620,6 +2634,8 @@ int main(int argc, char **argv) {
     } else if ((argc == 4 || argc == 5) && !strncmp(argv[2], "session-", 8)) {
         void kem_session_network(int, const char *, int, const char *, int);
         kem_session_network(atoi(argv[1]), argv[2] + 8, 0, argv[3], argc == 5);
+    } else if (argc == 3 && !strncmp(argv[2], "preset-", 7)) {
+        kem_network(atoi(argv[1]), argv[2] + 7, DEFAULT_GROUPS);
     } else if (argc == 3 && !strncmp(argv[2], "multi-", 6)) {
         kem_network(atoi(argv[1]), argv[2] + 6, MULTIPLE_SHARES);
     } else if (argc == 3 && !strcmp(argv[2], "tuple")) {

@@ -555,6 +555,7 @@ trap 'rm -rf -- "$stage"' EXIT
         modes=("$profile" "retry-$group" "prefs-$group" "multi-$group")
         if [[ $profile == MLKEM512 ]]; then modes+=("prefs-X25519" "multi-X25519"); fi
         if [[ $profile == MLKEM768 ]]; then modes+=("tuple"); fi
+        if [[ $group == X25519MLKEM768 ]]; then modes+=("preset-$group" "preset-X25519"); fi
         for mode in "${modes[@]}"; do
             selected=$group
             if [[ $mode == *-X25519 ]]; then selected=X25519; fi
@@ -568,6 +569,8 @@ trap 'rm -rf -- "$stage"' EXIT
             elif [[ $mode == multi-* ]]; then
                 client_groups="*X25519:*$selected"
                 if [[ $selected == X25519 ]]; then client_groups="*MLKEM512:*X25519"; fi
+            elif [[ $mode == preset-* ]]; then
+                client_groups=DEFAULT
             elif [[ $mode == tuple ]]; then
                 client_groups="MLKEM1024:*X25519:*MLKEM768"
             fi
@@ -606,6 +609,10 @@ trap 'rm -rf -- "$stage"' EXIT
                 # Both peers must complete the handshake without a retry.
                 for trace in "$mode-server.msg" "$mode-client.msg"; do
                     grep -qi 'ServerHello' "$trace"
+                    if [[ $mode == preset-* ]]; then
+                        # OpenSSL reports the handshake length in hexadecimal. Require at least 1280 bytes.
+                        grep -Eqi 'Handshake \[length 0[5-9a-f][0-9a-f]{2}\], ClientHello' "$trace"
+                    fi
                     if grep -qi 'cf 21 ad 74 e5 9a 61 11' "$trace"; then exit 1; fi
                 done
             fi

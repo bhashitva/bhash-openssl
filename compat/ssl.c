@@ -308,6 +308,10 @@ static const struct {
 
 int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
     if (!ctx || !groups) return compat_error(BAD_ARGUMENT);
+    // Expand the TLS preset through the same parser as an explicit list.
+    // P-256 preserves the TLS 1.2 fallback and is filtered out for TLS 1.3.
+    if (!ctx->method->quic && !ctx->method->dtls && !strcmp(groups, "DEFAULT"))
+        groups = "*X25519MLKEM768:*X25519:P-256";
     uint16_t ids[sizeof(tls_groups) / sizeof(tls_groups[0])];
     int count = 0, shares = 0, share_mask = 0, tuple_ends = 0;
     for (;;) {

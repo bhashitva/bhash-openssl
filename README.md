@@ -180,7 +180,15 @@ compares seeded keys and deterministic signatures byte for byte with OpenSSL
 For a certificate-authenticated connection, call
 `SSL_CTX_set1_groups_list(ctx, "SecP384r1MLKEM1024")` or select one of
 the other groups below on both endpoints before creating their `SSL` objects.
-The default is X25519. Both endpoints accept an ordered, colon-separated
+The default is X25519. To opt into the TLS 1.3 hybrid preset, call
+`SSL_CTX_set1_groups_list(ctx, "DEFAULT")` on either endpoint. Clients send
+X25519MLKEM768 and X25519 shares in that order. A server restricted to
+X25519 can use the second share immediately. With the preset on both
+endpoints, the server prefers X25519MLKEM768. This standalone preset uses
+the supported subset of the OpenSSL group list and keeps X25519 and P-256
+available for TLS 1.2. The larger ClientHello can span multiple TCP segments.
+
+Both endpoints accept an ordered, colon-separated
 list of distinct group names. For example, a server configured with
 `SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768:MLKEM768:X25519")`
 selects its first group also advertised by the client. If the client has
