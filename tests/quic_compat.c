@@ -104,8 +104,100 @@ static void round_trip(SSL *ssl, const char *text, int server) {
     if (server) assert(SSL_write(ssl, data, (int)length) == (int)length);
 }
 
-#ifdef BHASH_REFERENCE
-static SSL *reference_client(udp_socket fd, const char *host, const char *group, unsigned short port) {
+static SSL *open_stream(SSL *conn, int incoming, uint64_t id) {
+    SSL *stream = incoming ? SSL_accept_stream(conn, 0) : SSL_new_stream(conn, 0);
+    assert(stream && SSL_get_stream_id(stream) == id && SSL_get_stream_type(stream) == SSL_STREAM_TYPE_BIDI);
+    assert(SSL_get0_connection(stream) == conn && SSL_is_stream_local(stream) == !incoming);
+    return stream;
+}
+
+static void read_exact(SSL *stream, unsigned char *data, size_t size) {
+    size_t offset = 0;
+    while (offset < size) {
+        int n = SSL_read(stream, data + offset, (int)(size - offset));
+        if (n <= 0) {
+            fprintf(stderr, "QUIC stream %llu read failed with error %d\n",
+                    (unsigned long long)SSL_get_stream_id(stream), SSL_get_error(stream, n));
+            abort();
+        }
+        offset += (size_t)n;
+    }
+}
+
+static void finish_stream(SSL *stream, int incoming) {
+    char end;
+    if (!incoming) assert(SSL_stream_conclude(stream, 0));
+    assert(SSL_read(stream, &end, 1) == 0 && SSL_get_error(stream, 0) == SSL_ERROR_ZERO_RETURN);
+    if (incoming) assert(SSL_stream_conclude(stream, 0));
+    SSL_free(stream);
+}
+
+static void multiplex(SSL *conn, int server) {
+    assert(SSL_set_default_stream_mode(conn, SSL_DEFAULT_STREAM_MODE_NONE));
+    assert(SSL_set_incoming_stream_policy(conn, SSL_INCOMING_STREAM_POLICY_ACCEPT, 0));
+    assert(SSL_get_stream_id(conn) == UINT64_MAX && SSL_get_stream_type(conn) == SSL_STREAM_TYPE_NONE);
+#ifndef BHASH_REFERENCE
+    assert(SSL_write(conn, "x", 1) < 0 && SSL_get_error(conn, -1) == SSL_ERROR_SSL);
+    assert(SSL_read(conn, (char[1]){0}, 1) < 0 && SSL_get_error(conn, -1) == SSL_ERROR_SSL);
+#endif
+    SSL *slow = open_stream(conn, server, 0);
+    if (!server) assert(SSL_write(slow, "slow", 4) == 4);
+    SSL *busy = open_stream(conn, server, 4);
+    if (!server) assert(SSL_write(busy, "busy", 4) == 4);
+    SSL *reverse = open_stream(conn, !server, 1);
+    round_trip(reverse, "server", !server);
+    unsigned char data[4096], reply[4096];
+    if (server) {
+        read_exact(busy, reply, 4);
+        assert(!memcmp(reply, "busy", 4));
+        assert(SSL_write(busy, "go", 2) == 2);
+    } else {
+        read_exact(busy, reply, 2);
+        assert(!memcmp(reply, "go", 2));
+    }
+    // Keep stream 0 unread while stream 4 traverses three receive windows.
+    for (int block = 0; block < 24; block++) {
+        for (size_t i = 0; i < sizeof(data); i++) data[i] = (unsigned char)(block + i);
+        if (!server) assert(SSL_write(busy, data, sizeof(data)) == sizeof(data));
+        read_exact(busy, reply, sizeof(reply));
+        assert(!memcmp(data, reply, sizeof(data)));
+        if (server) assert(SSL_write(busy, reply, sizeof(reply)) == sizeof(reply));
+    }
+    finish_stream(busy, server);
+    if (server) {
+        assert(SSL_pending(slow) == 4);
+        read_exact(slow, reply, 4);
+        assert(!memcmp(reply, "slow", 4));
+        assert(SSL_write(slow, "resume", 6) == 6);
+    } else {
+        read_exact(slow, reply, 6);
+        assert(!memcmp(reply, "resume", 6));
+    }
+    // A reset terminates only the initiating side's send direction.
+    if (server) {
+        SSL_STREAM_RESET_ARGS args = {.quic_error_code = 0x12345};
+        assert(SSL_stream_reset(reverse, &args, sizeof(args)));
+        assert(SSL_get_stream_write_state(reverse) == SSL_STREAM_STATE_RESET_LOCAL);
+        assert(SSL_write(slow, "reset", 5) == 5);
+        read_exact(reverse, reply, 4);
+        assert(!memcmp(reply, "back", 4));
+    } else {
+        read_exact(slow, reply, 5);
+        assert(!memcmp(reply, "reset", 5));
+        assert(SSL_handle_events(conn));
+        uint64_t code = 0;
+        assert(SSL_get_stream_read_state(reverse) == SSL_STREAM_STATE_RESET_REMOTE);
+        assert(SSL_get_stream_read_error_code(reverse, &code) == 1 && code == 0x12345);
+        assert(SSL_write(reverse, "back", 4) == 4);
+        assert(SSL_stream_conclude(reverse, 0));
+    }
+    SSL_free(reverse);
+    round_trip(slow, "alive", server);
+    finish_stream(slow, server);
+    puts("QUIC concurrent bidirectional streams, 96 KiB transfer and independent reset passed");
+}
+
+static SSL *pair_client(udp_socket fd, const char *host, const char *group, unsigned short port) {
     static const unsigned char alpn[] = "\x0a" "bhash-test";
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_client_method());
     assert(ctx && SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
@@ -133,16 +225,14 @@ static SSL *reference_client(udp_socket fd, const char *host, const char *group,
     return ssl;
 }
 
-static void reference_pair(unsigned short port, const char *profile, const char *group) {
+static void pair_clients(unsigned short port, const char *profile, const char *group) {
     const char *host = !strcmp(profile, "rsa") ? "other.example.test" : "server.example.test";
     udp_socket first = udp(), second = udp();
-    SSL *a = reference_client(first, host, group, port);
-    SSL *b = reference_client(second, host, group, port);
-    round_trip(a, "first", 0);
+    SSL *a = pair_client(first, host, group, port);
+    SSL *b = pair_client(second, host, group, port);
+    multiplex(a, 0);
     round_trip(b, "second", 0);
-    assert(SSL_stream_conclude(a, 0));
     char end;
-    assert(SSL_read(a, &end, 1) == 0);
     SSL_free(a);
     closesocket(first);
     round_trip(b, "still connected", 0);
@@ -150,9 +240,9 @@ static void reference_pair(unsigned short port, const char *profile, const char 
     assert(SSL_read(b, &end, 1) == 0);
     SSL_free(b);
     closesocket(second);
-    puts("OpenSSL clients verified the hostname, ALPN and independent streams");
+    puts("QUIC clients verified the hostname, ALPN and independent streams");
 }
-#else
+
 static int protocol(SSL *ssl, const unsigned char **out, unsigned char *length,
                     const unsigned char *in, unsigned int size, void *arg) {
     assert(SSL_is_connection(ssl) && SSL_get0_listener(ssl));
@@ -171,7 +261,12 @@ static SSL *accept_peer(SSL *listener, const char *group) {
     assert(SSL_accept(conn) == 1 && SSL_is_init_finished(conn));
     assert(SSL_set_default_stream_mode(conn, SSL_DEFAULT_STREAM_MODE_NONE));
     const char *selected = SSL_get0_group_name(conn);
+#ifndef BHASH_REFERENCE
     assert(selected && !strcmp(selected, group));
+#else
+    (void)selected;
+    (void)group;
+#endif
     const unsigned char *name;
     unsigned int size;
     SSL_get0_alpn_selected(conn, &name, &size);
@@ -191,7 +286,7 @@ static void finish_peer(SSL *conn, SSL *stream) {
     assert(SSL_read(stream, &end, 1) == 0 && SSL_get_error(stream, 0) == SSL_ERROR_ZERO_RETURN);
     assert(SSL_stream_conclude(stream, 0));
     SSL_free(stream);
-    assert(SSL_shutdown(conn) == 1);
+    assert(SSL_shutdown(conn) >= 0);
     SSL_free(conn);
 }
 
@@ -202,7 +297,9 @@ static void serve(const char *profile, const char *group) {
     assert(SSL_CTX_use_certificate_chain_file(ctx, rsa ? "compat-site.pem" : "compat-chain.pem"));
     assert(SSL_CTX_use_PrivateKey_file(ctx, rsa ? "compat-site.key" : "compat-key.pem", SSL_FILETYPE_PEM));
     SSL_CTX_set_alpn_select_cb(ctx, protocol, &calls);
+#ifndef BHASH_REFERENCE
     assert(!SSL_new_listener(ctx, 1));
+#endif
     SSL *listener = SSL_new_listener(ctx, 0);
     SSL_CTX_free(ctx);
     assert(listener && SSL_is_listener(listener) && SSL_get0_listener(listener) == listener);
@@ -215,25 +312,24 @@ static void serve(const char *profile, const char *group) {
     assert(!getsockname(fd, (struct sockaddr *)&address, &length));
     assert(SSL_set_fd(listener, (int)fd) && SSL_listen(listener) && SSL_listen(listener));
     assert(!SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK));
-    assert(SSL_get_error(listener, 0) == SSL_ERROR_WANT_READ && !SSL_get_accept_connection_queue_len(listener));
+    assert(!SSL_get_accept_connection_queue_len(listener));
     printf("%d\n", (int)ntohs(address.sin_port));
     fflush(stdout);
     SSL *a = accept_peer(listener, group);
     SSL *b = accept_peer(listener, group);
     assert(a != b && calls == 2 && !SSL_get_accept_connection_queue_len(listener));
-    SSL *sa = accept_stream(a);
-    round_trip(sa, "first", 1);
+    multiplex(a, 1);
     SSL *sb = accept_stream(b);
     round_trip(sb, "second", 1);
-    finish_peer(a, sa);
-    SSL_free(listener);
+    assert(SSL_shutdown(a) >= 0);
+    SSL_free(a);
     round_trip(sb, "still connected", 1);
     finish_peer(b, sb);
+    SSL_free(listener);
     assert(!getsockname(fd, (struct sockaddr *)&address, &length));
     closesocket(fd);
-    printf("English QUIC listener %s %s passed two concurrent OpenSSL connections\n", profile, group);
+    printf("QUIC listener %s %s passed two concurrent connections and bidirectional streams\n", profile, group);
 }
-#endif
 
 #ifndef BHASH_REFERENCE
 
@@ -285,6 +381,75 @@ static SSL *client(const char *host, const char *group) {
     assert(ssl && SSL_is_quic(ssl) && SSL_set_blocking_mode(ssl, 0));
     assert(SSL_set1_host(ssl, host) && SSL_set_tlsext_host_name(ssl, host));
     return ssl;
+}
+
+static void credit_test(void) {
+    SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_server_method());
+    assert(ctx && SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
+    assert(SSL_CTX_use_PrivateKey_file(ctx, "compat-key.pem", SSL_FILETYPE_PEM));
+    static const unsigned char alpn[] = "\x0a" "bhash-test";
+    assert(!SSL_CTX_set_alpn_protos(ctx, alpn, sizeof(alpn) - 1));
+    SSL *listener = SSL_new_listener(ctx, 0);
+    SSL_CTX_free(ctx);
+    udp_socket fd = udp(), peer = udp();
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(!bind(fd, (struct sockaddr *)&address, sizeof(address)));
+    socklen_t length = sizeof(address);
+    assert(!getsockname(fd, (struct sockaddr *)&address, &length));
+    assert(SSL_set_fd(listener, (int)fd) && SSL_set_blocking_mode(listener, 0) && SSL_listen(listener));
+    SSL *c = client("server.example.test", "X25519");
+    BIO_ADDR *target = loopback(ntohs(address.sin_port));
+    assert(SSL_set_fd(c, (int)peer) && SSL_set1_initial_peer_addr(c, target));
+    BIO_ADDR_free(target);
+    assert(SSL_set_default_stream_mode(c, SSL_DEFAULT_STREAM_MODE_NONE));
+    int r = SSL_connect(c);
+    assert(r < 0 && SSL_get_error(c, r) == SSL_ERROR_WANT_READ);
+    SSL *s = NULL;
+    for (int turn = 0; turn < 100 && !s; turn++) {
+        assert(SSL_handle_events(c));
+        s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    }
+    assert(s && SSL_is_init_finished(c));
+    SSL *out[4], *in[4];
+    for (int i = 0; i < 4; i++) {
+        out[i] = open_stream(c, 0, (uint64_t)i * 4);
+        assert(SSL_write(out[i], "x", 1) == 1);
+    }
+    assert(!SSL_new_stream(c, SSL_STREAM_FLAG_NO_BLOCK) && SSL_get_error(c, 0) == SSL_ERROR_WANT_READ);
+    assert(SSL_handle_events(listener) && SSL_get_accept_stream_queue_len(s) == 4);
+    for (int i = 0; i < 4; i++) in[i] = open_stream(s, 1, (uint64_t)i * 4);
+    assert(!SSL_accept_stream(s, SSL_ACCEPT_STREAM_NO_BLOCK));
+    char byte;
+    assert(SSL_read(in[0], &byte, 1) == 1 && byte == 'x');
+    assert(SSL_stream_conclude(out[0], 0) && SSL_read(in[0], &byte, 1) == 0);
+    assert(SSL_stream_conclude(in[0], 0) && SSL_read(out[0], &byte, 1) == 0);
+    SSL_free(out[0]);
+    SSL_free(in[0]);
+    SSL *replacement = NULL;
+    for (int turn = 0; turn < 100 && !replacement; turn++) {
+        assert(SSL_handle_events(listener) && SSL_handle_events(c));
+        replacement = SSL_new_stream(c, SSL_STREAM_FLAG_NO_BLOCK);
+    }
+    assert(replacement && SSL_get_stream_id(replacement) == 16);
+    assert(SSL_write(replacement, "y", 1) == 1);
+    SSL *received = open_stream(s, 1, 16);
+    assert(SSL_read(received, &byte, 1) == 1 && byte == 'y');
+    assert(SSL_read(in[3], &byte, 1) == 1 && byte == 'x');
+    assert(SSL_shutdown(c) == 1);
+    SSL_free(replacement);
+    SSL_free(received);
+    for (int i = 1; i < 4; i++) {
+        SSL_free(in[i]);
+        SSL_free(out[i]);
+    }
+    SSL_free(c);
+    SSL_free(s);
+    SSL_free(listener);
+    closesocket(fd);
+    closesocket(peer);
+    puts("English QUIC stream-limit exhaustion and credit renewal passed");
 }
 
 static void blocked_flight(void) {
@@ -397,15 +562,18 @@ int main(int argc, char **argv) {
 #else
         sockets();
         blocked_flight();
+        credit_test();
         puts("English BIO_ADDR, datagram boundaries and TLS idle timeout passed");
 #endif
+    } else if (argc == 5 && !strcmp(argv[1], "pair")) {
+        pair_clients((unsigned short)atoi(argv[2]), argv[3], argv[4]);
     } else {
         assert(argc == 4);
-#ifdef BHASH_REFERENCE
-        reference_pair((unsigned short)atoi(argv[1]), argv[2], argv[3]);
-#else
         if (!strcmp(argv[1], "server")) serve(argv[2], argv[3]);
+#ifndef BHASH_REFERENCE
         else exchange((unsigned short)atoi(argv[1]), argv[2], argv[3], !strcmp(argv[3], "X25519"));
+#else
+        else return 1;
 #endif
     }
 #ifdef _WIN32

@@ -75,7 +75,13 @@ void compat_clear(void *ptr, size_t length);
 int64_t bhash_compat_quic_timer(bhash_quic conn, uintptr_t now);
 bhash_quic bhash_compat_quic_server(uintptr_t chain, int64_t count, uintptr_t key, int64_t key_size,
     uintptr_t alpn, int64_t alpn_size, int64_t group, uintptr_t callback, uintptr_t context);
-int64_t bhash_compat_quic_stream(bhash_quic conn, uintptr_t local_id, uintptr_t available);
+int64_t bhash_compat_quic_stream(bhash_quic conn, int64_t id, uintptr_t info);
+int64_t bhash_compat_quic_open(bhash_quic conn, int64_t incoming);
+int64_t bhash_compat_quic_read(bhash_quic conn, int64_t id, uintptr_t dest, int64_t length);
+int64_t bhash_compat_quic_write(bhash_quic conn, int64_t id, uintptr_t data, int64_t length);
+int64_t bhash_compat_quic_finish(bhash_quic conn, int64_t id, int64_t error);
+void bhash_compat_quic_release(bhash_quic conn, int64_t id);
+int64_t bhash_compat_quic_policy(bhash_quic conn, int64_t error);
 
 enum bio_kind { MEMORY_BIO, SOCKET_BIO, FILE_BIO, PAIR_BIO, DGRAM_BIO, DGRAM_PAIR_BIO };
 struct bio_st {
@@ -111,15 +117,14 @@ struct quic_transport {
     size_t pending;
     unsigned char local_id[8], initial_id[20];
     size_t initial_size;
-    uint64_t available;
-    int stream_open, stream_taken, concluded;
+
 };
 int quic_start(struct quic_transport *q, BIO *input, BIO *output, X509_STORE *trust,
                const char *host, const unsigned char *alpn, uint16_t group);
 int quic_events(struct quic_transport *q, BIO *input, BIO *output);
 int quic_tick(struct quic_transport *q, BIO *output);
 int quic_receive(struct quic_transport *q, BIO *output, const void *packet, size_t size);
-int quic_update_stream(struct quic_transport *q);
+int quic_route_id(struct quic_transport *q);
 int64_t quic_delay(struct quic_transport *q);
 int quic_timeout(int64_t delay, struct timeval *tv, int *infinite);
 int quic_wait(SSL *ssl);

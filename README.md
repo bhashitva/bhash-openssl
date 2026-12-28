@@ -420,11 +420,10 @@ name or IP SAN. The server accepts the same DER credentials as TLS 1.2.
 4. Queue `bhash_quic_close`, drain the final datagram and release the
    association with `bhash_quic_free`. The application owns the UDP socket.
 
-This profile targets a single fixed path and one client-initiated
-bidirectional stream with 32 KiB per direction. It supports full handshakes,
-bounded reassembly, retransmission and client-side Retry. Migration, key updates, 0-RTT,
-multiple streams and general-purpose congestion control are outside the
-current scope. Hybrid key shares span multiple Initial packets. The UDP
+The native read and write entry points use client-initiated stream 0 on a
+fixed path. The 32 KiB window in each direction slides as the receiver
+consumes data. The profile supports full handshakes, bounded reassembly,
+retransmission and client-side Retry. Hybrid key shares span multiple Initial packets. The UDP
 tests reorder those packets and exercise both directions with OpenSSL
 3.5.7 using P-256 and RSA server credentials. See the [UDP driver](tests/quic.c) and
 [OpenSSL server test](tests/quic_reference.c).
@@ -470,12 +469,25 @@ chain and matching key, choose one supported group and configure ALPN with
 `SSL_accept_connection` start the listener.
 
 The listener accepts up to 32 simultaneous connections, including handshakes
-in progress. Each has a fixed peer and a single client-initiated bidirectional
-stream, with 32 KiB per direction. Use `SSL_accept_stream(conn, 0)` to get
-the stream and perform `SSL_read` and `SSL_write` on that object. Call
-`SSL_stream_conclude(stream, 0)` to send FIN and `SSL_shutdown(conn)` to
-close the connection. Release each object with `SSL_free`. Accepted
-connections retain the listener and streams retain their connection.
+in progress. Each has a fixed peer. Accepted connections retain the listener
+and streams retain their connection.
+
+For concurrent streams, set `SSL_DEFAULT_STREAM_MODE_NONE` with
+`SSL_set_default_stream_mode` on each connection. Use `SSL_new_stream(conn, 0)`
+to open a bidirectional stream and `SSL_accept_stream(conn, 0)` to accept one.
+Either endpoint can initiate up to four concurrent streams, subject to the
+peer's advertised limits. Use `SSL_STREAM_FLAG_NO_BLOCK` to try opening a
+stream without waiting. With explicit mode, perform `SSL_read` and `SSL_write`
+on the stream objects. Stream IDs start at 0 for clients and 1 for servers
+and advance by four. Each direction has a 32 KiB buffer. Reading returns
+credit to the peer, so a transfer can exceed that window.
+
+Use `SSL_stream_conclude(stream, 0)` for a normal end of the send direction
+or `SSL_stream_reset` to abort that direction with an application error code.
+The other direction can still carry data. Release each stream with `SSL_free`
+and close the connection with `SSL_shutdown(conn)`. The [interoperability
+test](tests/quic_compat.c) interleaves three streams and transfers 96 KiB while
+one stream remains unread.
 
 A socket listener defaults to blocking mode. Use `SSL_set_blocking_mode`
 with 0 before accepting connections for an event loop. The flags

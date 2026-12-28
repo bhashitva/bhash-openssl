@@ -76,6 +76,26 @@ const SSL_METHOD *OSSL_QUIC_server_method(void);
 #define SSL_ACCEPT_STREAM_NO_BLOCK (1U << 0)
 #define SSL_DEFAULT_STREAM_MODE_NONE 0
 #define SSL_DEFAULT_STREAM_MODE_AUTO_BIDI 1
+#define SSL_STREAM_FLAG_UNI (1U << 0)
+#define SSL_STREAM_FLAG_NO_BLOCK (1U << 1)
+#define SSL_STREAM_FLAG_ADVANCE (1U << 2)
+#define SSL_STREAM_TYPE_NONE 0
+#define SSL_STREAM_TYPE_READ (1U << 0)
+#define SSL_STREAM_TYPE_WRITE (1U << 1)
+#define SSL_STREAM_TYPE_BIDI (SSL_STREAM_TYPE_READ | SSL_STREAM_TYPE_WRITE)
+#define SSL_INCOMING_STREAM_POLICY_AUTO 0
+#define SSL_INCOMING_STREAM_POLICY_ACCEPT 1
+#define SSL_INCOMING_STREAM_POLICY_REJECT 2
+#define SSL_STREAM_STATE_NONE 0
+#define SSL_STREAM_STATE_OK 1
+#define SSL_STREAM_STATE_WRONG_DIR 2
+#define SSL_STREAM_STATE_FINISHED 3
+#define SSL_STREAM_STATE_RESET_LOCAL 4
+#define SSL_STREAM_STATE_RESET_REMOTE 5
+#define SSL_STREAM_STATE_CONN_CLOSED 6
+typedef struct ssl_stream_reset_args_st {
+    uint64_t quic_error_code;
+} SSL_STREAM_RESET_ARGS;
 SSL *SSL_new_listener(SSL_CTX *ctx, uint64_t flags);
 int SSL_is_listener(SSL *ssl);
 SSL *SSL_get0_listener(SSL *ssl);
@@ -85,10 +105,19 @@ size_t SSL_get_accept_connection_queue_len(SSL *ssl);
 int SSL_is_connection(SSL *ssl);
 SSL *SSL_get0_connection(SSL *ssl);
 int SSL_set_default_stream_mode(SSL *ssl, uint32_t mode);
+int SSL_set_incoming_stream_policy(SSL *ssl, int policy, uint64_t app_error_code);
+SSL *SSL_new_stream(SSL *ssl, uint64_t flags);
 SSL *SSL_accept_stream(SSL *ssl, uint64_t flags);
 size_t SSL_get_accept_stream_queue_len(SSL *ssl);
 uint64_t SSL_get_stream_id(SSL *ssl);
+int SSL_get_stream_type(SSL *ssl);
+int SSL_is_stream_local(SSL *ssl);
 int SSL_stream_conclude(SSL *ssl, uint64_t flags);
+int SSL_stream_reset(SSL *ssl, const SSL_STREAM_RESET_ARGS *args, size_t args_len);
+int SSL_get_stream_read_state(SSL *ssl);
+int SSL_get_stream_write_state(SSL *ssl);
+int SSL_get_stream_read_error_code(SSL *ssl, uint64_t *app_error_code);
+int SSL_get_stream_write_error_code(SSL *ssl, uint64_t *app_error_code);
 int SSL_is_quic(const SSL *ssl);
 int SSL_set1_initial_peer_addr(SSL *ssl, const BIO_ADDR *addr);
 int SSL_set_blocking_mode(SSL *ssl, int blocking);

@@ -83,10 +83,10 @@ static int flush_packets(struct quic_transport *q, BIO *output) {
     }
 }
 
-int quic_update_stream(struct quic_transport *q) {
-    int64_t open = bhash_compat_quic_stream(q->conn, (uintptr_t)q->local_id, (uintptr_t)&q->available);
-    if (open < 0) return 0;
-    q->stream_open = (int)open;
+int quic_route_id(struct quic_transport *q) {
+    uint64_t info[2];
+    if (!bhash_compat_quic_stream(q->conn, -1, (uintptr_t)info)) return 0;
+    memcpy(q->local_id, info, sizeof(q->local_id));
     return 1;
 }
 
@@ -101,7 +101,7 @@ int quic_tick(struct quic_transport *q, BIO *output) {
 int quic_receive(struct quic_transport *q, BIO *output, const void *packet, size_t size) {
     int64_t result = bhash_quic_receive(q->conn, (uintptr_t)packet, size);
     if (result <= 0) return (int)result;
-    return flush_packets(q, output) && quic_update_stream(q) ? 1 : -1;
+    return flush_packets(q, output) ? 1 : -1;
 }
 
 int quic_events(struct quic_transport *q, BIO *input, BIO *output) {

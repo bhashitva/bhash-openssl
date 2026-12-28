@@ -323,7 +323,7 @@ int64_t bhash_quic_receive(bhash_quic connection, uintptr_t packet, int64_t leng
 int64_t bhash_quic_next(bhash_quic connection, uintptr_t dest, int64_t capacity);
 int64_t bhash_quic_timeout(bhash_quic connection, int64_t elapsed_ms);
 /* Status returns 0 during handshake, 1 ready, 2 closed, -1 on failure.
- * Stream 0 supports up to 32768 bytes in each direction. The client opens
+ * Stream 0 has a 32768-byte sliding window in each direction. The client opens
  * it first. Read and write return the byte count, 0 when waiting or -1 on
  * failure. Read returns -2 when the peer's FIN has been consumed. */
 int64_t bhash_quic_status(bhash_quic connection);

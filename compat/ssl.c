@@ -102,6 +102,8 @@ struct ssl_st {
     atomic_uint refs;
     SSL *parent, *connections, *next;
     int listener, listening, pumping, blocking, stream, accepted;
+    uint64_t stream_id, stream_error;
+    int stream_mode, stream_policy, explicit_streams;
     SSL_SESSION *session, *issued, *lookup;
     uint32_t early_limit, early_sent;
     int early_write, early_read, early_finished, reused;
@@ -789,6 +791,8 @@ static SSL *new_ssl(SSL_CTX *ctx, SSL *stream_parent) {
     ssl->initial_ctx = ctx;
     ssl->key_update = SSL_KEY_UPDATE_NONE;
     ssl->role = ctx->method->role;
+    ssl->stream_id = UINT64_MAX;
+    ssl->stream_mode = ssl->role == CLIENT ? SSL_DEFAULT_STREAM_MODE_AUTO_BIDI : SSL_DEFAULT_STREAM_MODE_NONE;
     ssl->verify = ctx->verify;
     ssl->param = ctx->param;
     ssl->status_mode = ctx->status_mode;
@@ -887,6 +891,10 @@ void SSL_free(SSL *ssl) {
     }
     if (ssl->version == TLS1_2_VERSION) bhash_tls12_free(ssl->tls);
     else if (ssl->tls) bhash_tls13_free(ssl->tls);
+    if (ssl->stream && ssl->stream_id != UINT64_MAX && !parent->failed && !parent->sent) {
+        bhash_compat_quic_release(ssl->quic->conn, (int64_t)ssl->stream_id);
+        SSL_handle_events(parent);
+    }
     if (!ssl->stream) quic_free(ssl->quic);
     release_bios(ssl);
     SSL_SESSION_free(ssl->session);
@@ -1855,7 +1863,7 @@ static SSL *new_peer(SSL *listener, const unsigned char *id, size_t length) {
             ctx->key->der_length, ssl->alpn.length ? (uintptr_t)ssl->alpn.list : 0, ssl->alpn.length,
             quic_group(ctx), ctx->select ? (uintptr_t)select_alpn : 0, (uintptr_t)ssl);
     }
-    if (!q->conn || bhash_compat_quic_timer(q->conn, (uintptr_t)&q->last) < 0 || !quic_update_stream(q)) {
+    if (!q->conn || bhash_compat_quic_timer(q->conn, (uintptr_t)&q->last) < 0 || !quic_route_id(q)) {
         SSL_free(ssl);
         return NULL;
     }
@@ -2027,62 +2035,168 @@ int SSL_handle_events(SSL *ssl) {
     return 1;
 }
 
+static int apply_stream_policy(SSL *ssl) {
+    if (!ssl->quic->conn) return 1;
+    int reject = ssl->stream_policy == SSL_INCOMING_STREAM_POLICY_REJECT ||
+        (ssl->stream_policy == SSL_INCOMING_STREAM_POLICY_AUTO &&
+         ssl->stream_mode == SSL_DEFAULT_STREAM_MODE_AUTO_BIDI && ssl->stream_id != UINT64_MAX);
+    return (int)bhash_compat_quic_policy(ssl->quic->conn, reject ? (int64_t)ssl->stream_error : -1);
+}
+
 int SSL_set_default_stream_mode(SSL *ssl, uint32_t mode) {
-    if (!SSL_is_connection(ssl) || ssl->quic->stream_taken) return 0;
-    return mode == (ssl->role == SERVER ? SSL_DEFAULT_STREAM_MODE_NONE : SSL_DEFAULT_STREAM_MODE_AUTO_BIDI);
+    if (!SSL_is_connection(ssl) || ssl->stream_id != UINT64_MAX || ssl->explicit_streams ||
+        (mode != SSL_DEFAULT_STREAM_MODE_NONE && mode != SSL_DEFAULT_STREAM_MODE_AUTO_BIDI)) return 0;
+    ssl->stream_mode = mode;
+    return apply_stream_policy(ssl);
+}
+
+int SSL_set_incoming_stream_policy(SSL *ssl, int policy, uint64_t app_error_code) {
+    if (!SSL_is_connection(ssl) || policy < SSL_INCOMING_STREAM_POLICY_AUTO ||
+        policy > SSL_INCOMING_STREAM_POLICY_REJECT || app_error_code >= (UINT64_C(1) << 62)) return 0;
+    ssl->stream_policy = policy;
+    ssl->stream_error = app_error_code;
+    return apply_stream_policy(ssl);
 }
 
 size_t SSL_get_accept_stream_queue_len(SSL *ssl) {
-    return SSL_is_connection(ssl) && ssl->role == SERVER && ssl->accepted && !ssl->failed &&
-        !ssl->sent && ssl->quic->stream_open && !ssl->quic->stream_taken &&
-        bhash_quic_status(ssl->quic->conn) == 1;
+    uint64_t info[2];
+    if (!SSL_is_connection(ssl) || !ssl->cipher || ssl->failed || ssl->sent ||
+        bhash_quic_status(ssl->quic->conn) != 1 ||
+        !bhash_compat_quic_stream(ssl->quic->conn, -1, (uintptr_t)info)) return 0;
+    return (size_t)info[1];
+}
+
+static SSL *stream_object(SSL *ssl, int incoming, int no_block) {
+    if (!SSL_is_connection(ssl) || ssl->failed || ssl->sent || (ssl->role == SERVER && !ssl->accepted))
+        return NULL;
+    if (ssl->stream_id == UINT64_MAX) {
+        ssl->stream_mode = SSL_DEFAULT_STREAM_MODE_NONE;
+        if (!apply_stream_policy(ssl)) return NULL;
+    }
+    ssl->explicit_streams = 1;
+    if (!ssl->cipher && SSL_do_handshake(ssl) != 1) return NULL;
+    SSL *stream = new_ssl(ssl->ctx, ssl);
+    if (!stream) return NULL;
+    for (;;) {
+        if (!SSL_handle_events(ssl)) break;
+        if (bhash_quic_status(ssl->quic->conn) != 1) {
+            ssl->error = SSL_ERROR_ZERO_RETURN;
+            break;
+        }
+        int64_t id = bhash_compat_quic_open(ssl->quic->conn, incoming);
+        if (id >= 0) {
+            stream->stream_id = (uint64_t)id;
+            stream->input = ssl->input;
+            stream->output = ssl->output;
+            BIO_up_ref(stream->input);
+            BIO_up_ref(stream->output);
+            stream->blocking = ssl->blocking;
+            stream->cipher = ssl->cipher;
+            stream->version = ssl->version;
+            stream->selected_size = ssl->selected_size;
+            memcpy(stream->selected, ssl->selected, ssl->selected_size);
+            ssl->error = SSL_ERROR_NONE;
+            return stream;
+        }
+        if (!ssl->blocking || no_block) {
+            ssl->error = SSL_ERROR_WANT_READ;
+            break;
+        }
+        if (!quic_wait(ssl)) {
+            fail(ssl, BAD_BIO);
+            break;
+        }
+    }
+    SSL_free(stream);
+    return NULL;
+}
+
+SSL *SSL_new_stream(SSL *ssl, uint64_t flags) {
+    if (flags & ~SSL_STREAM_FLAG_NO_BLOCK) {
+        compat_error(BAD_ARGUMENT);
+        return NULL;
+    }
+    return stream_object(ssl, 0, (flags & SSL_STREAM_FLAG_NO_BLOCK) != 0);
 }
 
 SSL *SSL_accept_stream(SSL *ssl, uint64_t flags) {
-    if (!SSL_is_connection(ssl) || ssl->role != SERVER || !ssl->accepted ||
-        (flags & ~SSL_ACCEPT_STREAM_NO_BLOCK) || ssl->quic->stream_taken) return NULL;
-    for (;;) {
-        if (!SSL_handle_events(ssl)) return NULL;
-        if (SSL_get_accept_stream_queue_len(ssl)) break;
-        if (ssl->sent || bhash_quic_status(ssl->quic->conn) == 2) {
-            ssl->error = SSL_ERROR_ZERO_RETURN;
-            return NULL;
-        }
-        if (!ssl->blocking || (flags & SSL_ACCEPT_STREAM_NO_BLOCK)) {
-            ssl->error = SSL_ERROR_WANT_READ;
-            return NULL;
-        }
-        if (!quic_wait(ssl->parent)) {
-            fail(ssl, BAD_BIO);
-            return NULL;
-        }
-    }
-    SSL *stream = new_ssl(ssl->ctx, ssl);
-    if (!stream) return NULL;
-    stream->input = ssl->input;
-    stream->output = ssl->output;
-    BIO_up_ref(stream->input);
-    BIO_up_ref(stream->output);
-    stream->blocking = ssl->blocking;
-    stream->cipher = ssl->cipher;
-    stream->version = ssl->version;
-    stream->selected_size = ssl->selected_size;
-    memcpy(stream->selected, ssl->selected, ssl->selected_size);
-    ssl->quic->stream_taken = 1;
-    ssl->error = SSL_ERROR_NONE;
-    return stream;
+    if (flags & ~SSL_ACCEPT_STREAM_NO_BLOCK) return NULL;
+    return stream_object(ssl, 1, (flags & SSL_ACCEPT_STREAM_NO_BLOCK) != 0);
 }
 
-uint64_t SSL_get_stream_id(SSL *ssl) {
-    return ssl && ssl->quic && (ssl->stream || (ssl->role == CLIENT && ssl->quic->stream_taken))
-        ? 0 : UINT64_MAX;
+uint64_t SSL_get_stream_id(SSL *ssl) { return ssl && ssl->quic ? ssl->stream_id : UINT64_MAX; }
+
+int SSL_get_stream_type(SSL *ssl) {
+    return SSL_get_stream_id(ssl) == UINT64_MAX ? SSL_STREAM_TYPE_NONE : SSL_STREAM_TYPE_BIDI;
 }
 
-int SSL_stream_conclude(SSL *ssl, uint64_t flags) {
-    if (flags || SSL_get_stream_id(ssl) != 0 || ssl->failed) return 0;
-    if (!ssl->quic->concluded && bhash_quic_finish(ssl->quic->conn) != 1) return 0;
-    ssl->quic->concluded = 1;
+int SSL_is_stream_local(SSL *ssl) {
+    return ssl && ssl->stream ? (int)(ssl->stream_id & 1) == (ssl->role == SERVER) : -1;
+}
+
+struct stream_info {
+    uint64_t available, read_state, write_state, read_error, write_error;
+};
+
+static int stream_info(const SSL *ssl, struct stream_info *info) {
+    return ssl && ssl->quic && ssl->stream_id != UINT64_MAX &&
+        bhash_compat_quic_stream(ssl->quic->conn, (int64_t)ssl->stream_id, (uintptr_t)info);
+}
+
+int SSL_get_stream_read_state(SSL *ssl) {
+    struct stream_info info;
+    return stream_info(ssl, &info) ? (int)info.read_state : SSL_STREAM_STATE_NONE;
+}
+
+int SSL_get_stream_write_state(SSL *ssl) {
+    struct stream_info info;
+    return stream_info(ssl, &info) ? (int)info.write_state : SSL_STREAM_STATE_NONE;
+}
+
+int SSL_get_stream_read_error_code(SSL *ssl, uint64_t *code) {
+    struct stream_info info;
+    if (!code || !stream_info(ssl, &info)) return -1;
+    if (info.read_state == SSL_STREAM_STATE_FINISHED) return 0;
+    if (info.read_state != SSL_STREAM_STATE_RESET_REMOTE) return -1;
+    *code = info.read_error;
+    return 1;
+}
+
+int SSL_get_stream_write_error_code(SSL *ssl, uint64_t *code) {
+    struct stream_info info;
+    if (!code || !stream_info(ssl, &info)) return -1;
+    if (info.write_state == SSL_STREAM_STATE_FINISHED) return 0;
+    if (info.write_state != SSL_STREAM_STATE_RESET_LOCAL && info.write_state != SSL_STREAM_STATE_RESET_REMOTE)
+        return -1;
+    *code = info.write_error;
+    return 1;
+}
+
+static int stream_end(SSL *ssl, int64_t error) {
+    if (SSL_get_stream_id(ssl) == UINT64_MAX || ssl->failed) return 0;
+    if (!bhash_compat_quic_finish(ssl->quic->conn, (int64_t)ssl->stream_id, error)) return 0;
     return SSL_handle_events(ssl);
+}
+
+int SSL_stream_conclude(SSL *ssl, uint64_t flags) { return !flags && stream_end(ssl, -1); }
+
+int SSL_stream_reset(SSL *ssl, const SSL_STREAM_RESET_ARGS *args, size_t args_len) {
+    if ((args && args_len != sizeof(*args)) || (!args && args_len)) return 0;
+    uint64_t error = args ? args->quic_error_code : 0;
+    return error < (UINT64_C(1) << 62) && stream_end(ssl, (int64_t)error);
+}
+
+static int default_stream(SSL *ssl, int incoming) {
+    if (ssl->stream_id != UINT64_MAX) return 1;
+    if (ssl->stream_mode != SSL_DEFAULT_STREAM_MODE_AUTO_BIDI || ssl->explicit_streams) {
+        ssl->error = SSL_ERROR_SSL;
+        compat_error(BAD_CONFIGURATION);
+        return -1;
+    }
+    int64_t id = bhash_compat_quic_open(ssl->quic->conn, incoming);
+    if (id < 0) return 0;
+    ssl->stream_id = (uint64_t)id;
+    return apply_stream_policy(ssl) ? 1 : -1;
 }
 
 static int quic_handshake(SSL *ssl) {
@@ -2098,7 +2212,8 @@ static int quic_handshake(SSL *ssl) {
             return fail(ssl, BAD_CONFIGURATION);
         ssl->param.locked = 1;
         uint16_t group = (uint16_t)quic_group(ctx);
-        if (!quic_start(ssl->quic, ssl->input, ssl->output, &ctx->store, ssl->param.host, ssl->alpn.list, group))
+        if (!quic_start(ssl->quic, ssl->input, ssl->output, &ctx->store, ssl->param.host, ssl->alpn.list, group) ||
+            !apply_stream_policy(ssl))
             return fail(ssl, BAD_CONFIGURATION);
     }
     do {
@@ -2154,16 +2269,24 @@ static int read_data(SSL *ssl, void *buf, int length, int peek) {
     if (SSL_do_handshake(ssl) != 1) return -1;
     int64_t n;
     if (ssl->quic) {
-        if (peek || (ssl->role == SERVER && !ssl->stream)) return fail(ssl, BAD_CONFIGURATION);
+        if (peek) return fail(ssl, BAD_CONFIGURATION);
         for (;;) {
-            n = bhash_quic_read(ssl->quic->conn, (uintptr_t)buf, length);
+            int ready = default_stream(ssl, 1);
+            if (ready < 0) return -1;
+            n = ready ? bhash_compat_quic_read(ssl->quic->conn, (int64_t)ssl->stream_id,
+                                               (uintptr_t)buf, length) : 0;
             if (n > 0) {
-                ssl->quic->available -= (uint64_t)n;
+                // Return consumed credit before the next blocking read.
+                if (!SSL_handle_events(ssl)) return -1;
                 return (int)n;
             }
             if (n == -2 || (!n && bhash_quic_status(ssl->quic->conn) == 2))
                 return retry(ssl, BHASH_TLS13_CLOSED, BAD_RECORD);
-            if (n < 0 || !ssl->blocking) return retry(ssl, n, BAD_RECORD);
+            if (n < 0) {
+                ssl->error = SSL_ERROR_SSL;
+                return -1;
+            }
+            if (!ssl->blocking) return retry(ssl, 0, BAD_RECORD);
             if (!quic_wait(ssl) || !SSL_handle_events(ssl)) return fail(ssl, BAD_BIO);
         }
     }
@@ -2183,12 +2306,19 @@ int SSL_write(SSL *ssl, const void *buf, int length) {
         return fail(ssl, BAD_ARGUMENT);
     if (SSL_do_handshake(ssl) != 1) return -1;
     if (ssl->quic) {
-        if ((ssl->role == SERVER && !ssl->stream) || ssl->quic->concluded)
-            return fail(ssl, BAD_CONFIGURATION);
-        int64_t n = bhash_quic_write(ssl->quic->conn, (uintptr_t)buf, length);
-        if (n <= 0) return retry(ssl, n, BAD_RECORD);
-        ssl->quic->stream_taken = 1;
-        return SSL_handle_events(ssl) ? (int)n : -1;
+        for (;;) {
+            int ready = default_stream(ssl, 0);
+            if (ready < 0) return -1;
+            int64_t n = ready ? bhash_compat_quic_write(ssl->quic->conn, (int64_t)ssl->stream_id,
+                                                        (uintptr_t)buf, length) : 0;
+            if (n > 0) return SSL_handle_events(ssl) ? (int)n : -1;
+            if (n < 0) {
+                ssl->error = SSL_ERROR_SSL;
+                return -1;
+            }
+            if (!ssl->blocking) return retry(ssl, BHASH_TLS13_WANT_READ, BAD_RECORD);
+            if (!quic_wait(ssl) || !SSL_handle_events(ssl)) return fail(ssl, BAD_BIO);
+        }
     }
     ssl->write_data = buf;
     ssl->write_size = length;
@@ -2233,8 +2363,10 @@ int SSL_write_ex(SSL *ssl, const void *buf, size_t length, size_t *written) {
 }
 
 int SSL_pending(const SSL *ssl) {
-    if (ssl && ssl->quic && !ssl->failed && (ssl->stream || ssl->role == CLIENT))
-        return (int)ssl->quic->available;
+    if (ssl && ssl->quic) {
+        struct stream_info info;
+        return !ssl->failed && stream_info(ssl, &info) ? (int)info.available : 0;
+    }
     uint64_t info[3];
     return ssl && ssl->tls && ssl->cipher && !ssl->failed && bhash_compat_tls_info(ssl->tls, (uintptr_t)info)
         ? (int)info[1] : 0;
