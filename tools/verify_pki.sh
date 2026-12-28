@@ -357,7 +357,7 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$dtls"
     timeout 20 "$quic"
     timeout 20 "$quic_compat-reference"
-    BHASH_QUIC_TRACE=1 timeout 20 "$quic_compat"
+    timeout 20 "$quic_compat"
     # Keep stdin open until the UDP peer sends close_notify. A regular file
     # can signal EOF before OpenSSL reads the peer's application record.
     mkfifo dtls-input
@@ -728,6 +728,9 @@ trap 'rm -rf -- "$stage"' EXIT
         # a server-only group which forces TLS HelloRetryRequest.
         for case in \
             MLKEM512,MLKEM512,TLS_AES_128_GCM_SHA256,MLKEM512 \
+            MLKEM768,MLKEM768,TLS_AES_128_GCM_SHA256,MLKEM768 \
+            X25519,X25519,TLS_CHACHA20_POLY1305_SHA256,X25519 \
+            X25519,X25519,TLS_AES_256_GCM_SHA384,X25519 \
             MLKEM768,MLKEM768,TLS_AES_256_GCM_SHA384,MLKEM768 \
             MLKEM1024,MLKEM1024,TLS_CHACHA20_POLY1305_SHA256,MLKEM1024 \
             '*X25519:*MLKEM768,MLKEM768/X25519,TLS_AES_256_GCM_SHA384,MLKEM768' \

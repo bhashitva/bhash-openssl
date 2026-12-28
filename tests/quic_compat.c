@@ -335,10 +335,11 @@ static void pair_clients(unsigned short port, const char *profile, const char *g
     fprintf(stderr, "Testing second connection\n");
     round_trip(b, "second", 0);
     char end;
-    SSL_free(a);
-    closesocket(first);
+    // Keep the UDP socket alive until the listener has sent its close.
     fprintf(stderr, "Testing second connection after closing first\n");
     round_trip(b, "still connected", 0);
+    SSL_free(a);
+    closesocket(first);
     assert(SSL_stream_conclude(b, 0));
     assert(SSL_read(b, &end, 1) == 0);
     SSL_free(b);
