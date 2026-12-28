@@ -468,7 +468,24 @@ static void serve(const char *profile, const char *group, const char *suite, con
     fprintf(stderr, "Waiting for second connection stream\n");
     SSL *sb = accept_stream(b);
     round_trip(sb, "second", 1);
-    if (expected) update_keys(b, sb, 1);
+    if (expected) {
+        // The client's first stream can reach the server before its delayed
+        // ACK of HANDSHAKE_DONE and the session ticket. Service the listener
+        // until the outstanding packets have been acknowledged.
+        for (int turn = 0; turn < 20; turn++) {
+            struct timeval timeout;
+            int infinite;
+            assert(SSL_handle_events(listener));
+            assert(SSL_get_event_timeout(listener, &timeout, &infinite));
+            if (infinite) break;
+            if (timeout.tv_sec || timeout.tv_usec > 50000) timeout = (struct timeval){0, 50000};
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(fd, &readable);
+            assert(select((int)fd + 1, &readable, NULL, NULL, &timeout) >= 0);
+        }
+        update_keys(b, sb, 1);
+    }
     assert(SSL_shutdown(a) >= 0);
     SSL_free(a);
     round_trip(sb, "still connected", 1);

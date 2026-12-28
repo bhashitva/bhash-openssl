@@ -195,7 +195,7 @@ static void exchange(int openssl_server) {
         }
         assert(SSL_is_init_finished(ssl) && bhash_quic_status(b.peer) == 1);
         assert(b.params_seen && b.level[0] == 2 && b.level[1] == 2);
-        fprintf(stderr, "OpenSSL %s, round %d, resumed OpenSSL=%d Bhash=%lld\n",
+        printf("OpenSSL %s, round %d, resumed OpenSSL=%d Bhash=%lld\n",
                 openssl_server ? "server" : "client", round, SSL_session_reused(ssl),
                 (long long)bhash_compat_reused(b.peer));
         assert(SSL_session_reused(ssl) == (round == 1));
