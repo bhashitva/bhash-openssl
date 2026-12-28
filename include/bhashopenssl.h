@@ -316,12 +316,25 @@ bhash_quic bhash_quic_server_new_ex(uintptr_t chain, int64_t count,
 int64_t bhash_quic_get_group(bhash_quic connection);
 /* Receive one datagram. Returns 1 when processed, 0 when discarded, -1 on
  * failure. Drain next after construction, receive, timeout and writes.
- * Next returns one datagram size, 0 when drained, -2 if capacity < 1200,
- * or -1 on failure. Timeout takes elapsed monotonic milliseconds and
- * returns 1 when retransmission is queued, 0 otherwise, -1 on failure. */
+ * Next returns one datagram size, 0 when drained or blocked by congestion
+ * or pacing, -2 if capacity < 1200, or -1 on failure. Timeout takes elapsed
+ * monotonic milliseconds and returns 1 when recovery work is queued,
+ * 0 otherwise, -1 on failure. Drain next even after a pacing-only wakeup. */
 int64_t bhash_quic_receive(bhash_quic connection, uintptr_t packet, int64_t length);
 int64_t bhash_quic_next(bhash_quic connection, uintptr_t dest, int64_t capacity);
 int64_t bhash_quic_timeout(bhash_quic connection, int64_t elapsed_ms);
+
+/* Read-only snapshot. Arrays are ordered Initial, Handshake, Application.
+ * next_timeout_ms is relative to the last clock update, or -1 when idle.
+ * Returns 1 on success or 0 for an invalid connection or destination. */
+typedef struct {
+    uint64_t congestion_window, slow_start_threshold, bytes_in_flight;
+    uint64_t latest_rtt_ms, min_rtt_ms, smoothed_rtt_ms, rtt_variance_ms;
+    uint64_t pto_count, probes_sent, pacing_blocks;
+    int64_t next_timeout_ms;
+    uint64_t flight_bytes[3], packets_acked[3], packets_lost[3];
+} bhash_quic_recovery_stats;
+int64_t bhash_quic_recovery_info(bhash_quic connection, uintptr_t dest);
 /* Status returns 0 during handshake, 1 ready, 2 closed, -1 on failure.
  * Stream 0 has a 32768-byte sliding window in each direction. The client opens
  * it first. Read and write return the byte count, 0 when waiting or -1 on

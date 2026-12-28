@@ -411,7 +411,10 @@ name or IP SAN. The server accepts the same DER credentials as TLS 1.2.
 2. Route UDP datagrams for one peer to `bhash_quic_receive`. Drain
    `bhash_quic_next` into a 1200-byte buffer after creation, input, writes
    and timer updates. Send each positive result as one datagram. Supply
-   elapsed monotonic milliseconds to `bhash_quic_timeout`.
+   elapsed monotonic milliseconds to `bhash_quic_timeout`. Use the relative
+   `next_timeout_ms` in `bhash_quic_recovery_info` for your poll deadline.
+   A value of −1 means there is no timer. Drain `bhash_quic_next` again
+   after a pacing wakeup, even if the timeout call returned zero.
 3. When `bhash_quic_status` returns 1, `bhash_quic_get_group` returns
    the negotiated group ID. The client can open stream 0 with
    `bhash_quic_write`. The server can reply after receiving stream data.
@@ -428,6 +431,15 @@ tests reorder those packets and exercise both directions with OpenSSL
 3.5.7 using P-256 and RSA server credentials. See the [UDP driver](tests/quic.c) and
 [OpenSSL server test](tests/quic_reference.c).
 
+The packet engine tracks ACK ranges, loss and bytes in flight separately for
+Initial, Handshake and application data. It estimates RTT, retransmits missing
+stream ranges and sends a probe on timeout with exponential backoff. NewReno
+uses a 12,000-byte initial window and a 2,400-byte minimum. Application
+packets are paced separately from stream and connection flow control.
+The recovery snapshot reports windows, RTT, probes, pacing and per-space
+counters. The [UDP test](tests/quic.c) exercises both senders under loss.
+
+[QUIC recovery](https://www.rfc-editor.org/rfc/rfc9002.html) ·
 [QUIC transport](https://www.rfc-editor.org/rfc/rfc9000.html) ·
 [TLS for QUIC](https://www.rfc-editor.org/rfc/rfc9001.html)
 

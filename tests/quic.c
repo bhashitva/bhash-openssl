@@ -100,6 +100,102 @@ static void transfer(bhash_quic from, bhash_quic to) {
     while (next(from, &packet)) assert(feed(to, &packet) == 1);
 }
 
+_Static_assert(sizeof(bhash_quic_recovery_stats) == 160, "QUIC recovery snapshot ABI");
+
+static bhash_quic_recovery_stats recovery(bhash_quic peer) {
+    bhash_quic_recovery_stats stats;
+    assert(bhash_quic_recovery_info(peer, (uintptr_t)&stats) == 1);
+    assert(stats.bytes_in_flight == stats.flight_bytes[0] + stats.flight_bytes[1] + stats.flight_bytes[2]);
+    return stats;
+}
+
+static void recovery_test(int server_sender) {
+    int group = BHASH_TLS13_X25519;
+    bhash_quic client = client_new("server.example.test", group), server = server_new(0, group);
+    struct packet packet, packets[32];
+    assert(recovery(client).congestion_window == 12000);
+    assert(next(client, &packet));
+    bhash_quic_recovery_stats initial = recovery(client);
+    assert(initial.flight_bytes[0] == 1200 && initial.next_timeout_ms == 997);
+    assert(bhash_quic_timeout(client, 12) == 0 && feed(server, &packet) == 1);
+    transfer(server, client);
+    assert(recovery(client).latest_rtt_ms == 12 && recovery(client).packets_acked[0] == 1);
+    transfer(client, server);
+    transfer(server, client);
+    transfer(client, server);
+    assert(bhash_quic_status(client) == 1 && bhash_quic_status(server) == 1);
+    assert(!recovery(client).flight_bytes[0] && !recovery(server).flight_bytes[1]);
+    // The server can reply only after the client has opened stream 0.
+    if (server_sender) {
+        assert(bhash_quic_write(client, (uintptr_t)"x", 1) == 1);
+        transfer(client, server);
+        char request;
+        assert(bhash_quic_read(server, (uintptr_t)&request, 1) == 1 && request == 'x');
+        transfer(server, client);
+        transfer(client, server);
+    }
+    bhash_quic sender = server_sender ? server : client;
+    bhash_quic receiver = server_sender ? client : server;
+    unsigned char input[32768], output[32768];
+    for (size_t i = 0; i < sizeof(input); i++) input[i] = (unsigned char)(i ^ (i >> 8));
+    assert(bhash_quic_timeout(sender, 100) == 0);
+    assert(bhash_quic_write(sender, (uintptr_t)input, sizeof(input)) == sizeof(input));
+    size_t count = 0;
+    for (;;) {
+        assert(count < 32);
+        if (!next(sender, &packets[count])) {
+            bhash_quic_recovery_stats blocked = recovery(sender);
+            if (blocked.bytes_in_flight + 1200 > blocked.congestion_window) break;
+            assert(blocked.pacing_blocks && blocked.next_timeout_ms > 0);
+            assert(bhash_quic_timeout(sender, blocked.next_timeout_ms) == 0);
+            continue;
+        }
+        count++;
+    }
+    bhash_quic_recovery_stats before = recovery(sender);
+    assert(count >= 4 && before.pacing_blocks && before.bytes_in_flight <= before.congestion_window);
+    assert(before.bytes_in_flight + 1200 > before.congestion_window);
+    // Drop the first datagram. Deliver the third before the second and
+    // duplicate it. A disjoint ACK must not retire an unreceived prefix.
+    assert(feed(receiver, &packets[2]) == 1 && !feed(receiver, &packets[2]));
+    transfer(receiver, sender);
+    assert(recovery(sender).packets_lost[2] == 0);
+    assert(feed(receiver, &packets[1]) == 1);
+    for (size_t i = 3; i < count; i++) assert(feed(receiver, &packets[i]) == 1);
+    assert(bhash_quic_read(receiver, (uintptr_t)output, sizeof(output)) == 0);
+    transfer(receiver, sender);
+    bhash_quic_recovery_stats lost = recovery(sender);
+    assert(lost.packets_lost[2] == 1 && lost.bytes_in_flight == 0);
+    assert(lost.congestion_window < before.congestion_window && lost.congestion_window >= 2400);
+    assert(lost.slow_start_threshold == lost.congestion_window);
+    assert(lost.probes_sent == 0);
+    size_t used = 0;
+    for (int turn = 0; turn < 128 && used < sizeof(output); turn++) {
+        assert(bhash_quic_timeout(sender, 20) >= 0);
+        transfer(sender, receiver);
+        int64_t n = bhash_quic_read(receiver, (uintptr_t)(output + used), sizeof(output) - used);
+        assert(n >= 0);
+        used += (size_t)n;
+        transfer(receiver, sender);
+    }
+    assert(used == sizeof(output) && !memcmp(output, input, used));
+    assert(!recovery(sender).bytes_in_flight);
+    // A lone lost FIN needs a PTO, not a packet-threshold loss declaration.
+    assert(bhash_quic_timeout(sender, 100) >= 0 && bhash_quic_finish(sender) == 1);
+    assert(next(sender, &packet));
+    bhash_quic_recovery_stats fin = recovery(sender);
+    assert(fin.next_timeout_ms > 0 && bhash_quic_timeout(sender, fin.next_timeout_ms - 1) == 0);
+    assert(bhash_quic_timeout(sender, 1) == 1 && next(sender, &packet));
+    assert(recovery(sender).probes_sent == 1 && recovery(sender).pto_count == 1);
+    assert(feed(receiver, &packet) == 1 && bhash_quic_read(receiver, (uintptr_t)output, 1) == -2);
+    transfer(receiver, sender);
+    assert(!recovery(sender).pto_count);
+    bhash_quic_free(client);
+    bhash_quic_free(server);
+    printf("QUIC %s recovery passed ACK gaps, duplicate packets, pacing, congestion and FIN probes\n",
+           server_sender ? "server" : "client");
+}
+
 static void memory_test(const struct quic_group *selected) {
     int group = selected->id;
     bhash_quic client = client_new("server.example.test", group), server = server_new(0, group);
@@ -236,7 +332,8 @@ static void network_test(int port, int rsa, const struct quic_group *selected) {
         fflush(stdout);
     }
     int64_t start = now_ms(), last = start;
-    int sent = 0, received = 0;
+    int sent = 0, received = 0, dropped = 0;
+    uint64_t before_probes = 0;
     int64_t response_time = 0;
     while (now_ms() - start < 15000) {
         int64_t now = now_ms();
@@ -248,6 +345,7 @@ static void network_test(int port, int rsa, const struct quic_group *selected) {
             assert(bhash_quic_get_group(peer) == group);
         }
         if (status == 1 && !sent && (port || received)) {
+            before_probes = recovery(peer).probes_sent;
             assert(bhash_quic_write(peer, (uintptr_t)"bhash-quic\n", 11) == 11);
             assert(bhash_quic_finish(peer) == 1);
             sent = 1;
@@ -255,19 +353,28 @@ static void network_test(int port, int rsa, const struct quic_group *selected) {
         }
         // Give the peer time to consume the response and send its ACK.
         // The CLI keeps stdin open with -ign_eof until the server closes.
-        if (!port && sent && status == 1 && now - response_time >= 250) {
+        if (!port && sent && status == 1 && now - response_time >= 250 &&
+            recovery(peer).probes_sent > before_probes) {
             assert(bhash_quic_close(peer) == 1);
             status = 2;
         }
         struct packet packet;
         while (next(peer, &packet)) {
+            // Drop the first application datagram after queuing the message.
+            // The reference peer must receive the bytes on a fresh packet number.
+            if (sent && !dropped && !(packet.bytes[0] & 0x80) && recovery(peer).flight_bytes[2]) {
+                dropped = 1;
+                continue;
+            }
             assert(connected && send(fd, (const char *)packet.bytes, (int)packet.size, 0) == packet.size);
         }
         if (sent && received && (port || status == 2)) break;
         fd_set readers;
         FD_ZERO(&readers);
         FD_SET(fd, &readers);
-        struct timeval interval = {0, 100000};
+        int64_t wait = recovery(peer).next_timeout_ms;
+        if (wait < 0 || wait > 100) wait = 100;
+        struct timeval interval = {0, (long)wait * 1000};
         int ready = select((int)fd + 1, &readers, NULL, NULL, &interval);
         assert(ready >= 0);
         if (!ready) continue;
@@ -299,7 +406,8 @@ static void network_test(int port, int rsa, const struct quic_group *selected) {
                 port ? "client" : "server", (long long)bhash_quic_status(peer), sent, received);
         exit(1);
     }
-    printf("QUIC v1 %s %s with OpenSSL %s passed\n", selected->name,
+    assert(dropped && recovery(peer).probes_sent > before_probes);
+    printf("QUIC v1 %s %s with OpenSSL %s passed after application packet loss\n", selected->name,
            port ? "client" : "server", rsa ? "RSA" : "P-256");
     bhash_quic_free(peer);
     closesocket(fd);
@@ -315,6 +423,8 @@ int main(int argc, char **argv) {
             reject_wrong_host(groups[i].id);
         }
         reject_wrong_group();
+        recovery_test(0);
+        recovery_test(1);
     } else {
         assert((argc == 3 || argc == 4) && (!strcmp(argv[2], "rsa") || !strcmp(argv[2], "ec")));
         const char *name = argc == 4 ? argv[3] : "X25519";
