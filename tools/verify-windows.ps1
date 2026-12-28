@@ -1484,6 +1484,31 @@ try {
             if (!$native.Process.HasExited) { $native.Process.Kill() }
         }
     }
+    $portPath = Join-Path $stage 'tls-range-port'
+    $native = Start-BhashListener $compat $stage $portPath 'range'
+    try {
+        $address = "127.0.0.1:$($native.Port)"
+        foreach ($version in 'tls1_2','tls1_1','tls1_3','both') {
+            if ($version -eq 'tls1_1') {
+                & $OpenSsl s_client -connect $address -tls1_1 -cipher 'ALL:@SECLEVEL=0' 2>tls-range.err
+                Assert-Condition ($LASTEXITCODE -ne 0 -and (Get-Content tls-range.err -Raw) -match 'alert protocol version') `
+                    "Expected protocol_version alert. $(Get-Content tls-range.err)"
+                continue
+            }
+            $options = @('-min_protocol','TLSv1.2','-max_protocol','TLSv1.3')
+            if ($version -ne 'both') { $options = @("-$version") }
+            $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect $address @options `
+                -cipher ECDHE-ECDSA-AES128-GCM-SHA256 -ciphersuites TLS_AES_128_GCM_SHA256 `
+                -groups X25519:P-256 -alpn http/1.1 -servername server.example.test `
+                -verify_hostname server.example.test -verify_return_error -CAfile compat-ca.pem -quiet 2>tls-range.err
+            Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
+                "TLS version range $version failed. $(Get-Content tls-range.err)"
+        }
+        Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'TLS version range server failed.'
+        Get-Content $portPath
+    } finally {
+        if (!$native.Process.HasExited) { $native.Process.Kill() }
+    }
     foreach ($profile in 'ec','rsa') {
         $suite = 'ECDHE-ECDSA-AES128-GCM-SHA256'
         $site = 'server.example.test'
