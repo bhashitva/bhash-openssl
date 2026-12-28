@@ -435,7 +435,11 @@ static void serve(const char *profile, const char *group, const char *suite, con
     SSL *a = accept_peer(listener, expected ? expected : group);
     fprintf(stderr, "Accepting second client\n");
     SSL *b = accept_peer(listener, expected ? expected : group);
-    assert(a != b && calls == 2 && !SSL_get_accept_connection_queue_len(listener));
+    if (calls != 2) {
+        fprintf(stderr, "QUIC ALPN selection ran %d times for two connections\n", calls);
+        abort();
+    }
+    assert(a != b && !SSL_get_accept_connection_queue_len(listener));
     if (expected) {
         check_negotiation(a, expected, suite);
         check_negotiation(b, expected, suite);
