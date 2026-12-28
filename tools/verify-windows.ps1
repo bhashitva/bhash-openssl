@@ -1580,8 +1580,12 @@ try {
                     $nativeClient = Start-Process -FilePath $clientDriver -WorkingDirectory $stage -WindowStyle Hidden `
                         -ArgumentList @("pair","$($native.Port)",$profile,$group) -PassThru `
                         -RedirectStandardError (Join-Path $stage 'quic-pair.err')
-                    Assert-Condition ($nativeClient.WaitForExit(20000) -and $nativeClient.ExitCode -eq 0) `
-                        "QUIC clients failed. $(Get-Content quic-pair.err)"
+                    $finished = $nativeClient.WaitForExit(20000)
+                    if (!$finished -or $nativeClient.ExitCode -ne 0) {
+                        Get-Content $portPath
+                        Get-Content quic-pair.err
+                        throw "QUIC clients failed for $profile $group with listener $serverDriver"
+                    }
                     Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'QUIC listener failed'
                     Get-Content $portPath
                 } finally {

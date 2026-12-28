@@ -1996,14 +1996,19 @@ int SSL_net_read_desired(SSL *ssl) {
 
 int SSL_net_write_desired(SSL *ssl) {
     if (!SSL_is_quic(ssl) || ssl->failed) return 0;
-    if (!ssl->listener) return ssl->quic->pending != 0;
-    for (SSL *peer = ssl->connections; peer; peer = peer->next)
+    SSL *listener = SSL_get0_listener(ssl);
+    if (!listener) return ssl->quic->pending != 0;
+    for (SSL *peer = listener->connections; peer; peer = peer->next)
         if (!peer->failed && peer->quic->pending) return 1;
     return 0;
 }
 
 int SSL_get_event_timeout(SSL *ssl, struct timeval *tv, int *infinite) {
     if (!ssl || ssl->failed) return 0;
+    // A child shares the listener's receive queue. An event loop waiting
+    // on it must also wake when another peer needs to send a paced flight.
+    SSL *listener = SSL_get0_listener(ssl);
+    if (listener) ssl = listener;
     int64_t delay = quic_delay(ssl->quic);
     if (ssl->listener) {
         for (SSL *peer = ssl->connections; peer; peer = peer->next) {

@@ -464,6 +464,45 @@ static void default_uni_test(SSL *client_ssl, SSL *server_ssl) {
 
 enum stream_case { BIDIRECTIONAL, UNIDIRECTIONAL, DEFAULT_UNIDIRECTIONAL };
 
+static SSL *connect_loopback(SSL *listener, udp_socket fd, unsigned short port, SSL **client_ssl) {
+    SSL *c = client("server.example.test", "X25519");
+    BIO_ADDR *target = loopback(port);
+    assert(SSL_set_fd(c, (int)fd) && SSL_set1_initial_peer_addr(c, target));
+    BIO_ADDR_free(target);
+    assert(SSL_set_default_stream_mode(c, SSL_DEFAULT_STREAM_MODE_NONE));
+    int r = SSL_connect(c);
+    assert(r < 0 && SSL_get_error(c, r) == SSL_ERROR_WANT_READ);
+    SSL *s = NULL;
+    for (int turn = 0; turn < 100 && !s; turn++) {
+        assert(SSL_handle_events(c));
+        s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    }
+    assert(s && SSL_is_init_finished(c));
+    assert(SSL_handle_events(c) && SSL_handle_events(listener));
+    *client_ssl = c;
+    return s;
+}
+
+static void shared_deadline(SSL *listener, SSL *sender, unsigned short port) {
+    udp_socket fd = udp();
+    SSL *peer;
+    SSL *idle = connect_loopback(listener, fd, port, &peer);
+    struct timeval tv;
+    int infinite;
+    assert(SSL_get_event_timeout(idle, &tv, &infinite) && infinite);
+    SSL *stream = SSL_new_stream(sender, SSL_STREAM_FLAG_UNI);
+    assert(stream && SSL_write(stream, "timer", 5) == 5);
+    // The idle connection shares the socket and needs the sender's deadline.
+    assert(SSL_get_event_timeout(idle, &tv, &infinite) && !infinite);
+    assert(SSL_get_event_timeout(listener, &tv, &infinite) && !infinite);
+    assert(SSL_stream_conclude(stream, 0));
+    SSL_free(stream);
+    SSL_free(idle);
+    SSL_free(peer);
+    closesocket(fd);
+    puts("QUIC shared listener deadline passed");
+}
+
 static void credit_test(enum stream_case mode) {
     int uni = mode == UNIDIRECTIONAL;
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_server_method());
@@ -481,19 +520,13 @@ static void credit_test(enum stream_case mode) {
     socklen_t length = sizeof(address);
     assert(!getsockname(fd, (struct sockaddr *)&address, &length));
     assert(SSL_set_fd(listener, (int)fd) && SSL_set_blocking_mode(listener, 0) && SSL_listen(listener));
-    SSL *c = client("server.example.test", "X25519");
-    BIO_ADDR *target = loopback(ntohs(address.sin_port));
-    assert(SSL_set_fd(c, (int)peer) && SSL_set1_initial_peer_addr(c, target));
-    BIO_ADDR_free(target);
-    assert(SSL_set_default_stream_mode(c, SSL_DEFAULT_STREAM_MODE_NONE));
-    int r = SSL_connect(c);
-    assert(r < 0 && SSL_get_error(c, r) == SSL_ERROR_WANT_READ);
-    SSL *s = NULL;
-    for (int turn = 0; turn < 100 && !s; turn++) {
-        assert(SSL_handle_events(c));
-        s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    SSL *c;
+    unsigned short port = ntohs(address.sin_port);
+    SSL *s = connect_loopback(listener, peer, port, &c);
+    if (mode == BIDIRECTIONAL) {
+        shared_deadline(listener, s, port);
+        assert(SSL_handle_events(c) && SSL_handle_events(listener));
     }
-    assert(s && SSL_is_init_finished(c));
     if (mode == DEFAULT_UNIDIRECTIONAL) {
         default_uni_test(c, s);
         SSL_shutdown(c);
