@@ -2039,13 +2039,13 @@ static int apply_stream_policy(SSL *ssl) {
     if (!ssl->quic->conn) return 1;
     int reject = ssl->stream_policy == SSL_INCOMING_STREAM_POLICY_REJECT ||
         (ssl->stream_policy == SSL_INCOMING_STREAM_POLICY_AUTO &&
-         ssl->stream_mode == SSL_DEFAULT_STREAM_MODE_AUTO_BIDI && ssl->stream_id != UINT64_MAX);
+         ssl->stream_mode != SSL_DEFAULT_STREAM_MODE_NONE && ssl->stream_id != UINT64_MAX);
     return (int)bhash_compat_quic_policy(ssl->quic->conn, reject ? (int64_t)ssl->stream_error : -1);
 }
 
 int SSL_set_default_stream_mode(SSL *ssl, uint32_t mode) {
     if (!SSL_is_connection(ssl) || ssl->stream_id != UINT64_MAX || ssl->explicit_streams ||
-        (mode != SSL_DEFAULT_STREAM_MODE_NONE && mode != SSL_DEFAULT_STREAM_MODE_AUTO_BIDI)) return 0;
+        mode > SSL_DEFAULT_STREAM_MODE_AUTO_UNI) return 0;
     ssl->stream_mode = mode;
     return apply_stream_policy(ssl);
 }
@@ -2066,7 +2066,7 @@ size_t SSL_get_accept_stream_queue_len(SSL *ssl) {
     return (size_t)info[1];
 }
 
-static SSL *stream_object(SSL *ssl, int incoming, int no_block) {
+static SSL *stream_object(SSL *ssl, enum quic_open_mode mode, int no_block) {
     if (!SSL_is_connection(ssl) || ssl->failed || ssl->sent || (ssl->role == SERVER && !ssl->accepted))
         return NULL;
     if (ssl->stream_id == UINT64_MAX) {
@@ -2083,7 +2083,7 @@ static SSL *stream_object(SSL *ssl, int incoming, int no_block) {
             ssl->error = SSL_ERROR_ZERO_RETURN;
             break;
         }
-        int64_t id = bhash_compat_quic_open(ssl->quic->conn, incoming);
+        int64_t id = bhash_compat_quic_open(ssl->quic->conn, mode);
         if (id >= 0) {
             stream->stream_id = (uint64_t)id;
             stream->input = ssl->input;
@@ -2112,22 +2112,26 @@ static SSL *stream_object(SSL *ssl, int incoming, int no_block) {
 }
 
 SSL *SSL_new_stream(SSL *ssl, uint64_t flags) {
-    if (flags & ~SSL_STREAM_FLAG_NO_BLOCK) {
+    if (flags & ~(SSL_STREAM_FLAG_UNI | SSL_STREAM_FLAG_NO_BLOCK)) {
         compat_error(BAD_ARGUMENT);
         return NULL;
     }
-    return stream_object(ssl, 0, (flags & SSL_STREAM_FLAG_NO_BLOCK) != 0);
+    enum quic_open_mode mode = flags & SSL_STREAM_FLAG_UNI ? QUIC_OPEN_UNI : QUIC_OPEN_BIDI;
+    return stream_object(ssl, mode, (flags & SSL_STREAM_FLAG_NO_BLOCK) != 0);
 }
 
 SSL *SSL_accept_stream(SSL *ssl, uint64_t flags) {
     if (flags & ~SSL_ACCEPT_STREAM_NO_BLOCK) return NULL;
-    return stream_object(ssl, 1, (flags & SSL_ACCEPT_STREAM_NO_BLOCK) != 0);
+    return stream_object(ssl, QUIC_ACCEPT, (flags & SSL_ACCEPT_STREAM_NO_BLOCK) != 0);
 }
 
 uint64_t SSL_get_stream_id(SSL *ssl) { return ssl && ssl->quic ? ssl->stream_id : UINT64_MAX; }
 
 int SSL_get_stream_type(SSL *ssl) {
-    return SSL_get_stream_id(ssl) == UINT64_MAX ? SSL_STREAM_TYPE_NONE : SSL_STREAM_TYPE_BIDI;
+    uint64_t id = SSL_get_stream_id(ssl);
+    if (id == UINT64_MAX) return SSL_STREAM_TYPE_NONE;
+    if (!(id & 2)) return SSL_STREAM_TYPE_BIDI;
+    return (int)(id & 1) == (ssl->role == SERVER) ? SSL_STREAM_TYPE_WRITE : SSL_STREAM_TYPE_READ;
 }
 
 int SSL_is_stream_local(SSL *ssl) {
@@ -2173,7 +2177,7 @@ int SSL_get_stream_write_error_code(SSL *ssl, uint64_t *code) {
 }
 
 static int stream_end(SSL *ssl, int64_t error) {
-    if (SSL_get_stream_id(ssl) == UINT64_MAX || ssl->failed) return 0;
+    if (!(SSL_get_stream_type(ssl) & SSL_STREAM_TYPE_WRITE) || ssl->failed) return 0;
     if (!bhash_compat_quic_finish(ssl->quic->conn, (int64_t)ssl->stream_id, error)) return 0;
     return SSL_handle_events(ssl);
 }
@@ -2187,16 +2191,19 @@ int SSL_stream_reset(SSL *ssl, const SSL_STREAM_RESET_ARGS *args, size_t args_le
 }
 
 static int default_stream(SSL *ssl, int incoming) {
-    if (ssl->stream_id != UINT64_MAX) return 1;
-    if (ssl->stream_mode != SSL_DEFAULT_STREAM_MODE_AUTO_BIDI || ssl->explicit_streams) {
-        ssl->error = SSL_ERROR_SSL;
-        compat_error(BAD_CONFIGURATION);
-        return -1;
+    if (ssl->stream_id == UINT64_MAX && ssl->stream_mode != SSL_DEFAULT_STREAM_MODE_NONE && !ssl->explicit_streams) {
+        enum quic_open_mode mode = QUIC_ACCEPT;
+        if (!incoming) mode = ssl->stream_mode == SSL_DEFAULT_STREAM_MODE_AUTO_UNI ? QUIC_OPEN_UNI : QUIC_OPEN_BIDI;
+        int64_t id = bhash_compat_quic_open(ssl->quic->conn, mode);
+        if (id < 0) return 0;
+        ssl->stream_id = (uint64_t)id;
+        if (!apply_stream_policy(ssl)) return -1;
     }
-    int64_t id = bhash_compat_quic_open(ssl->quic->conn, incoming);
-    if (id < 0) return 0;
-    ssl->stream_id = (uint64_t)id;
-    return apply_stream_policy(ssl) ? 1 : -1;
+    int direction = incoming ? SSL_STREAM_TYPE_READ : SSL_STREAM_TYPE_WRITE;
+    if (SSL_get_stream_type(ssl) & direction) return 1;
+    ssl->error = SSL_ERROR_SSL;
+    compat_error(BAD_CONFIGURATION);
+    return -1;
 }
 
 static int quic_handshake(SSL *ssl) {

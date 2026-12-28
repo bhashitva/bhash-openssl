@@ -473,21 +473,30 @@ in progress. Each has a fixed peer. Accepted connections retain the listener
 and streams retain their connection.
 
 For concurrent streams, set `SSL_DEFAULT_STREAM_MODE_NONE` with
-`SSL_set_default_stream_mode` on each connection. Use `SSL_new_stream(conn, 0)`
-to open a bidirectional stream and `SSL_accept_stream(conn, 0)` to accept one.
-Either endpoint can initiate up to four concurrent streams, subject to the
-peer's advertised limits. Use `SSL_STREAM_FLAG_NO_BLOCK` to try opening a
-stream without waiting. With explicit mode, perform `SSL_read` and `SSL_write`
-on the stream objects. Stream IDs start at 0 for clients and 1 for servers
-and advance by four. Each direction has a 32 KiB buffer. Reading returns
-credit to the peer, so a transfer can exceed that window.
+`SSL_set_default_stream_mode` on each connection. Open a bidirectional stream
+with `SSL_new_stream(conn, 0)` or a send-only stream with
+`SSL_new_stream(conn, SSL_STREAM_FLAG_UNI)`. The peer accepts either type
+with `SSL_accept_stream(conn, 0)`. Use `SSL_get_stream_type` to distinguish
+bidirectional, receive-only and send-only handles. In explicit mode,
+perform I/O on the stream handles.
 
-Use `SSL_stream_conclude(stream, 0)` for a normal end of the send direction
-or `SSL_stream_reset` to abort that direction with an application error code.
-The other direction can still carry data. Release each stream with `SSL_free`
-and close the connection with `SSL_shutdown(conn)`. The [interoperability
-test](tests/quic_compat.c) interleaves three streams and transfers 96 KiB while
-one stream remains unread.
+Each endpoint can initiate up to four active streams of each type, subject
+to peer credit. Add `SSL_STREAM_FLAG_NO_BLOCK` to try opening a stream
+without waiting. Client and server bidirectional IDs start at 0 and 1.
+Unidirectional IDs start at 2 and 3. Each sequence advances by four.
+Each active direction has a 32 KiB buffer. Reading returns credit to the
+peer, allowing transfers larger than the window.
+
+For a single default send-only stream, choose `SSL_DEFAULT_STREAM_MODE_AUTO_UNI`
+before the first write. The first write opens the stream. Use
+`SSL_stream_conclude(stream, 0)` to send FIN or `SSL_stream_reset` to abort
+the send direction with an application error code. Freeing an unfinished
+receive-only stream requests that the peer stop sending. Release each stream
+with `SSL_free` and close the connection with `SSL_shutdown(conn)`.
+
+The [interoperability test](tests/quic_compat.c) exchanges 96 KiB on a
+bidirectional stream and sends 48 KiB in each direction on separate
+unidirectional streams while other streams remain unread.
 
 A socket listener defaults to blocking mode. Use `SSL_set_blocking_mode`
 with 0 before accepting connections for an event loop. The flags

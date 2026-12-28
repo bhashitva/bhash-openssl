@@ -96,7 +96,7 @@ $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_
     'SSL_set_default_stream_mode','SSL_set_incoming_stream_policy','SSL_new_stream','SSL_accept_stream',
     'SSL_get_accept_stream_queue_len','SSL_get_accept_connection_queue_len','SSL_get_stream_type',
     'SSL_get_stream_id','SSL_is_stream_local','SSL_stream_reset','SSL_get_stream_write_state',
-    'SSL_get_stream_read_state','SSL_get_stream_read_error_code')
+    'SSL_get_stream_read_state','SSL_get_stream_read_error_code','SSL_get_stream_write_error_code')
 $definition = Join-Path $output 'ssl-reference.def'
 @("LIBRARY $($sslDll.Name)",'EXPORTS') + $sslImports | Set-Content -Encoding ascii $definition
 $importLibrary = Join-Path $output 'ssl-reference.lib'
