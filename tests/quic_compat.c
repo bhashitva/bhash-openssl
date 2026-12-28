@@ -308,7 +308,11 @@ static SSL *pair_client(udp_socket fd, const char *host, const char *group, unsi
 
 static void check_negotiation(SSL *conn, const char *group, const char *suite) {
     const char *name = SSL_get0_group_name(conn);
-    assert(name && !strcmp(name, group));
+    // OpenSSL reports the TLS group name x25519 and accepts X25519 as an alias.
+    if (!name || (strcmp(name, group) && (strcmp(group, "X25519") || strcmp(name, "x25519")))) {
+        fprintf(stderr, "QUIC expected %s, negotiated %s\n", group, name ? name : "none");
+        abort();
+    }
     assert(!strcmp(SSL_get_cipher_name(conn), suite));
 }
 
