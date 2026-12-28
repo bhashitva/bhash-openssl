@@ -67,7 +67,7 @@ int quic_wait(SSL *ssl, struct quic_transport *q) {
     FD_ZERO(&write_set);
     FD_SET(socket_fd, &read_set);
     if (SSL_net_write_desired(ssl)) FD_SET(socket_fd, &write_set);
-    if (q->candidate_bio) {
+    if (q && q->candidate_bio) {
         int other = q->candidate_bio->fd;
 #ifndef _WIN32
         if (other >= FD_SETSIZE) return 0;

@@ -1274,6 +1274,8 @@ try {
     }
     $dtls = Join-Path $output 'dtls12.exe'
     Invoke-Checked $dtls @()
+    $dtlsCompat = Join-Path $output 'dtls-compat.exe'
+    Invoke-Checked $dtlsCompat @()
     Invoke-Checked $quic @()
     Invoke-Checked $quicCompatReference @()
     Invoke-Checked $quicCompat @()
@@ -1633,33 +1635,35 @@ try {
             $identity = @('-cert','sni-server.pem','-key','cms-recipient.key')
         }
         $options = @('-dtls1_2','-cipher',$suite,'-groups','X25519:P-256','-quiet','-ign_eof','-mtu','1200')
-        $udp = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
-        $udpPort = $udp.Client.LocalEndPoint.Port
-        $udp.Dispose()
-        $argsServer = @('s_server','-accept',"127.0.0.1:$udpPort",'-listen','-naccept','1','-cert_chain','tls-chain.pem') +
-            $options + $identity
-        $referenceServer = Start-Process -FilePath $OpenSsl -ArgumentList $argsServer -WorkingDirectory $stage `
-            -WindowStyle Hidden -PassThru -RedirectStandardInput (Join-Path $stage 'dtls-input') `
-            -RedirectStandardOutput (Join-Path $stage 'dtls-server.log') -RedirectStandardError (Join-Path $stage 'dtls-server.err')
-        try {
-            Start-Sleep -Milliseconds 300
-            Invoke-Checked $dtls @("$udpPort",$profile)
-            Assert-Condition ($referenceServer.WaitForExit(10000) -and $referenceServer.ExitCode -eq 0) 'DTLS OpenSSL server failure'
-            Assert-Condition ((Get-Content dtls-server.log -Raw) -match 'bhash-dtls') 'DTLS OpenSSL server payload missing'
-        } finally {
-            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-        }
-        $portPath = Join-Path $stage "dtls-$profile-port"
-        $native = Start-BhashListener $dtls $stage $portPath $profile
-        try {
-            $reply = 'openssl-dtls' | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options `
-                -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site 2>dtls-client.err
-            Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'bhash-dtls') `
-                "DTLS 1.2 $profile server failed. $(Get-Content dtls-client.err)"
-            Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'DTLS 1.2 server failed.'
-            Get-Content $portPath
-        } finally {
-            if (!$native.Process.HasExited) { $native.Process.Kill() }
+        foreach ($driver in $dtls,$dtlsCompat) {
+            $udp = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
+            $udpPort = $udp.Client.LocalEndPoint.Port
+            $udp.Dispose()
+            $argsServer = @('s_server','-accept',"127.0.0.1:$udpPort",'-listen','-naccept','1','-cert_chain','tls-chain.pem') +
+                $options + $identity
+            $referenceServer = Start-Process -FilePath $OpenSsl -ArgumentList $argsServer -WorkingDirectory $stage `
+                -WindowStyle Hidden -PassThru -RedirectStandardInput (Join-Path $stage 'dtls-input') `
+                -RedirectStandardOutput (Join-Path $stage 'dtls-server.log') -RedirectStandardError (Join-Path $stage 'dtls-server.err')
+            try {
+                Start-Sleep -Milliseconds 300
+                Invoke-Checked $driver @("$udpPort",$profile)
+                Assert-Condition ($referenceServer.WaitForExit(10000) -and $referenceServer.ExitCode -eq 0) 'DTLS OpenSSL server failure'
+                Assert-Condition ((Get-Content dtls-server.log -Raw) -match 'bhash-dtls') 'DTLS OpenSSL server payload missing'
+            } finally {
+                if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+            }
+            $portPath = Join-Path $stage "dtls-$(Split-Path $driver -Leaf)-$profile-port"
+            $native = Start-BhashListener $driver $stage $portPath $profile
+            try {
+                $reply = 'openssl-dtls' | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options `
+                    -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site 2>dtls-client.err
+                Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'bhash-dtls') `
+                    "DTLS 1.2 $profile server failed. $(Get-Content dtls-client.err)"
+                Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'DTLS 1.2 server failed.'
+                Get-Content $portPath
+            } finally {
+                if (!$native.Process.HasExited) { $native.Process.Kill() }
+            }
         }
     }
     foreach ($profile in 'ec','rsa') {
