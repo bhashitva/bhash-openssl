@@ -649,6 +649,68 @@ static SSL *loopback_listener(udp_socket fd, const char *group, const char *suit
     return listener;
 }
 
+static void replay_test(void) {
+    udp_socket fd = udp(), first = udp(), a = udp(), b = udp();
+    unsigned short port;
+    SSL *listener = loopback_listener(fd, "X25519", "TLS_AES_128_GCM_SHA256", &port, 1);
+    SSL *c = client("server.example.test", "X25519", "TLS_AES_128_GCM_SHA256");
+    SSL_CTX *ctx = SSL_get_SSL_CTX(c);
+    assert(SSL_CTX_up_ref(ctx));
+    SSL *s = loopback_handshake(listener, first, port, c);
+    SSL_SESSION *ticket = SSL_get1_session(c);
+    assert(ticket && SSL_SESSION_get_max_early_data(ticket) == UINT32_MAX);
+    SSL_free(c);
+    SSL_free(s);
+    closesocket(first);
+
+    BIO *input, *capture;
+    assert(BIO_new_bio_dgram_pair(&input, 4096, &capture, 4096));
+    c = SSL_new(ctx);
+    assert(c && SSL_set_blocking_mode(c, 0) && SSL_set1_host(c, "server.example.test"));
+    assert(SSL_set_tlsext_host_name(c, "server.example.test") && SSL_set_session(c, ticket));
+    SSL_set_bio(c, input, input);
+    size_t size;
+    assert(SSL_write_early_data(c, "once", 4, &size) && size == 4);
+    char initial[1200], early[1200];
+    assert(BIO_read(capture, initial, sizeof(initial)) == sizeof(initial));
+    int length = BIO_read(capture, early, sizeof(early));
+    assert(length > 0 && (early[0] & 0xf0) == 0xd0);
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+    // Replay the exact same ClientHello and protected payload from a different
+    // UDP port, forcing the listener to create a new connection.
+    for (int attempt = 0; attempt < 2; attempt++) {
+        udp_socket peer = attempt ? b : a;
+        assert(sendto(peer, initial, sizeof(initial), 0, (struct sockaddr *)&address, sizeof(address)) ==
+               sizeof(initial));
+        assert(sendto(peer, early, length, 0, (struct sockaddr *)&address, sizeof(address)) == length);
+        assert(sendto(peer, early, length, 0, (struct sockaddr *)&address, sizeof(address)) == length);
+        assert(SSL_handle_events(listener));
+        s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+        if (!attempt) {
+            char data[8];
+            assert(s && SSL_read_early_data(s, data, sizeof(data), &size) == SSL_READ_EARLY_DATA_SUCCESS);
+            assert(size == 4 && !memcmp(data, "once", 4));
+            assert(SSL_read_early_data(s, data, sizeof(data), &size) == SSL_READ_EARLY_DATA_ERROR);
+            assert(!size && SSL_get_error(s, 0) == SSL_ERROR_WANT_READ);
+            SSL_free(s);
+        } else {
+            assert(!s && !SSL_get_accept_connection_queue_len(listener));
+        }
+    }
+    SSL_free(c);
+    BIO_free(capture);
+    SSL_SESSION_free(ticket);
+    SSL_CTX_free(ctx);
+    SSL_free(listener);
+    closesocket(a);
+    closesocket(b);
+    closesocket(fd);
+    puts("QUIC 0-RTT replay rejected on the same and a second connection");
+}
+
 static void early_data_test(const char *group, const char *suite, int reject) {
     udp_socket fd = udp(), first = udp(), second = udp();
     unsigned short port;
@@ -686,6 +748,7 @@ static void early_data_test(const char *group, const char *suite, int reject) {
         assert(!s);
     } else {
         assert(s && !SSL_is_init_finished(s));
+        assert(SSL_set_incoming_stream_policy(s, SSL_INCOMING_STREAM_POLICY_ACCEPT, 0));
         assert(SSL_read_early_data(s, data, sizeof(data), &count) == SSL_READ_EARLY_DATA_SUCCESS);
         assert(count == 5 && !memcmp(data, "early", 5));
     }
@@ -700,6 +763,7 @@ static void early_data_test(const char *group, const char *suite, int reject) {
     assert(SSL_get_early_data_status(c) == expected && SSL_get_early_data_status(s) == expected);
     assert(SSL_read_early_data(s, data, sizeof(data), &count) == SSL_READ_EARLY_DATA_FINISH && !count);
     if (reject) {
+        assert(SSL_set_incoming_stream_policy(s, SSL_INCOMING_STREAM_POLICY_ACCEPT, 0));
         assert(SSL_set_default_stream_mode(s, SSL_DEFAULT_STREAM_MODE_AUTO_BIDI));
         assert(SSL_read(s, data, sizeof(data)) == 5 && !memcmp(data, "early", 5));
     }
@@ -1006,6 +1070,7 @@ int main(int argc, char **argv) {
         credit_test(BIDIRECTIONAL);
         credit_test(UNIDIRECTIONAL);
         credit_test(DEFAULT_UNIDIRECTIONAL);
+        replay_test();
         early_data_test("X25519", "TLS_AES_128_GCM_SHA256", 0);
         early_data_test("X25519", "TLS_AES_128_GCM_SHA256", 1);
         early_data_test("MLKEM768", "TLS_AES_256_GCM_SHA384", 0);
