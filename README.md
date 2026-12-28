@@ -359,14 +359,19 @@ if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) ||
 ```
 
 The TLS 1.2 profile requires X25519, extended master secrets and secure
-renegotiation signaling. The English API enables both AES-128-GCM with
-SHA-256 and AES-256-GCM with SHA-384 by default. It prefers AES-128 when
-both are available. Use `SSL_CTX_set_cipher_list` as above to require
-AES-256, or include `ECDHE-ECDSA-AES128-GCM-SHA256` and
-`ECDHE-RSA-AES128-GCM-SHA256` to allow AES-128 as well. This setting
-applies only to TLS 1.2. The server uses its P-256 or RSA-2048 certificate
-to select the matching suite. The client verifies the
-chain and DNS or IP SAN. SNI and ALPN use the same callbacks as TLS 1.3.
+renegotiation signaling. The English API enables all six suites by default.
+For each server certificate type, it prefers AES-128-GCM with SHA-256,
+then AES-256-GCM with SHA-384, then ChaCha20-Poly1305 with SHA-256.
+Use `SSL_CTX_set_cipher_list` to restrict TLS 1.2 to a colon-separated
+list of suites. For example, to require ChaCha20-Poly1305 on either endpoint:
+
+```c
+if (!SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"))
+    return 0;
+```
+
+The server selects the suite that matches its P-256 or RSA-2048 certificate.
+The client verifies the chain and DNS or IP SAN. SNI and ALPN use the same callbacks as TLS 1.3.
 For mutual authentication, load the server's trusted client CAs and set
 the verification policy before creating the connection. The same policy
 applies to both protocols on a version-range listener.
@@ -429,6 +434,7 @@ memory BIO data or retrying TCP readiness as for TLS 1.3. Use the matching
 [TLS 1.2](https://www.rfc-editor.org/rfc/rfc5246.html) ·
 [Extended master secret](https://www.rfc-editor.org/rfc/rfc7627.html) ·
 [AES-GCM](https://www.rfc-editor.org/rfc/rfc5288.html) ·
+[ChaCha20-Poly1305](https://www.rfc-editor.org/rfc/rfc7905.html) ·
 [ECDHE](https://www.rfc-editor.org/rfc/rfc8422.html)
 
 ## DTLS 1.2 client and server
