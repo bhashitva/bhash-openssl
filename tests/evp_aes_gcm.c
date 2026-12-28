@@ -140,7 +140,12 @@ int main(int argc, char **argv) {
     CHECK(argc == 3 && (!strcmp(argv[1], "encrypt") || !strcmp(argv[1], "decrypt")));
     int encrypt = !strcmp(argv[1], "encrypt");
     known_answer();
+#ifdef _WIN32
+    FILE *file = NULL;
+    CHECK(!fopen_s(&file, argv[2], encrypt ? "wb" : "rb"));
+#else
     FILE *file = fopen(argv[2], encrypt ? "wb" : "rb");
+#endif
     CHECK(file);
     exchange(file, encrypt);
     CHECK(!fclose(file));
