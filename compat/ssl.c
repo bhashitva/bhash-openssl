@@ -126,7 +126,7 @@ struct ssl_st {
     unsigned int selected_size;
     uintptr_t tls;
     struct quic_transport *quic;
-    int version;
+    int version, negotiate, range_cipher12;
     struct peer_identity identity, candidate;
     int verifying, post_handshake_auth, client_requested;
     enum post_auth_state post_auth;
@@ -1423,6 +1423,11 @@ static int enable_tickets(SSL *ssl) {
 }
 
 static int64_t step(SSL *ssl) {
+    if (ssl->negotiate) {
+        int64_t result = bhash_compat_negotiate(ssl->tls, ssl->range_cipher12, (uintptr_t)&ssl->version);
+        if (result != 1) return result;
+        ssl->negotiate = 0;
+    }
     if (ssl->version == TLS1_2_VERSION) return bhash_tls12_step(ssl->tls);
     int64_t result = bhash_tls13_step(ssl->tls);
     // A rejected scope or invalid binder must release the lookup without consuming it.
@@ -1441,10 +1446,15 @@ static int start(SSL *ssl) {
     if (ctx->maximum && ctx->minimum > ctx->maximum) return 0;
     ssl->version = ctx->maximum == TLS1_2_VERSION ? TLS1_2_VERSION : TLS1_3_VERSION;
     int cipher = ssl->version == TLS1_2_VERSION ? ctx->cipher12 : ctx->cipher;
-    if (ssl->version == TLS1_2_VERSION &&
-        ((ctx->group_count && (ctx->group_count != 1 || ctx->groups[0] != BHASH_TLS13_X25519)) ||
+    int allow12 = !((ctx->group_count && (ctx->group_count != 1 || ctx->groups[0] != BHASH_TLS13_X25519)) ||
          ssl->status_mode || ctx->offline.count || ctx->staples.count || ctx->status_cb ||
-         (ssl->role == SERVER && mode) || (ssl->role == CLIENT && ctx->key))) return 0;
+         (ssl->role == SERVER && mode) || (ssl->role == CLIENT && ctx->key));
+    if (ssl->version == TLS1_2_VERSION && !allow12) return 0;
+    // An explicit TLS 1.2 floor opts the listener into version negotiation.
+    // TLS 1.3-only features keep their existing requirements.
+    ssl->negotiate = ssl->role == SERVER && !ssl->early_read && allow12 &&
+                     ctx->minimum == TLS1_2_VERSION && ssl->version == TLS1_3_VERSION;
+    ssl->range_cipher12 = ctx->cipher12;
     int flags = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT | SSL_VERIFY_CLIENT_ONCE;
     if (ssl->version == TLS1_3_VERSION) flags |= SSL_VERIFY_POST_HANDSHAKE;
     if (!ssl->input || !ssl->output || !ssl->input->native || !ssl->output->native ||

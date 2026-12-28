@@ -619,6 +619,32 @@ trap 'rm -rf -- "$stage"' EXIT
         grep -q 'OpenSSL compatibility' $profile_name-reply
         cat $profile_name-port
     done
+    timeout 30 "$compat" 0 range >tls-range-port &
+    listener=$!
+    for ((i=0; i<100; i++)); do
+        if [[ -s tls-range-port ]]; then break; fi
+        sleep .05
+    done
+    port=$(head -1 tls-range-port)
+    for version in tls1_2 tls1_1 tls1_3 both; do
+        if [[ $version == tls1_1 ]]; then
+            if timeout 10 "$reference" s_client -connect "127.0.0.1:$port" -tls1_1 \
+                -cipher 'ALL:@SECLEVEL=0' <cli-request >tls-range-rejected 2>&1; then exit 1; fi
+            grep -qi 'alert protocol version' tls-range-rejected
+            continue
+        fi
+        options=(-min_protocol TLSv1.2 -max_protocol TLSv1.3)
+        if [[ $version != both ]]; then options=(-"$version"); fi
+        timeout 10 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" \
+            -cipher ECDHE-ECDSA-AES128-GCM-SHA256 -ciphersuites TLS_AES_128_GCM_SHA256 \
+            -groups X25519:P-256 -alpn http/1.1 -servername server.example.test \
+            -verify_hostname server.example.test -verify_return_error -CAfile compat-ca.pem \
+            -quiet <cli-request >tls-range-response
+        grep -q 'OpenSSL compatibility' tls-range-response
+    done
+    wait "$listener"
+    cat tls-range-port
+
     for profile in ec rsa; do
         suite=ECDHE-ECDSA-AES128-GCM-SHA256
         site=server.example.test

@@ -1219,6 +1219,116 @@ static void network12(int port, int rsa) {
     printf("TLS 1.2 %s with OpenSSL %s passed\n", port ? "client" : "server", suites12[rsa]);
 }
 
+#ifdef BHASH_OPENSSL_SSL_H
+static SSL_CTX *range_context(void) {
+    SSL_CTX *ctx = make_context(1, SERVER_ONLY, NULL);
+    CHECK(SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION));
+    CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    CHECK(SSL_CTX_set_cipher_list(ctx, suites12[0]));
+    return ctx;
+}
+
+static void range_network(void) {
+    SSL_CTX *ctx = range_context();
+    int listener = open_loopback(0);
+    CHECK(listener >= 0);
+    const int versions[] = {TLS1_2_VERSION, 0, TLS1_3_VERSION, TLS1_3_VERSION};
+    for (size_t i = 0; i < sizeof(versions)/sizeof(*versions); ++i) {
+        int fd = accept_loopback(listener);
+        SSL *ssl = SSL_new(ctx);
+        CHECK(ssl);
+        exchange(ssl, fd, 1, versions[i] ? "http/1.1" : NULL, NULL);
+        CHECK(SSL_version(ssl) == versions[i]);
+        if (versions[i]) {
+            const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+            CHECK(name && !strcmp(name, host));
+        }
+        SSL_free(ssl);
+        close_loopback(fd);
+    }
+    close_loopback(listener);
+    SSL_CTX_free(ctx);
+    puts("TLS version range on one listener passed with OpenSSL TLS 1.2, incompatible, TLS 1.3 and dual-version clients");
+}
+
+static void fragmented_hello(int version) {
+    SSL_CTX *ctx = range_context();
+    SSL *server = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    SSL *client = version == TLS1_2_VERSION ? endpoint12(0, 0, host) : endpoint(0, host, SERVER_ONLY, "compat-ca.pem");
+    CHECK(server);
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    CHECK(wants_io(client, SSL_connect(client)));
+    unsigned char hello[4096], first[7];
+    int length = BIO_read(SSL_get_wbio(client), hello, sizeof(hello));
+    CHECK(length > 7 && hello[0] == 22 && length == 5 + 256 * hello[3] + hello[4]);
+    // Split the handshake header across records and pause before the second record.
+    memcpy(first, hello, sizeof(first));
+    first[3] = 0;
+    first[4] = 2;
+    BIO *input = SSL_get_rbio(server);
+    CHECK(BIO_write(input, first, sizeof(first)) == sizeof(first));
+    CHECK(wants_io(server, SSL_accept(server)) && !BIO_ctrl_pending(SSL_get_wbio(server)));
+    hello[3] = (unsigned char)((length - 7) >> 8);
+    hello[4] = (unsigned char)(length - 7);
+    CHECK(BIO_write(input, hello, 5) == 5 && BIO_write(input, hello + 7, length - 7) == length - 7);
+    CHECK(wants_io(server, SSL_accept(server)));
+    unsigned char reply[4096];
+    int n = BIO_read(SSL_get_wbio(server), reply, sizeof(reply));
+    CHECK(n >= 43 && reply[0] == 22 && reply[5] == 2);
+    if (version == TLS1_2_VERSION) CHECK(!memcmp(reply + 35, "DOWNGRD\x01", 8));
+    CHECK(BIO_write(SSL_get_rbio(client), reply, n) == n);
+    copy_wire(server, client);
+    for (int i = 0; i < 16 && !SSL_is_init_finished(client); ++i) {
+        int result = SSL_connect(client);
+        CHECK(result == 1 || wants_io(client, result));
+        copy_wire(client, server);
+        result = SSL_accept(server);
+        CHECK(result == 1 || wants_io(server, result));
+        copy_wire(server, client);
+    }
+    CHECK(SSL_version(client) == version && SSL_version(server) == version);
+    SSL_free(client);
+    SSL_free(server);
+}
+
+static void range_rejections(void) {
+    SSL_CTX *ctx = range_context();
+    // Advertise only an unsupported version, then an invalid vector length.
+    unsigned char hello[] = {
+        22, 3, 1, 0, 54, 1, 0, 0, 50, 3, 3,
+        0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+        0, 0,2, 0xC0,0x2B, 1,0, 0,7, 0,0x2B,0,3, 2,3,2
+    };
+    for (int i = 0; i < 2; ++i) {
+        SSL *ssl = SSL_new(ctx);
+        CHECK(ssl);
+        SSL_set_bio(ssl, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+        CHECK(BIO_write(SSL_get_rbio(ssl), hello, sizeof(hello)) == sizeof(hello));
+        int result = SSL_accept(ssl);
+        CHECK(result < 0 && SSL_get_error(ssl, result) == SSL_ERROR_SSL && !SSL_version(ssl));
+        unsigned char alert[7];
+        CHECK(BIO_read(SSL_get_wbio(ssl), alert, sizeof(alert)) == sizeof(alert));
+        CHECK(alert[0] == 21 && alert[5] == 2 && alert[6] == (i ? 50 : 70));
+        ERR_clear_error();
+        SSL_free(ssl);
+        hello[sizeof(hello) - 3] = 1;
+    }
+    CHECK(SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
+    CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION));
+    SSL *ssl = SSL_new(ctx);
+    CHECK(ssl);
+    SSL_set_bio(ssl, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    int result = SSL_accept(ssl);
+    CHECK(result < 0 && SSL_get_error(ssl, result) == SSL_ERROR_SSL);
+    ERR_clear_error();
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+}
+#endif
+
 static void memory12(int rsa, int wrong_host) {
     SSL *client = endpoint12(0, rsa, wrong_host ? "wrong.example.test" : rsa ? alternate : host);
     SSL *server = endpoint12(1, rsa, NULL);
@@ -1816,6 +1926,10 @@ int main(int argc, char **argv) {
         void kem_native_test(void);
         void mldsa_native_test(void);
         tls12_native_test();
+        fragmented_hello(TLS1_2_VERSION);
+        fragmented_hello(TLS1_3_VERSION);
+        range_rejections();
+        puts("TLS version range fragmented ClientHello, downgrade marker and rejection checks passed");
         kem_native_test();
         session_callback_test();
         for (size_t i = 0; i < sizeof(ticket_suites) / sizeof(ticket_suites[0]); i++)
@@ -1854,6 +1968,8 @@ int main(int argc, char **argv) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
 #ifdef BHASH_OPENSSL_SSL_H
+    } else if (argc == 3 && !strcmp(argv[2], "range")) {
+        range_network();
     } else if ((argc == 4 || argc == 5) && !strncmp(argv[2], "ssl-early-", 10)) {
         CHECK(atoi(argv[1]) > 0);
         ssl_session_network(atoi(argv[1]), argv[2] + 10, 1, argv[3], argc == 5);

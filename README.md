@@ -332,9 +332,24 @@ deployment. [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) ·
 [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881.html)
 ### TLS 1.2 client and server
 
-TLS 1.3 remains the default. Set both protocol bounds to TLS 1.2 before
-creating an `SSL` on either endpoint. The maximum selects the protocol
-for the connection. Each connection uses a single version.
+TLS 1.3 remains the default. To accept both versions on one English API
+listener, configure the server context before creating the connections.
+
+```c
+if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) ||
+    !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION))
+    return 0;
+```
+
+Use a fresh `SSL` for each accepted socket. The server prefers TLS 1.3 when
+the client advertises both versions and accepts a TLS 1.2-only ClientHello
+with the TLS 1.2 profile below. `SSL_version` and `SSL_get_version` report
+the negotiated version after the handshake. The TLS 1.2 ServerHello includes
+the RFC 8446 downgrade marker on this listener. TLS 1.3-only policies,
+including client authentication, keep their TLS 1.3 requirement.
+
+Set both bounds to TLS 1.2 for a TLS 1.2-only server or client. The English
+client uses the configured maximum for its outgoing handshake.
 
 ```c
 if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) ||
