@@ -121,6 +121,11 @@ int SSL_get_stream_read_error_code(SSL *ssl, uint64_t *app_error_code);
 int SSL_get_stream_write_error_code(SSL *ssl, uint64_t *app_error_code);
 int SSL_is_quic(const SSL *ssl);
 int SSL_set1_initial_peer_addr(SSL *ssl, const BIO_ADDR *addr);
+/* Bhash extensions. The application owns the UDP descriptors. */
+int SSL_bhash_quic_probe(SSL *ssl, int fd, const BIO_ADDR *peer);
+int SSL_bhash_quic_migrate(SSL *ssl);
+int SSL_bhash_quic_path_status(const SSL *ssl);
+int SSL_bhash_quic_get_peer_addr(const SSL *ssl, BIO_ADDR *peer);
 int SSL_set_blocking_mode(SSL *ssl, int blocking);
 int SSL_get_blocking_mode(SSL *ssl);
 struct timeval;

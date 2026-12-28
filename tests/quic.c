@@ -72,6 +72,81 @@ extern int64_t bhash_compat_quic_open(bhash_quic conn, int64_t mode);
 extern int64_t bhash_compat_quic_read(bhash_quic conn, int64_t id, uintptr_t dest, int64_t length, int64_t early);
 extern int64_t bhash_compat_quic_write(bhash_quic conn, int64_t id, uintptr_t data, int64_t length);
 
+static int path_packet(bhash_quic peer, struct packet *packet, int64_t *path) {
+    packet->size = bhash_quic_next_on(peer, (uintptr_t)packet->bytes, sizeof(packet->bytes), (uintptr_t)path);
+    assert(packet->size >= 0);
+    return packet->size != 0;
+}
+
+static int64_t path_feed(bhash_quic peer, int64_t path, const struct packet *packet) {
+    return bhash_quic_receive_on(peer, path, (uintptr_t)packet->bytes, packet->size);
+}
+
+static void path_test(void) {
+    bhash_quic client = client_new("server.example.test", BHASH_TLS13_X25519);
+    bhash_quic server = server_new(0, BHASH_TLS13_X25519);
+    assert(!bhash_quic_probe(client, 1));
+    for (int turn = 0; turn < 4; ++turn) {
+        transfer(client, server);
+        transfer(server, client);
+    }
+    assert(!bhash_quic_probe(server, 1) && !bhash_quic_migrate(client, 1));
+    assert(bhash_quic_path_status(client, 0) == BHASH_QUIC_PATH_ACTIVE);
+    assert(bhash_quic_write(client, (uintptr_t)"a", 1) == 1);
+    struct packet original, probe, response, packet;
+    int64_t path;
+    assert(path_packet(client, &original, &path) && path == 0);
+    assert(path_feed(server, 0, &original) == 1);
+    assert(bhash_quic_probe(client, 1));
+    assert(path_packet(client, &probe, &path) && path == 1 && probe.size == 1200);
+    assert(memcmp(original.bytes + 1, probe.bytes + 1, 8));
+    assert(!bhash_quic_migrate(client, 1));
+    probe.bytes[1199] ^= 1;
+    assert(!path_feed(server, 1, &probe) && !bhash_quic_path_status(server, 1));
+    probe.bytes[1199] ^= 1;
+    assert(path_feed(server, 1, &probe) == 1 && !path_feed(server, 1, &probe));
+    assert(path_packet(server, &response, &path) && path == 1 && response.size == 1200);
+    assert(path_feed(client, 0, &response) == 1);
+    assert(!bhash_quic_migrate(client, 1));
+    // A response on the old route cannot validate the candidate. A new
+    // challenge must use a fresh packet number and an unpredictable token.
+    assert(bhash_quic_timeout(client, 1000) >= 0);
+    assert(path_packet(client, &packet, &path) && path == 1 && packet.size == 1200);
+    assert(memcmp(packet.bytes, probe.bytes, 1200));
+    assert(path_feed(server, 1, &packet) == 1);
+    assert(path_packet(server, &response, &path) && path == 1);
+    assert(path_feed(client, 1, &response) == 1);
+    for (int turn = 0; turn < 6; ++turn) {
+        while (path_packet(server, &packet, &path)) assert(path_feed(client, path, &packet) == 1);
+        while (path_packet(client, &packet, &path)) assert(path_feed(server, path, &packet) == 1);
+    }
+    assert(bhash_quic_path_status(client, 1) == BHASH_QUIC_PATH_VALIDATED);
+    assert(bhash_quic_path_status(server, 0) == BHASH_QUIC_PATH_ACTIVE);
+    assert(bhash_quic_migrate(client, 1));
+    assert(bhash_quic_write(client, (uintptr_t)"b", 1) == 1);
+    for (int turn = 0; turn < 6; ++turn) {
+        while (path_packet(client, &packet, &path)) {
+            assert(path == 1 && path_feed(server, path, &packet) == 1);
+        }
+        while (path_packet(server, &packet, &path)) assert(path_feed(client, path, &packet) == 1);
+    }
+    assert(bhash_quic_path_status(server, 1) == BHASH_QUIC_PATH_ACTIVE);
+    char data[2];
+    assert(bhash_quic_read(server, (uintptr_t)data, sizeof(data)) == 2 && !memcmp(data, "ab", 2));
+    assert(bhash_quic_write(server, (uintptr_t)"ok", 2) == 2);
+    assert(path_packet(server, &packet, &path) && path == 1 && path_feed(client, 1, &packet) == 1);
+    assert(bhash_quic_read(client, (uintptr_t)data, sizeof(data)) == 2 && !memcmp(data, "ok", 2));
+    assert(bhash_quic_probe(client, 2));
+    for (int i = 0; i < 3; ++i) {
+        assert(path_packet(client, &packet, &path) && path == 2 && packet.size == 1200);
+        assert(bhash_quic_timeout(client, 1000) >= 0);
+    }
+    assert(!bhash_quic_path_status(client, 2) && bhash_quic_path_status(client, 1) == BHASH_QUIC_PATH_ACTIVE);
+    bhash_quic_free(client);
+    bhash_quic_free(server);
+    puts("QUIC path validation, CID rotation, migration and timeout passed");
+}
+
 static void phase_test(int server_sender) {
     bhash_quic client = client_new("server.example.test", BHASH_TLS13_X25519);
     bhash_quic server = server_new(0, BHASH_TLS13_X25519);
@@ -400,7 +475,12 @@ static void network_test(int port, int rsa, const struct quic_group *selected) {
         if (status == 1) {
             assert(bhash_quic_get_group(peer) == group);
         }
+        struct packet packet;
         if (status == 1 && !sent && (port || received)) {
+            // Drain the remaining handshake and connection-ID frames before
+            // deliberately dropping the first packet with stream data.
+            while (next(peer, &packet))
+                assert(send(fd, (const char *)packet.bytes, (int)packet.size, 0) == packet.size);
             before_probes = recovery(peer).probes_sent;
             assert(bhash_quic_write(peer, (uintptr_t)"bhash-quic\n", 11) == 11);
             assert(bhash_quic_finish(peer) == 1);
@@ -414,7 +494,6 @@ static void network_test(int port, int rsa, const struct quic_group *selected) {
             assert(bhash_quic_close(peer) == 1);
             status = 2;
         }
-        struct packet packet;
         while (next(peer, &packet)) {
             // Drop the first application datagram after queuing the message.
             // The reference peer must receive the bytes on a fresh packet number.
@@ -482,6 +561,7 @@ int main(int argc, char **argv) {
         recovery_test(0);
         recovery_test(1);
         fair_recovery();
+        path_test();
         phase_test(0);
         phase_test(1);
     } else {

@@ -72,6 +72,7 @@ enum compat_error {
 int compat_error_at(enum compat_error code, const char *file, int line, const char *function);
 #define compat_error(code) compat_error_at((code), __FILE__, __LINE__, __func__)
 void compat_clear(void *ptr, size_t length);
+int64_t bhash_compat_quic_match_id(bhash_quic conn, uintptr_t id);
 int64_t bhash_compat_quic_timer(bhash_quic conn, uintptr_t now);
 int64_t bhash_compat_quic_queued(bhash_quic conn);
 struct quic_options {
@@ -123,11 +124,13 @@ int datagram_ip(const BIO_ADDR *addr);
 
 struct quic_transport {
     bhash_quic conn;
-    BIO_ADDR *peer, *source;
+    BIO_ADDR *peer, *source, *candidate;
+    BIO *candidate_bio;
+    int64_t active_path, candidate_path, pending_path, next_path;
     int64_t last;
     unsigned char packet[1200];
     size_t pending;
-    unsigned char local_id[8], initial_id[20];
+    unsigned char initial_id[20];
     size_t initial_size;
 
 };
@@ -136,12 +139,12 @@ int quic_start(struct quic_transport *q, BIO *input, BIO *output, X509_STORE *tr
                bhash_tls13_session ticket, const uint64_t *limits);
 int quic_events(struct quic_transport *q, BIO *input, BIO *output);
 int quic_tick(struct quic_transport *q, BIO *output);
-int quic_receive(struct quic_transport *q, BIO *output, const void *packet, size_t size);
-int quic_route_id(struct quic_transport *q);
+int quic_receive(struct quic_transport *q, BIO *output, const void *packet, size_t size, const BIO_ADDR *source);
 int64_t quic_delay(struct quic_transport *q);
 int quic_timeout(int64_t delay, struct timeval *tv, int *infinite);
-int quic_wait(SSL *ssl);
+int quic_wait(SSL *ssl, struct quic_transport *q);
 void quic_free(struct quic_transport *q);
+void quic_promote_candidate(struct quic_transport *q);
 int datagram_prepare(BIO *bio);
 bhash_pem compat_read_pem(BIO *bio);
 

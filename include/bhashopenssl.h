@@ -324,6 +324,20 @@ int64_t bhash_quic_key_update(bhash_quic connection);
  * or pacing, -2 if capacity < 1200, or -1 on failure. Timeout takes elapsed
  * monotonic milliseconds and returns 1 when recovery work is queued,
  * 0 otherwise, -1 on failure. Drain next even after a pacing-only wakeup. */
+/* Path 0 is the original socket/peer tuple. Use a distinct nonnegative
+ * ID for each alternate path. After probing, route every datagram using
+ * receive_on and next_on. next_on writes an int64_t path on success. */
+enum {
+    BHASH_QUIC_PATH_UNKNOWN = 0,
+    BHASH_QUIC_PATH_PROBING = 1,
+    BHASH_QUIC_PATH_VALIDATED = 2,
+    BHASH_QUIC_PATH_ACTIVE = 3
+};
+int64_t bhash_quic_probe(bhash_quic connection, int64_t path);
+int64_t bhash_quic_migrate(bhash_quic connection, int64_t path);
+int64_t bhash_quic_path_status(bhash_quic connection, int64_t path);
+int64_t bhash_quic_receive_on(bhash_quic connection, int64_t path, uintptr_t packet, int64_t length);
+int64_t bhash_quic_next_on(bhash_quic connection, uintptr_t dest, int64_t capacity, uintptr_t path);
 int64_t bhash_quic_receive(bhash_quic connection, uintptr_t packet, int64_t length);
 int64_t bhash_quic_next(bhash_quic connection, uintptr_t dest, int64_t capacity);
 int64_t bhash_quic_timeout(bhash_quic connection, int64_t elapsed_ms);

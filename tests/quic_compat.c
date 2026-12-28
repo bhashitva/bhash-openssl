@@ -16,6 +16,9 @@ typedef int udp_socket;
 #endif
 #include <openssl/ssl.h>
 #include <openssl/bio.h>
+#ifndef BHASH_REFERENCE
+#include <bhashopenssl.h>
+#endif
 #if defined(BHASH_REFERENCE) && !defined(_WIN32)
 #include <openssl/err.h>
 #endif
@@ -649,6 +652,134 @@ static SSL *loopback_listener(udp_socket fd, const char *group, const char *suit
     return listener;
 }
 
+static unsigned short socket_port(udp_socket fd) {
+    struct sockaddr_in address;
+    socklen_t length = sizeof(address);
+    assert(!getsockname(fd, (struct sockaddr *)&address, &length));
+    return address.sin_port;
+}
+
+// Keep OpenSSL's peer address fixed while changing the source port of
+// forwarded datagrams. No key material or packet contents enter the relay.
+static void rebind_relay(void) {
+    udp_socket fd = udp(), relay = udp(), upstream[] = {udp(), udp()};
+    unsigned short port;
+    SSL *listener = loopback_listener(fd, "X25519", "TLS_AES_128_GCM_SHA256", &port, 0);
+    struct sockaddr_in target = {0}, source = {0};
+    target.sin_family = AF_INET;
+    target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    target.sin_port = htons(port);
+    for (int i = 0; i < 2; ++i)
+        assert(!connect(upstream[i], (struct sockaddr *)&target, sizeof(target)));
+    struct sockaddr_in local = target;
+    local.sin_port = 0;
+    assert(!bind(relay, (struct sockaddr *)&local, sizeof(local)));
+    printf("%u\n", (unsigned)ntohs(socket_port(relay)));
+    fflush(stdout);
+
+    SSL *conn = NULL;
+    BIO_ADDR *peer = BIO_ADDR_new();
+    assert(peer);
+    int stage = 0, changed = 0;
+    char data[16];
+    for (int step = 0; step < 400 && stage < 3; ++step) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(relay, &readable);
+        FD_SET(upstream[0], &readable);
+        FD_SET(upstream[1], &readable);
+        int highest = (int)relay;
+        for (int i = 0; i < 2; ++i) if ((int)upstream[i] > highest) highest = (int)upstream[i];
+        struct timeval timeout = {0, 25000};
+        assert(select(highest + 1, &readable, NULL, NULL, &timeout) >= 0);
+        char packet[2048];
+        if (FD_ISSET(relay, &readable)) {
+            socklen_t size = sizeof(source);
+            int n = recvfrom(relay, packet, sizeof(packet), 0, (struct sockaddr *)&source, &size);
+            assert(n > 0 && send(upstream[stage != 0], packet, n, 0) == n);
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (!FD_ISSET(upstream[i], &readable)) continue;
+            int n = recv(upstream[i], packet, sizeof(packet), 0);
+            assert(n > 0 && sendto(relay, packet, n, 0, (struct sockaddr *)&source, sizeof(source)) == n);
+        }
+        assert(SSL_handle_events(listener));
+        if (!conn) {
+            conn = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+            if (!conn) continue;
+            assert(SSL_set_default_stream_mode(conn, SSL_DEFAULT_STREAM_MODE_AUTO_BIDI));
+        }
+        assert(SSL_bhash_quic_get_peer_addr(conn, peer));
+        if (BIO_ADDR_rawport(peer) == socket_port(upstream[1])) changed = 1;
+        if (stage == 1 && !changed) continue;
+        int n = SSL_read(conn, data, sizeof(data));
+        if (n < 0) {
+            assert(SSL_get_error(conn, n) == SSL_ERROR_WANT_READ);
+            continue;
+        }
+        if (stage == 0) assert(n == 5 && !memcmp(data, "first", 5));
+        if (stage == 1) assert(n == 6 && !memcmp(data, "second", 6));
+        if (stage == 2) assert(n == 4 && !memcmp(data, "done", 4));
+        if (stage < 2) assert(SSL_write(conn, data, n) == n);
+        stage++;
+    }
+    assert(stage == 3 && changed && SSL_get_stream_id(conn) == 0);
+    BIO_ADDR_free(peer);
+    SSL_free(conn);
+    SSL_free(listener);
+    closesocket(upstream[0]);
+    closesocket(upstream[1]);
+    closesocket(relay);
+    closesocket(fd);
+    puts("OpenSSL QUIC client survived validated NAT rebinding on the Bhash server");
+}
+
+static void migration_test(void) {
+    udp_socket fd = udp(), first = udp(), second = udp();
+    unsigned short port;
+    SSL *listener = loopback_listener(fd, "X25519", "TLS_AES_128_GCM_SHA256", &port, 0);
+    SSL *client_ssl, *server_ssl = connect_loopback(listener, first, port, &client_ssl, "X25519", NULL);
+    SSL *out = SSL_new_stream(client_ssl, 0);
+    assert(out && SSL_write(out, "before", 6) == 6 && SSL_handle_events(listener));
+    SSL *in = SSL_accept_stream(server_ssl, SSL_ACCEPT_STREAM_NO_BLOCK);
+    char data[8];
+    assert(in && SSL_read(in, data, sizeof(data)) == 6 && !memcmp(data, "before", 6));
+    assert(!SSL_bhash_quic_probe(server_ssl, (int)second, NULL));
+    assert(SSL_bhash_quic_probe(client_ssl, (int)second, NULL));
+    assert(!SSL_bhash_quic_migrate(client_ssl));
+    for (int step = 0; step < 20; step++) {
+        assert(SSL_handle_events(listener) && SSL_handle_events(client_ssl));
+        if (SSL_bhash_quic_path_status(client_ssl) == BHASH_QUIC_PATH_VALIDATED) break;
+    }
+    assert(SSL_bhash_quic_path_status(client_ssl) == BHASH_QUIC_PATH_VALIDATED);
+    BIO_ADDR *peer = BIO_ADDR_new();
+    assert(peer && SSL_bhash_quic_get_peer_addr(server_ssl, peer));
+    assert(BIO_ADDR_rawport(peer) == socket_port(first));
+    assert(SSL_bhash_quic_migrate(client_ssl) && SSL_get_fd(out) == (int)second);
+    assert(SSL_write(out, "after", 5) == 5);
+    for (int step = 0; step < 20; step++) {
+        assert(SSL_handle_events(listener) && SSL_handle_events(client_ssl));
+        assert(SSL_bhash_quic_get_peer_addr(server_ssl, peer));
+        if (BIO_ADDR_rawport(peer) == socket_port(second)) break;
+    }
+    assert(BIO_ADDR_rawport(peer) == socket_port(second));
+    assert(SSL_read(in, data, sizeof(data)) == 5 && !memcmp(data, "after", 5));
+    assert(SSL_write(in, "reply", 5) == 5 && SSL_handle_events(client_ssl));
+    assert(SSL_read(out, data, sizeof(data)) == 5 && !memcmp(data, "reply", 5));
+    assert(SSL_stream_conclude(out, 0) && SSL_handle_events(listener));
+    assert(SSL_read(in, data, sizeof(data)) == 0);
+    BIO_ADDR_free(peer);
+    SSL_free(in);
+    SSL_free(out);
+    SSL_free(server_ssl);
+    SSL_free(client_ssl);
+    SSL_free(listener);
+    closesocket(first);
+    closesocket(second);
+    closesocket(fd);
+    puts("English QUIC path validation and migration preserved a bidirectional stream");
+}
+
 static void replay_test(void) {
     udp_socket fd = udp(), first = udp(), a = udp(), b = udp();
     unsigned short port;
@@ -1012,7 +1143,7 @@ static void exchange(unsigned short port, const char *profile, const char *group
     }
     if (lost) assert(error == SSL_ERROR_WANT_READ);
     assert(!SSL_set1_initial_peer_addr(ssl, NULL));
-    int sent = 0, expired = 0;
+    int sent = 0, expired = 0, probed = 0;
     char reply[13];
     size_t used = 0;
     for (unsigned int turn = 0; turn < 100 && used < sizeof(reply); turn++) {
@@ -1041,6 +1172,18 @@ static void exchange(unsigned short port, const char *profile, const char *group
             unsigned int len;
             SSL_get0_alpn_selected(ssl, &selected, &len);
             assert(len == 10 && !memcmp(selected, "bhash-test", len));
+            if (lost) {
+                if (!probed) {
+                    if (!SSL_bhash_quic_probe(ssl, (int)fd, NULL)) continue;
+                    probed = 1;
+                    continue;
+                }
+                if (SSL_bhash_quic_path_status(ssl) != BHASH_QUIC_PATH_VALIDATED) continue;
+                udp_socket other = udp();
+                assert(!SSL_bhash_quic_probe(ssl, (int)other, NULL));
+                closesocket(other);
+                puts("QUIC path challenge answered by OpenSSL and migration policy respected");
+            }
             assert(SSL_write(ssl, "bhash-quic\n", 11) == 11);
             sent = 1;
         }
@@ -1077,6 +1220,7 @@ int main(int argc, char **argv) {
         credit_test(BIDIRECTIONAL);
         credit_test(UNIDIRECTIONAL);
         credit_test(DEFAULT_UNIDIRECTIONAL);
+        migration_test();
         replay_test();
         early_data_test("X25519", "TLS_AES_128_GCM_SHA256", ACCEPT_EARLY);
         early_data_test("X25519", "TLS_AES_128_GCM_SHA256", DISABLE_EARLY);
@@ -1092,6 +1236,20 @@ int main(int argc, char **argv) {
         negotiation_test("*X25519:*MLKEM768", "MLKEM768/X25519", "TLS_AES_128_GCM_SHA256", "MLKEM768");
         negotiation_test("X25519", "X25519", "TLS_CHACHA20_POLY1305_SHA256", "X25519");
         puts("English BIO_ADDR, datagram boundaries and TLS idle timeout passed");
+#endif
+#ifdef BHASH_REFERENCE
+    } else if (argc == 3 && !strcmp(argv[1], "rebind")) {
+        udp_socket fd = udp();
+        SSL *ssl = pair_client(fd, "server.example.test", "X25519", (unsigned short)atoi(argv[2]),
+                               "TLS_AES_128_GCM_SHA256");
+        round_trip(ssl, "first", 0);
+        round_trip(ssl, "second", 0);
+        assert(SSL_write(ssl, "done", 4) == 4);
+        SSL_free(ssl);
+        closesocket(fd);
+#else
+    } else if (argc == 4 && !strcmp(argv[1], "server") && !strcmp(argv[2], "relay")) {
+        rebind_relay();
 #endif
     } else if ((argc == 5 || argc == 7) && !strcmp(argv[1], "pair")) {
         pair_clients((unsigned short)atoi(argv[2]), argv[3], argv[4],

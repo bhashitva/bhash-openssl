@@ -66,6 +66,7 @@ src/dtls12_handshake.bhash
 src/dtls12_receive.bhash
 src/dtls12.bhash
 src/quic_keys.bhash
+src/quic_path.bhash
 src/quic_recovery.bhash
 src/quic_streams.bhash
 src/quic_params.bhash
