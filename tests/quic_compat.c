@@ -153,10 +153,12 @@ static SSL *one_way(SSL *conn, int incoming, uint64_t id) {
 
 static void unidirectional(SSL *conn, SSL *sync, int server) {
     uint64_t local = server ? 3 : 2, remote = server ? 2 : 3;
+    fprintf(stderr, "QUIC SSL *slow = one_way\n");
     SSL *slow = one_way(conn, 0, local);
     assert(SSL_write(slow, "held", 4) == 4);
     SSL *busy = one_way(conn, 0, local + 4);
     assert(SSL_write(busy, "start", 5) == 5);
+    fprintf(stderr, "QUIC SSL *peer_slow = one_way\n");
     SSL *peer_slow = one_way(conn, 1, remote);
     SSL *peer_busy = one_way(conn, 1, remote + 4);
     unsigned char sent[4096], received[4096];
@@ -164,12 +166,14 @@ static void unidirectional(SSL *conn, SSL *sync, int server) {
     assert(!memcmp(received, "start", 5));
     // Both endpoints send while their first incoming stream stays unread.
     for (int block = 0; block < 12; block++) {
+        fprintf(stderr, "QUIC uni block %d\n", block);
         for (size_t i = 0; i < sizeof(sent); i++) sent[i] = (unsigned char)(i + block + local);
         assert(SSL_write(busy, sent, sizeof(sent)) == sizeof(sent));
         read_exact(peer_busy, received, sizeof(received));
         for (size_t i = 0; i < sizeof(received); i++)
             assert(received[i] == (unsigned char)(i + block + remote));
     }
+    fprintf(stderr, "QUIC assert(SSL_stream_conclude(busy, 0));\n");
     assert(SSL_stream_conclude(busy, 0));
     char end;
     assert(SSL_read(peer_busy, &end, 1) == 0 && SSL_get_error(peer_busy, 0) == SSL_ERROR_ZERO_RETURN);
@@ -183,10 +187,12 @@ static void unidirectional(SSL *conn, SSL *sync, int server) {
     read_exact(peer_slow, received, 4);
     assert(!memcmp(received, "held", 4));
     // RESET_STREAM may discard unread data. Confirm both reads before resetting.
+    fprintf(stderr, "QUIC round_trip(sync, 'held-read', server);\n");
     round_trip(sync, "held-read", server);
     SSL_STREAM_RESET_ARGS args = {.quic_error_code = 0x500 + local};
     assert(SSL_stream_reset(slow, &args, sizeof(args)));
     assert(SSL_get_stream_write_state(slow) == SSL_STREAM_STATE_RESET_LOCAL);
+    fprintf(stderr, "QUIC assert(SSL_read(peer_slow, &end, 1) <= 0);\n");
     assert(SSL_read(peer_slow, &end, 1) <= 0);
     uint64_t code;
     assert(SSL_get_stream_read_state(peer_slow) == SSL_STREAM_STATE_RESET_REMOTE);
@@ -204,10 +210,12 @@ static void multiplex(SSL *conn, int server) {
     assert(SSL_write(conn, "x", 1) < 0 && SSL_get_error(conn, -1) == SSL_ERROR_SSL);
     assert(SSL_read(conn, (char[1]){0}, 1) < 0 && SSL_get_error(conn, -1) == SSL_ERROR_SSL);
 #endif
+    fprintf(stderr, "QUIC SSL *slow = open_stream\n");
     SSL *slow = open_stream(conn, server, 0);
     if (!server) assert(SSL_write(slow, "slow", 4) == 4);
     SSL *busy = open_stream(conn, server, 4);
     if (!server) assert(SSL_write(busy, "busy", 4) == 4);
+    fprintf(stderr, "QUIC SSL *reverse = open_stream\n");
     SSL *reverse = open_stream(conn, !server, 1);
     round_trip(reverse, "server", !server);
     unsigned char data[4096], reply[4096];
@@ -221,12 +229,14 @@ static void multiplex(SSL *conn, int server) {
     }
     // Keep stream 0 unread while stream 4 traverses three receive windows.
     for (int block = 0; block < 24; block++) {
+        fprintf(stderr, "QUIC bidi block %d\n", block);
         for (size_t i = 0; i < sizeof(data); i++) data[i] = (unsigned char)(block + i);
         if (!server) assert(SSL_write(busy, data, sizeof(data)) == sizeof(data));
         read_exact(busy, reply, sizeof(reply));
         assert(!memcmp(data, reply, sizeof(data)));
         if (server) assert(SSL_write(busy, reply, sizeof(reply)) == sizeof(reply));
     }
+    fprintf(stderr, "QUIC finish_stream(busy, server);\n");
     finish_stream(busy, server);
     if (server) {
         assert(SSL_pending(slow) == 4);
@@ -256,8 +266,10 @@ static void multiplex(SSL *conn, int server) {
         assert(SSL_stream_conclude(reverse, 0));
     }
     SSL_free(reverse);
+    fprintf(stderr, "QUIC unidirectional(conn, slow, server);\n");
     unidirectional(conn, slow, server);
     round_trip(slow, "alive", server);
+    fprintf(stderr, "QUIC finish_stream(slow, server);\n");
     finish_stream(slow, server);
     puts("QUIC concurrent bidirectional streams, 96 KiB transfer and independent reset passed");
 }
@@ -293,13 +305,18 @@ static SSL *pair_client(udp_socket fd, const char *host, const char *group, unsi
 static void pair_clients(unsigned short port, const char *profile, const char *group) {
     const char *host = !strcmp(profile, "rsa") ? "other.example.test" : "server.example.test";
     udp_socket first = udp(), second = udp();
+    fprintf(stderr, "QUIC SSL *a = pair_client\n");
     SSL *a = pair_client(first, host, group, port);
+    fprintf(stderr, "QUIC SSL *b = pair_client\n");
     SSL *b = pair_client(second, host, group, port);
+    fprintf(stderr, "QUIC multiplex(a, 0);\n");
     multiplex(a, 0);
+    fprintf(stderr, "QUIC round_trip(b, 'second', 0);\n");
     round_trip(b, "second", 0);
     char end;
     SSL_free(a);
     closesocket(first);
+    fprintf(stderr, "QUIC round_trip(b, 'still connected', 0);\n");
     round_trip(b, "still connected", 0);
     assert(SSL_stream_conclude(b, 0));
     assert(SSL_read(b, &end, 1) == 0);
@@ -380,15 +397,21 @@ static void serve(const char *profile, const char *group) {
     assert(!SSL_get_accept_connection_queue_len(listener));
     printf("%d\n", (int)ntohs(address.sin_port));
     fflush(stdout);
+    fprintf(stderr, "QUIC SSL *a = accept_peer\n");
     SSL *a = accept_peer(listener, group);
+    fprintf(stderr, "QUIC SSL *b = accept_peer\n");
     SSL *b = accept_peer(listener, group);
     assert(a != b && calls == 2 && !SSL_get_accept_connection_queue_len(listener));
+    fprintf(stderr, "QUIC multiplex(a, 1);\n");
     multiplex(a, 1);
+    fprintf(stderr, "QUIC SSL *sb = accept_stream\n");
     SSL *sb = accept_stream(b);
     round_trip(sb, "second", 1);
     assert(SSL_shutdown(a) >= 0);
     SSL_free(a);
+    fprintf(stderr, "QUIC round_trip(sb, 'still connected', 1);\n");
     round_trip(sb, "still connected", 1);
+    fprintf(stderr, "QUIC finish_peer(b, sb);\n");
     finish_peer(b, sb);
     SSL_free(listener);
     assert(!getsockname(fd, (struct sockaddr *)&address, &length));

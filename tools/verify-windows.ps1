@@ -40,6 +40,7 @@ function Start-BhashListener([string] $Peer, [string] $Stage, [string] $PortPath
         FilePath = $Peer; WorkingDirectory = $Stage; WindowStyle = 'Hidden'; PassThru = $true
         ArgumentList = $arguments; RedirectStandardOutput = $PortPath
     }
+    if ($Peer -like "*quic-compat*") { $launch.RedirectStandardError = "$PortPath.err" }
     $process = Start-Process @launch
     $port = 0
     for ($i = 0; $i -lt 100 -and !$port -and !$process.HasExited; $i++) {
@@ -1583,10 +1584,12 @@ try {
                     $finished = $nativeClient.WaitForExit(20000)
                     if (!$finished -or $nativeClient.ExitCode -ne 0) {
                         Get-Content $portPath
+                        Write-Host "Listener exited $($native.Process.HasExited)"
+                        Get-Content "$portPath.err"
                         Get-Content quic-pair.err
                         throw "QUIC clients failed for $profile $group with listener $serverDriver"
                     }
-                    Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'QUIC listener failed'
+                    Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) "QUIC listener failed. $(Get-Content "$portPath.err")"
                     Get-Content $portPath
                 } finally {
                     if ($nativeClient -and !$nativeClient.HasExited) { $nativeClient.Kill() }
