@@ -96,7 +96,8 @@ def handshake(compat, reference, folder, version, profile):
     if profile == "mixed":
         sigalgs += ":ecdsa_secp256r1_sha256"
     options = ["-tls1_" + version[-1], "-groups", "X25519:P-256:P-384", "-alpn", "http/1.1",
-               "-sigalgs", sigalgs, "-CAfile", "root.pem", "-verify_return_error", "-cert_chain", "issuer.pem"]
+               "-sigalgs", sigalgs, "-client_sigalgs", "ecdsa_secp384r1_sha384",
+               "-CAfile", "root.pem", "-verify_return_error", "-cert_chain", "issuer.pem"]
     if version == "12":
         options += ["-cipher", "ECDHE-ECDSA-AES128-GCM-SHA256"]
     else:
@@ -108,7 +109,7 @@ def handshake(compat, reference, folder, version, profile):
         port = str(sock.getsockname()[1])
     args = [reference, "s_server", "-accept", "127.0.0.1:" + port, "-www", "-naccept", "1",
             "-cert", server + ".pem", "-key", server + ".key", "-Verify", "2",
-            "-client_sigalgs", "ecdsa_secp384r1_sha384", *options]
+            *options]
     with subprocess.Popen(args, cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as peer:
         try:
             time.sleep(0.3)
