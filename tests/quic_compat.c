@@ -16,6 +16,9 @@ typedef int udp_socket;
 #endif
 #include <openssl/ssl.h>
 #include <openssl/bio.h>
+#if defined(BHASH_REFERENCE) && !defined(_WIN32)
+#include <openssl/err.h>
+#endif
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -289,7 +292,10 @@ static SSL *pair_client(udp_socket fd, const char *host, const char *group, unsi
     assert(SSL_set1_host(ssl, host) && SSL_set_tlsext_host_name(ssl, host));
     int r = SSL_connect(ssl);
     if (r != 1) {
-        fprintf(stderr, "OpenSSL %s connect failed with error %d\n", group, SSL_get_error(ssl, r));
+        fprintf(stderr, "QUIC %s connect failed with error %d\n", group, SSL_get_error(ssl, r));
+#if defined(BHASH_REFERENCE) && !defined(_WIN32)
+        ERR_print_errors_fp(stderr);
+#endif
         abort();
     }
     assert(SSL_get_verify_result(ssl) == X509_V_OK);

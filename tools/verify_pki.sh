@@ -742,13 +742,13 @@ trap 'rm -rf -- "$stage"' EXIT
                 client_driver="$quic_compat-reference"
                 if [[ $server_driver == "$quic_compat-reference" ]]; then client_driver="$quic_compat"; fi
                 port_file="quic-negotiation-$profile-${server_driver##*/}"
-                timeout 20 "$server_driver" server "$profile" "$server_groups" "$suite" "$expected" >"$port_file" &
+                BHASH_QUIC_TRACE=1 timeout 20 "$server_driver" server "$profile" "$server_groups" "$suite" "$expected" >"$port_file" &
                 listener=$!
                 for ((i=0; i<100; i++)); do
                     if [[ -s "$port_file" ]]; then break; fi
                     sleep .05
                 done
-                timeout 20 "$client_driver" pair "$(head -1 "$port_file")" "$profile" "$client_groups" "$suite" "$expected"
+                BHASH_QUIC_TRACE=1 timeout 20 "$client_driver" pair "$(head -1 "$port_file")" "$profile" "$client_groups" "$suite" "$expected"
                 wait "$listener"
                 cat "$port_file"
             done
