@@ -69,9 +69,14 @@ int64_t bhash_compat_crls(bhash_tls13 tls, uintptr_t file, uintptr_t paths, int6
 int64_t bhash_compat_hash(uintptr_t work, int64_t size, uintptr_t source, int64_t count,
     int64_t total, uintptr_t out);
 
+void bhash_compat_gcm_init(uintptr_t work, uintptr_t key, int64_t key_length, uintptr_t iv, int64_t iv_length);
+void bhash_compat_gcm_pad(uintptr_t work, int64_t length);
+void bhash_compat_gcm_update(uintptr_t work, uintptr_t out, uintptr_t in, int64_t length, int64_t previous, int64_t decrypt);
+int64_t bhash_compat_gcm_final(uintptr_t work, int64_t length, int64_t aad_length, uintptr_t tag, int64_t tag_length);
+
 enum compat_error {
     BAD_ARGUMENT = 1, NO_MEMORY, BAD_BIO, BAD_CERT, BAD_KEY, BAD_TRUST,
-    BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD, BAD_REVOCATION
+    BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD, BAD_REVOCATION, BAD_CIPHER
 };
 
 int compat_error_at(enum compat_error code, const char *file, int line, const char *function);

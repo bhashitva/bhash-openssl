@@ -128,8 +128,15 @@ $dsa = Join-Path $output 'evp-mldsa.exe'
 $dsaReference = Join-Path $output 'evp-mldsa-reference.exe'
 $slh = Join-Path $output 'evp-slh_dsa.exe'
 $slhReference = Join-Path $output 'evp-slh_dsa-reference.exe'
+$gcm = Join-Path $output 'evp-aes_gcm.exe'
+$gcmReference = Join-Path $output 'evp-aes_gcm-reference.exe'
 $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIPHER_CTX_new',
     'EVP_CIPHER_CTX_free','EVP_CipherInit_ex','EVP_CipherUpdate','EVP_CipherFinal_ex','EVP_CIPHER_CTX_ctrl',
+    'EVP_aes_192_gcm','EVP_aes_256_gcm','EVP_CIPHER_get_key_length','EVP_CIPHER_get_iv_length','EVP_CIPHER_get_mode',
+    'EVP_CIPHER_CTX_copy','EVP_CIPHER_CTX_reset','EVP_CIPHER_CTX_get_key_length','EVP_CIPHER_CTX_get_iv_length',
+    'EVP_CIPHER_CTX_get_block_size','EVP_CIPHER_CTX_is_encrypting','EVP_CIPHER_CTX_set_params','EVP_CIPHER_CTX_get_params',
+    'EVP_EncryptInit_ex','EVP_EncryptUpdate','EVP_EncryptFinal_ex','EVP_DecryptInit_ex','EVP_DecryptInit_ex2',
+    'EVP_DecryptUpdate','EVP_DecryptFinal_ex','ERR_clear_error',
     'EVP_PKEY_CTX_new_from_name','EVP_PKEY_CTX_new_from_pkey','EVP_PKEY_CTX_free',
     'EVP_PKEY_CTX_set_params','EVP_PKEY_fromdata_init','EVP_PKEY_fromdata','EVP_PKEY_keygen_init',
     'EVP_PKEY_generate','EVP_PKEY_Q_keygen','EVP_PKEY_is_a','EVP_PKEY_get_size',
@@ -154,7 +161,7 @@ Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @($quicSource,
     (Join-Path $output 'bhashopenssl-compat.lib'),'-o',$quicCompat) + $controlLibs)
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @('-DBHASH_REFERENCE',$quicSource,
     $importLibrary,$evpLibrary,'-o',$quicCompatReference) + $controlLibs)
-foreach ($algorithm in @('mlkem','mldsa','slh_dsa')) {
+foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aes_gcm')) {
     Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
         '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
         (Join-Path $PSScriptRoot "../tests/evp_$algorithm.c"),$evpLibrary,'-o',(Join-Path $output "evp-$algorithm-reference.exe"))
@@ -182,6 +189,11 @@ try {
     Invoke-Checked $dsaReference @('generate','openssl')
     Invoke-Checked $dsa @('verify','openssl')
     Invoke-Checked $dsaReference @('verify','bhash')
+    Invoke-Checked $gcm @('encrypt','bhash.gcm')
+    Invoke-Checked $gcmReference @('encrypt','openssl.gcm')
+    Assert-Condition ((Get-FileHash bhash.gcm).Hash -eq (Get-FileHash openssl.gcm).Hash) 'AES-GCM output differs.'
+    Invoke-Checked $gcm @('decrypt','openssl.gcm')
+    Invoke-Checked $gcmReference @('decrypt','bhash.gcm')
     Invoke-Checked $slh @('generate','bhash')
     Invoke-Checked $slhReference @('generate','openssl')
     Invoke-Checked $slh @('verify','openssl','bhash')
