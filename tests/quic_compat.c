@@ -151,7 +151,7 @@ static SSL *one_way(SSL *conn, int incoming, uint64_t id) {
     return stream;
 }
 
-static void unidirectional(SSL *conn, int server) {
+static void unidirectional(SSL *conn, SSL *sync, int server) {
     uint64_t local = server ? 3 : 2, remote = server ? 2 : 3;
     SSL *slow = one_way(conn, 0, local);
     assert(SSL_write(slow, "held", 4) == 4);
@@ -182,6 +182,8 @@ static void unidirectional(SSL *conn, int server) {
     SSL_free(busy);
     read_exact(peer_slow, received, 4);
     assert(!memcmp(received, "held", 4));
+    // RESET_STREAM may discard unread data. Confirm both reads before resetting.
+    round_trip(sync, "held-read", server);
     SSL_STREAM_RESET_ARGS args = {.quic_error_code = 0x500 + local};
     assert(SSL_stream_reset(slow, &args, sizeof(args)));
     assert(SSL_get_stream_write_state(slow) == SSL_STREAM_STATE_RESET_LOCAL);
@@ -254,7 +256,7 @@ static void multiplex(SSL *conn, int server) {
         assert(SSL_stream_conclude(reverse, 0));
     }
     SSL_free(reverse);
-    unidirectional(conn, server);
+    unidirectional(conn, slow, server);
     round_trip(slow, "alive", server);
     finish_stream(slow, server);
     puts("QUIC concurrent bidirectional streams, 96 KiB transfer and independent reset passed");
