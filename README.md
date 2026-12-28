@@ -425,8 +425,8 @@ name or IP SAN. The server accepts the same DER credentials as TLS 1.2.
 4. Queue `bhash_quic_close`, drain the final datagram and release the
    association with `bhash_quic_free`. The application owns the UDP socket.
 
-The native read and write entry points use client-initiated stream 0 on a
-fixed path. The 32 KiB window in each direction slides as the receiver
+The native read and write entry points use client-initiated stream 0.
+The 32 KiB window in each direction slides as the receiver
 consumes data. The profile supports full handshakes, bounded reassembly,
 retransmission and client-side Retry. Hybrid key shares span multiple Initial packets. The UDP
 tests reorder those packets and exercise both directions with OpenSSL
@@ -463,6 +463,36 @@ the native handle. The peer responds with its own updated keys. Packet
 numbers continue across updates, and the previous receive key remains
 available for three probe timeouts for reordered packets. The native caller
 drains `bhash_quic_next` after the update.
+
+### QUIC path validation and migration
+
+A client can probe a new UDP socket after handshake confirmation. It needs
+a spare connection ID and permission from the peer. The server validates
+a changed client address, including NAT rebinding. A probe alone leaves the
+active route in use. The server switches after a matching response and
+authenticated non-probing traffic on the new path. A failed validation
+leaves the original path available.
+
+For the native API, use path 0 for the original socket and peer. Assign
+each new tuple a unique nonnegative ID. Feed datagrams with
+`bhash_quic_receive_on` and send each packet from `bhash_quic_next_on` on
+the returned path. Call `bhash_quic_probe` to start validation. Continue
+processing packets and timers until `bhash_quic_path_status` reports
+`BHASH_QUIC_PATH_VALIDATED`, then call `bhash_quic_migrate` on the client.
+
+With the English API, call `SSL_bhash_quic_probe(conn, fd, NULL)` with a
+new unconnected UDP socket to keep the same peer. Pass the existing socket
+to validate the current path. Poll both sockets and service
+`SSL_handle_events` and `SSL_get_event_timeout`. When
+`SSL_bhash_quic_path_status` reports `BHASH_QUIC_PATH_VALIDATED`, call
+`SSL_bhash_quic_migrate` on the client to switch sockets. The application
+owns both descriptors. Use `SSL_get_fd` and `SSL_bhash_quic_get_peer_addr`
+to check the active socket and peer. Stream IDs and offsets survive the switch.
+
+OpenSSL 3.5.7 advertises disabled active migration. The UDP tests verify its
+response to a challenge on the current path and simulate NAT rebinding
+with an OpenSSL client behind a relay. [QUIC path validation](https://www.rfc-editor.org/rfc/rfc9000.html#section-8.2)
+· [Connection migration](https://www.rfc-editor.org/rfc/rfc9000.html#section-9)
 
 ### QUIC 1-RTT session resumption
 
@@ -545,7 +575,7 @@ chain and matching key, choose the supported groups and configure ALPN with
 `SSL_accept_connection` start the listener.
 
 The listener accepts up to 32 simultaneous connections, including handshakes
-in progress. Each has a fixed peer. Accepted connections retain the listener
+in progress. Each tracks its validated peer. Accepted connections retain the listener
 and streams retain their connection.
 
 For concurrent streams, set `SSL_DEFAULT_STREAM_MODE_NONE` with

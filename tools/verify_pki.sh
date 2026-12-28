@@ -360,6 +360,15 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$quic_compat-reference"
     timeout 20 "$quic_compat"
     timeout 20 "$quic_tls_reference"
+    timeout 20 "$quic_compat" server relay X25519 >quic-relay-port &
+    listener=$!
+    for ((i=0; i<100; i++)); do
+        if [[ -s quic-relay-port ]]; then break; fi
+        sleep .05
+    done
+    timeout 20 "$quic_compat-reference" rebind "$(head -1 quic-relay-port)"
+    wait "$listener"
+    cat quic-relay-port
     # Keep stdin open until the UDP peer sends close_notify. A regular file
     # can signal EOF before OpenSSL reads the peer's application record.
     mkfifo dtls-input

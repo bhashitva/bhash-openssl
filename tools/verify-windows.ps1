@@ -1278,6 +1278,16 @@ try {
     Invoke-Checked $quicCompatReference @()
     Invoke-Checked $quicCompat @()
     Invoke-Checked $quicTlsReference @()
+    $portPath = Join-Path $stage 'quic-relay-port'
+    $relay = Start-BhashListener $quicCompat $stage $portPath 'relay' @('X25519')
+    try {
+        Invoke-Checked $quicCompatReference @('rebind',"$($relay.Port)")
+        Assert-Condition ($relay.Process.WaitForExit(10000) -and $relay.Process.ExitCode -eq 0) `
+            "QUIC rebinding failed. $(Get-Content "$portPath.err")"
+        Get-Content $portPath
+    } finally {
+        if (!$relay.Process.HasExited) { $relay.Process.Kill() }
+    }
     [IO.File]::WriteAllText((Join-Path $stage 'dtls-input'), "openssl-dtls`n")
     $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
         '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','tls-server.pem','-key','server.key',
