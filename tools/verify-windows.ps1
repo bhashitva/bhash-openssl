@@ -1310,18 +1310,26 @@ try {
     Invoke-Checked $compat @("$port",'san')
     if (!$referenceServer.HasExited) { $referenceServer.Kill() }
     $referenceServer.WaitForExit()
-    foreach ($mode in 'good','absent','revoked','wrong') {
-        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
-            '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','tls-server.pem','-key','server.key',
-            '-cert_chain','tls-chain.pem','-alpn','http/1.1')
-        if ($mode -eq 'good') { $launch.ArgumentList += @('-status_file','compat-server.der.ocsp') }
-        if ($mode -eq 'revoked') { $launch.ArgumentList += @('-status_file','compat-server-revoked.der.ocsp') }
-        if ($mode -eq 'wrong') { $launch.ArgumentList += @('-status_file','compat-site.der.ocsp') }
-        $referenceServer = Start-Process @launch
-        Wait-OpenSslListener $referenceServer $port
-        Invoke-Checked $compat @("$port",'ocsp',$mode)
-        if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-        $referenceServer.WaitForExit()
+    foreach ($protocol in 'tls1_3','tls1_2') {
+        $clientMode = 'ocsp'
+        $suiteOptions = @('-ciphersuites','TLS_AES_128_GCM_SHA256')
+        if ($protocol -eq 'tls1_2') {
+            $clientMode = 'ocsp12'
+            $suiteOptions = @('-cipher','ECDHE-ECDSA-AES128-GCM-SHA256','-groups','X25519:P-256')
+        }
+        foreach ($mode in 'good','absent','revoked','wrong') {
+            $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www',"-$protocol",
+                '-cert','tls-server.pem','-key','server.key',
+                '-cert_chain','tls-chain.pem','-alpn','http/1.1') + $suiteOptions
+            if ($mode -eq 'good') { $launch.ArgumentList += @('-status_file','compat-server.der.ocsp') }
+            if ($mode -eq 'revoked') { $launch.ArgumentList += @('-status_file','compat-server-revoked.der.ocsp') }
+            if ($mode -eq 'wrong') { $launch.ArgumentList += @('-status_file','compat-site.der.ocsp') }
+            $referenceServer = Start-Process @launch
+            Wait-OpenSslListener $referenceServer $port
+            Invoke-Checked $compat @("$port",$clientMode,$mode)
+            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+            $referenceServer.WaitForExit()
+        }
     }
     foreach ($profile in 'MLKEM512','MLKEM768','MLKEM1024','hybrid','p256hybrid','p384hybrid') {
         $group = switch ($profile) {
@@ -1706,40 +1714,48 @@ try {
             }
         }
     }
-    $compatPortPath = Join-Path $stage 'compat-port'
-    $nativeServer = Start-Process -FilePath $compat -ArgumentList '0' -WorkingDirectory $stage -PassThru `
-        -WindowStyle Hidden -RedirectStandardOutput $compatPortPath -RedirectStandardError (Join-Path $stage 'compat.err')
-    $compatPort = 0
-    for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
-        if ((Get-Content -LiteralPath $compatPortPath -First 1) -match '^(\d+)$') {
-            $compatPort = [int]$Matches[1]
-            break
+    foreach ($protocol in 'tls1_3','tls1_2') {
+        $serverMode = '0'
+        $suiteOptions = @('-ciphersuites','TLS_AES_128_GCM_SHA256')
+        if ($protocol -eq 'tls1_2') {
+            $serverMode = '0 ocsp12'
+            $suiteOptions = @('-cipher','ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256','-groups','X25519:P-256')
         }
-        Start-Sleep -Milliseconds 50
-    }
-    Assert-Condition ($compatPort -gt 0) "OpenSSL compatibility server did not start. $(Get-Content compat.err)"
-    $compatClient = @('s_client','-connect',"127.0.0.1:$compatPort",'-tls1_3','-verify_return_error',
-        '-CAfile','compat-ca.pem','-alpn','h2,http/1.1','-cert','tls-client.pem','-key','client.key',
-        '-cert_chain','tls-chain.pem','-ciphersuites','TLS_AES_128_GCM_SHA256','-ign_eof')
-    foreach ($site in 'server.example.test','other.example.test','none') {
-        $name = @('-servername',$site,'-verify_hostname',$site,'-status')
-        if ($site -eq 'none') { $name = @('-noservername','-verify_hostname','server.example.test') }
-        $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl @compatClient @name 2>compat-client.err
-        Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
-            "OpenSSL compatibility server failed for $site. $(Get-Content compat.err,compat-client.err)"
-        if ($site -ne 'none') {
-            $certificate = if ($site -eq 'other.example.test') { 'sni-server.pem' } else { 'tls-server.pem' }
-            $serial = (Invoke-Checked $OpenSsl @('x509','-in',$certificate,'-noout','-serial')).Trim().Split('=')[1]
-            $page = $reply -join "`n"
-            Assert-Condition ($page -match 'Cert Status: good' -and $page -match "Serial Number: $serial") `
-                "Wrong OCSP response for $site."
+        $compatPortPath = Join-Path $stage "compat-$protocol-port"
+        $nativeServer = Start-Process -FilePath $compat -ArgumentList $serverMode -WorkingDirectory $stage -PassThru `
+            -WindowStyle Hidden -RedirectStandardOutput $compatPortPath -RedirectStandardError (Join-Path $stage 'compat.err')
+        $compatPort = 0
+        for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
+            if ((Get-Content -LiteralPath $compatPortPath -First 1) -match '^(\d+)$') {
+                $compatPort = [int]$Matches[1]
+                break
+            }
+            Start-Sleep -Milliseconds 50
         }
+        Assert-Condition ($compatPort -gt 0) "OpenSSL compatibility server did not start. $(Get-Content compat.err)"
+        $compatClient = @('s_client','-connect',"127.0.0.1:$compatPort","-$protocol",'-verify_return_error',
+            '-CAfile','compat-ca.pem','-alpn','h2,http/1.1','-cert','tls-client.pem','-key','client.key',
+            '-cert_chain','tls-chain.pem','-ign_eof') + $suiteOptions
+        foreach ($site in 'server.example.test','other.example.test','none') {
+            $name = @('-servername',$site,'-verify_hostname',$site,'-status')
+            if ($site -eq 'none') { $name = @('-noservername','-verify_hostname','server.example.test') }
+            $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl @compatClient @name 2>compat-client.err
+            Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
+                "OpenSSL compatibility server failed for $site. $(Get-Content compat.err,compat-client.err)"
+            if ($site -ne 'none') {
+                $certificate = if ($site -eq 'other.example.test') { 'sni-server.pem' } else { 'tls-server.pem' }
+                $serial = (Invoke-Checked $OpenSsl @('x509','-in',$certificate,'-noout','-serial')).Trim().Split('=')[1]
+                $page = $reply -join "`n"
+                Assert-Condition ($page -match 'Cert Status: good' -and $page -match "Serial Number: $serial") `
+                    "Wrong OCSP response for $site."
+            }
+        }
+        $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl @compatClient -servername unknown.example.test 2>compat-alert
+        Assert-Condition ($LASTEXITCODE -ne 0 -and ($reply -join "`n") -notmatch 'OpenSSL compatibility' -and (Get-Content compat-alert -Raw) -match 'unrecognized name') `
+            "OpenSSL did not receive the expected unrecognized_name alert. $(Get-Content compat.err,compat-alert)"
+        Wait-Success $nativeServer
+        Get-Content $compatPortPath
     }
-    $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl @compatClient -servername unknown.example.test 2>compat-alert
-    Assert-Condition ($LASTEXITCODE -ne 0 -and ($reply -join "`n") -notmatch 'OpenSSL compatibility' -and (Get-Content compat-alert -Raw) -match 'unrecognized name') `
-        "OpenSSL did not receive the expected unrecognized_name alert. $(Get-Content compat.err,compat-alert)"
-    Wait-Success $nativeServer
-    Get-Content $compatPortPath
     Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','tls-client.sha256','tls-client.der')
     $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
         '-ciphersuites','TLS_CHACHA20_POLY1305_SHA256','-cert','tls-server.pem','-key','server.key',

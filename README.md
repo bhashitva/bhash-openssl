@@ -384,7 +384,7 @@ identity only when the server requests a compatible certificate. TLS 1.2
 supports P-256 with ECDSA and RSA-2048 with RSA-PSS or PKCS#1 v1.5, all
 using SHA-256. The client's key type is independent of the server's suite.
 After success, use `SSL_get0_peer_certificate`, `SSL_get_peer_cert_chain`
-and `SSL_get0_verified_chain` to inspect the peer. TLS 1.2 OCSP, resumption,
+and `SSL_get0_verified_chain` to inspect the peer. TLS 1.2 resumption,
 renegotiation and CLI modes remain outside this profile.
 
 Native applications can use `bhash_tls12_client_new` with a CA file or
@@ -703,6 +703,9 @@ For each site, load the issuing trust anchors with
 `SSL_CTX_load_verify_locations` and register a callback with
 `SSL_CTX_set_tlsext_status_cb` and `SSL_CTX_set_tlsext_status_arg`.
 The server invokes the selected site's callback only for an OCSP request.
+TLS 1.2 sends the leaf response in a separate `CertificateStatus` message.
+TLS 1.3 carries responses in the certificate entries. Both versions use
+the same callback and verification APIs.
 Use `SSL_get_certificate` to identify its leaf. Pass a DER response allocated
 with `OPENSSL_malloc` to `SSL_set_tlsext_status_ocsp_resp`. On success the SSL
 object owns the buffer. Return `SSL_TLSEXT_ERR_OK` to staple it,
@@ -721,11 +724,13 @@ The Bhash extensions accept up to 32 DER response paths. Configure them on
 the context before creating connections. The library copies the paths and
 reads the files for each handshake.
 
-- `bhash_SSL_CTX_set_ocsp_staple_files` supplies the server's full chain of
-  responses in leaf-first order, excluding the root. A status callback takes
-  precedence. Configure either the callback or the files on each site.
-- `bhash_SSL_CTX_require_ocsp_staple(ctx, 1)` requests and requires current,
-  authenticated good status for every non-root server certificate.
+- `bhash_SSL_CTX_set_ocsp_staple_files` takes responses in leaf-first order,
+  excluding the root. TLS 1.2 accepts a single leaf file or validates the
+  configured chain and sends its leaf response. TLS 1.3 uses the full
+  chain. A status callback takes precedence over files on each site.
+- `bhash_SSL_CTX_require_ocsp_staple(ctx, 1)` requires a current, authenticated
+  good response for the TLS 1.2 leaf or every non-root TLS 1.3 certificate.
+  Use offline OCSP or CRLs for TLS 1.2 intermediate certificates.
 - `bhash_SSL_CTX_set_peer_ocsp_files` checks the peer chain against offline
   responses. This works on clients and on servers authenticating clients.
 

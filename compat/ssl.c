@@ -718,7 +718,8 @@ static int staple_site(SSL *ssl) {
     for (size_t i = 0; i < ctx->staples.count; i++) paths[i] = (uintptr_t)ctx->staples.paths[i];
     return (int)bhash_compat_staple(ssl->tls, (uintptr_t)ctx->store.file, (uintptr_t)ctx->store.directory,
         (uintptr_t)paths, ssl->response ? 1 : ctx->staples.count,
-        (uintptr_t)ssl->response, ssl->response_length);
+        (uintptr_t)ssl->response, ssl->response_length,
+        ssl->response || (ssl->version == TLS1_2_VERSION && ctx->staples.count == 1));
 }
 
 static int64_t select_site(uintptr_t context, const unsigned char *name, int64_t length,
@@ -743,8 +744,6 @@ static int64_t select_site(uintptr_t context, const unsigned char *name, int64_t
     }
     ctx = ssl->ctx;
     if (!ctx->key || !ctx->count) return -SSL_AD_HANDSHAKE_FAILURE;
-    if (ssl->version == TLS1_2_VERSION && (ctx->staples.count || ctx->status_cb || ctx->offline.count))
-        return -SSL_AD_HANDSHAKE_FAILURE;
     bhash_tls13_der_certificate chain[32];
     certificate_chain(ctx, chain);
     if (!bhash_compat_server_identity(ssl->tls, (uintptr_t)chain, ctx->count,
@@ -1447,7 +1446,6 @@ static int start(SSL *ssl) {
     ssl->version = ctx->maximum == TLS1_2_VERSION ? TLS1_2_VERSION : TLS1_3_VERSION;
     int cipher = ssl->version == TLS1_2_VERSION ? ctx->cipher12 : ctx->cipher;
     int allow12 = !((ctx->group_count && (ctx->group_count != 1 || ctx->groups[0] != BHASH_TLS13_X25519)) ||
-         ssl->status_mode || ctx->offline.count || ctx->staples.count || ctx->status_cb ||
          (mode & SSL_VERIFY_POST_HANDSHAKE) || ssl->post_handshake_auth);
     if (ssl->version == TLS1_2_VERSION && !allow12) return 0;
     // An explicit TLS 1.2 floor opts the listener into version negotiation.
