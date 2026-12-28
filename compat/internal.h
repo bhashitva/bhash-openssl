@@ -83,6 +83,8 @@ bhash_quic bhash_compat_quic_client(uintptr_t file, uintptr_t directory, uintptr
 bhash_quic bhash_compat_quic_server_list(uintptr_t chain, int64_t count, uintptr_t key, int64_t key_size,
     uintptr_t alpn, int64_t alpn_size, uintptr_t options, uintptr_t callback, uintptr_t context);
 int64_t bhash_compat_quic_cipher(bhash_quic conn);
+bhash_quic bhash_compat_quic_resume(bhash_tls13_session session);
+int64_t bhash_compat_quic_transport(bhash_quic conn, uintptr_t limits);
 int64_t bhash_compat_quic_stream(bhash_quic conn, int64_t id, uintptr_t info);
 enum quic_open_mode { QUIC_OPEN_BIDI, QUIC_ACCEPT, QUIC_OPEN_UNI };
 int64_t bhash_compat_quic_open(bhash_quic conn, int64_t mode);
@@ -129,7 +131,8 @@ struct quic_transport {
 
 };
 int quic_start(struct quic_transport *q, BIO *input, BIO *output, X509_STORE *trust,
-               const char *host, const unsigned char *alpn, const struct quic_options *options);
+               const char *host, const unsigned char *alpn, const struct quic_options *options,
+               bhash_tls13_session ticket);
 int quic_events(struct quic_transport *q, BIO *input, BIO *output);
 int quic_tick(struct quic_transport *q, BIO *output);
 int quic_receive(struct quic_transport *q, BIO *output, const void *packet, size_t size);

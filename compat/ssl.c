@@ -85,6 +85,8 @@ struct ssl_session_st {
     unsigned int trust_generation;
     uint16_t group;
     int cipher;
+    int quic;
+    uint64_t transport[8];
     unsigned char selected[255];
     unsigned int selected_size;
     // Server records are immutable snapshots. Only the native core interprets their contents.
@@ -1227,8 +1229,9 @@ int SSL_get_early_data_status(const SSL *ssl) {
 }
 
 int SSL_set_session(SSL *ssl, SSL_SESSION *session) {
-    if (!ssl || ssl->tls || ssl->quic || ssl->role == SERVER ||
-        (session && (!session->ticket || session->scope != ssl->ctx->scope || !SSL_SESSION_is_resumable(session))))
+    if (!ssl || ssl->tls || (ssl->quic && ssl->quic->conn) || ssl->role == SERVER ||
+        (session && (!session->ticket || session->quic != !!ssl->quic ||
+                     session->scope != ssl->ctx->scope || !SSL_SESSION_is_resumable(session))))
         return compat_error(BAD_CONFIGURATION);
     SSL_SESSION_up_ref(session);
     SSL_SESSION_free(ssl->session);
@@ -1240,7 +1243,7 @@ int SSL_set_session(SSL *ssl, SSL_SESSION *session) {
 // policy can supply a session. Preserve the authenticated identity for PSK use.
 static int ticket_policy(const SSL *ssl) {
     const SSL_CTX *ctx = ssl->ctx;
-    return ssl->version == TLS1_3_VERSION && !ctx->key &&
+    return (ssl->quic || ssl->version == TLS1_3_VERSION) && !ctx->key &&
         !ssl->status_mode && !ctx->offline.count && !ssl->param.verify_flags &&
         !ssl->verify.callback && !ssl->param.ip_length;
 }
@@ -1249,7 +1252,11 @@ static void publish_session(SSL *ssl, SSL_SESSION *session) {
     SSL_CTX *ctx = ssl->initial_ctx;
     SSL_SESSION_free(ssl->session);
     ssl->session = session;
-    session->group = (uint16_t)bhash_tls13_get_group(ssl->tls);
+    session->quic = ssl->quic != NULL;
+    if (ssl->quic) {
+        session->group = (uint16_t)bhash_quic_get_group(ssl->quic->conn);
+        bhash_compat_quic_transport(ssl->quic->conn, (uintptr_t)session->transport);
+    } else session->group = (uint16_t)bhash_tls13_get_group(ssl->tls);
     session->cipher = ssl->cipher->id;
     session->selected_size = ssl->selected_size;
     memcpy(session->selected, ssl->selected, ssl->selected_size);
@@ -1334,14 +1341,17 @@ static int64_t on_session(uintptr_t context, const void *data, int64_t event, co
     session->early_limit = (uint32_t)info->early_limit;
     if (event == CLIENT_TICKET) {
         session->ticket = (uintptr_t)data;
-        publish_session(ssl, session);
+        if (!ssl->quic) {
+            publish_session(ssl, session);
+            return 1;
+        }
     } else {
         session->record_size = info->record_size;
         memcpy(session->record, data, session->record_size);
-        // The native ticket is queued before the server's handshake has returned.
-        SSL_SESSION_free(ssl->issued);
-        ssl->issued = session;
     }
+    // Publish only after the handshake and policy checks are complete.
+    SSL_SESSION_free(ssl->issued);
+    ssl->issued = session;
     return 1;
 }
 
@@ -1356,7 +1366,7 @@ static int permits_protocol(const SSL *ssl, const SSL_SESSION *session) {
     return 0;
 }
 
-static int resume_client(SSL *ssl) {
+static int claim_session(SSL *ssl) {
     SSL_SESSION *session = ssl->session;
     SSL_CTX *ctx = ssl->ctx;
     if (!ticket_policy(ssl) || !ssl->param.host[0] || session->scope != ctx->scope ||
@@ -1368,7 +1378,12 @@ static int resume_client(SSL *ssl) {
     int allowed = !ctx->group_count && session->group == BHASH_TLS13_X25519;
     for (int i = 0; i < ctx->group_count; i++)
         if (ctx->groups[i] == session->group) allowed = 1;
-    if (!allowed || retire_session(ctx, session) == ALREADY_USED) return 0;
+    return allowed && retire_session(ctx, session) != ALREADY_USED;
+}
+
+static int resume_client(SSL *ssl) {
+    if (!claim_session(ssl)) return 0;
+    SSL_SESSION *session = ssl->session;
     ssl->tls = bhash_compat_resume(session->ticket, ssl->input->native, ssl->output->native,
                                    ssl->early_write ? BHASH_TLS13_CLIENT_EARLY_DATA : 0);
     return ssl->tls != 0;
@@ -1376,13 +1391,14 @@ static int resume_client(SSL *ssl) {
 
 static int enable_tickets(SSL *ssl) {
     SSL_CTX *ctx = ssl->initial_ctx;
-    if (ssl->version != TLS1_3_VERSION) return 1;
+    if (!ssl->quic && ssl->version != TLS1_3_VERSION) return 1;
     if (ssl->role == CLIENT) {
         if (!ticket_policy(ssl)) return 1;
     } else {
         if (ssl->verify.mode || (!(ctx->cache_mode & SSL_SESS_CACHE_SERVER) && !ctx->get_cb) ||
-            (!ctx->group_count && !ssl->early_limit && !ctx->new_cb && !ctx->get_cb)) return 1;
+            (!ssl->quic && !ctx->group_count && !ssl->early_limit && !ctx->new_cb && !ctx->get_cb)) return 1;
     }
+    if (ssl->quic) return (int)bhash_compat_enable_tickets(ssl->quic->conn, (uintptr_t)on_session, (uintptr_t)ssl, 0, 0);
     return (int)bhash_compat_enable_tickets(ssl->tls, (uintptr_t)on_session, (uintptr_t)ssl,
                                             ssl->early_limit, ssl->early_read);
 }
@@ -1816,19 +1832,31 @@ int SSL_set1_initial_peer_addr(SSL *ssl, const BIO_ADDR *addr) {
 }
 
 static int quic_ready(SSL *ssl) {
-    if (ssl->cipher || bhash_quic_status(ssl->quic->conn) != 1) return 1;
-    int64_t size = bhash_tls13_get_alpn(ssl->quic->conn, (uintptr_t)ssl->selected, sizeof(ssl->selected));
-    if (size <= 0) return 0;
-    ssl->selected_size = (unsigned int)size;
-    ssl->version = TLS1_3_VERSION;
-    int64_t cipher = bhash_compat_quic_cipher(ssl->quic->conn);
-    for (size_t i = 0; i < 3; i++) {
-        if (suites[i].id == cipher) {
-            ssl->cipher = &suites[i];
-            return 1;
+    bhash_quic conn = ssl->quic->conn;
+    if (!ssl->cipher && bhash_quic_status(conn) == 1) {
+        int64_t size = bhash_tls13_get_alpn(conn, (uintptr_t)ssl->selected, sizeof(ssl->selected));
+        if (size <= 0) return 0;
+        ssl->selected_size = (unsigned int)size;
+        ssl->version = TLS1_3_VERSION;
+        int64_t cipher = bhash_compat_quic_cipher(conn);
+        for (size_t i = 0; i < 3; i++) {
+            if (suites[i].id == cipher) ssl->cipher = &suites[i];
         }
+        if (!ssl->cipher) return 0;
+        ssl->reused = bhash_compat_reused(conn) != 0;
+        if (ssl->role == CLIENT && ssl->session) {
+            uint64_t limits[8];
+            if (!ssl->reused || !bhash_compat_quic_transport(conn, (uintptr_t)limits) ||
+                memcmp(limits, ssl->session->transport, sizeof(limits))) return 0;
+        }
+        ssl->param.authenticated = 1;
     }
-    return 0;
+    if (ssl->cipher && ssl->issued) {
+        SSL_SESSION *ticket = ssl->issued;
+        ssl->issued = NULL;
+        publish_session(ssl, ticket);
+    }
+    return 1;
 }
 
 static struct quic_options quic_options(const SSL_CTX *ctx) {
@@ -1875,7 +1903,7 @@ static SSL *new_peer(SSL *listener, const unsigned char *id, size_t length) {
             ctx->key->der_length, ssl->alpn.length ? (uintptr_t)ssl->alpn.list : 0, ssl->alpn.length,
             (uintptr_t)&options, ctx->select ? (uintptr_t)select_alpn : 0, (uintptr_t)ssl);
     }
-    if (!q->conn || bhash_compat_quic_timer(q->conn, (uintptr_t)&q->last) < 0 || !quic_route_id(q)) {
+    if (!q->conn || !enable_tickets(ssl) || bhash_compat_quic_timer(q->conn, (uintptr_t)&q->last) < 0 || !quic_route_id(q)) {
         SSL_free(ssl);
         return NULL;
     }
@@ -2230,13 +2258,15 @@ static int quic_handshake(SSL *ssl) {
             ssl->param.flags || ssl->param.verify_flags || ssl->param.ip_length ||
             ssl->verify.callback || ssl->verify.depth != -1 ||
             ssl->status_mode || ctx->offline.count || ctx->store.roots || ctx->store.file_count || ctx->store.list_count ||
-            ctx->key || ssl->session || (ssl->sni && strcmp(ssl->param.host, ssl->sni)) ||
+            ctx->key || (ssl->sni && strcmp(ssl->param.host, ssl->sni)) ||
             !ssl->alpn.list[0] || ssl->alpn.length != 1u + ssl->alpn.list[0])
             return fail(ssl, BAD_CONFIGURATION);
         ssl->param.locked = 1;
         struct quic_options options = quic_options(ctx);
-        if (!quic_start(ssl->quic, ssl->input, ssl->output, &ctx->store, ssl->param.host, ssl->alpn.list, &options) ||
-            !apply_stream_policy(ssl))
+        if (ssl->session && !claim_session(ssl)) return fail(ssl, BAD_CONFIGURATION);
+        bhash_tls13_session ticket = ssl->session ? ssl->session->ticket : 0;
+        if (!quic_start(ssl->quic, ssl->input, ssl->output, &ctx->store, ssl->param.host, ssl->alpn.list,
+                        &options, ticket) || !enable_tickets(ssl) || !apply_stream_policy(ssl))
             return fail(ssl, BAD_CONFIGURATION);
     }
     do {

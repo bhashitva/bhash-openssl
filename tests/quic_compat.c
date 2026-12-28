@@ -468,7 +468,24 @@ static void serve(const char *profile, const char *group, const char *suite, con
     fprintf(stderr, "Waiting for second connection stream\n");
     SSL *sb = accept_stream(b);
     round_trip(sb, "second", 1);
-    if (expected) update_keys(b, sb, 1);
+    if (expected) {
+        // The client's first stream can reach the server before its delayed
+        // ACK of HANDSHAKE_DONE and the session ticket. Service the listener
+        // until the outstanding packets have been acknowledged.
+        for (int turn = 0; turn < 20; turn++) {
+            struct timeval timeout;
+            int infinite;
+            assert(SSL_handle_events(listener));
+            assert(SSL_get_event_timeout(listener, &timeout, &infinite));
+            if (infinite) break;
+            if (timeout.tv_sec || timeout.tv_usec > 50000) timeout = (struct timeval){0, 50000};
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(fd, &readable);
+            assert(select((int)fd + 1, &readable, NULL, NULL, &timeout) >= 0);
+        }
+        update_keys(b, sb, 1);
+    }
     assert(SSL_shutdown(a) >= 0);
     SSL_free(a);
     round_trip(sb, "still connected", 1);
@@ -562,9 +579,7 @@ static void default_uni_test(SSL *client_ssl, SSL *server_ssl) {
 
 enum stream_case { BIDIRECTIONAL, UNIDIRECTIONAL, DEFAULT_UNIDIRECTIONAL };
 
-static SSL *connect_loopback(SSL *listener, udp_socket fd, unsigned short port, SSL **client_ssl,
-                             const char *groups, const char *suite) {
-    SSL *c = client("server.example.test", groups, suite);
+static SSL *loopback_handshake(SSL *listener, udp_socket fd, unsigned short port, SSL *c) {
     BIO_ADDR *target = loopback(port);
     assert(SSL_set_fd(c, (int)fd) && SSL_set1_initial_peer_addr(c, target));
     BIO_ADDR_free(target);
@@ -582,8 +597,13 @@ static SSL *connect_loopback(SSL *listener, udp_socket fd, unsigned short port, 
         abort();
     }
     assert(SSL_handle_events(c) && SSL_handle_events(listener));
-    *client_ssl = c;
     return s;
+}
+
+static SSL *connect_loopback(SSL *listener, udp_socket fd, unsigned short port, SSL **client_ssl,
+                             const char *groups, const char *suite) {
+    *client_ssl = client("server.example.test", groups, suite);
+    return loopback_handshake(listener, fd, port, *client_ssl);
 }
 
 static void shared_deadline(SSL *listener, SSL *sender, unsigned short port) {
@@ -626,6 +646,63 @@ static SSL *loopback_listener(udp_socket fd, const char *group, const char *suit
     assert(SSL_set_fd(listener, (int)fd) && SSL_set_blocking_mode(listener, 0) && SSL_listen(listener));
     *port = ntohs(address.sin_port);
     return listener;
+}
+
+static void resumption_test(const char *group, const char *suite) {
+    udp_socket fd = udp();
+    unsigned short port;
+    SSL *listener = loopback_listener(fd, group, suite, &port);
+    SSL *c = client("server.example.test", group, suite);
+    SSL_CTX *ctx = SSL_get_SSL_CTX(c);
+    assert(SSL_CTX_up_ref(ctx));
+    SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_CLIENT);
+    SSL_SESSION *ticket = NULL;
+    for (int resumed = 0; resumed <= 1; resumed++) {
+        udp_socket peer = udp();
+        if (resumed) {
+            c = SSL_new(ctx);
+            assert(c && SSL_set_blocking_mode(c, 0) && SSL_set1_host(c, "server.example.test"));
+            assert(SSL_set_tlsext_host_name(c, "server.example.test") && SSL_set_session(c, ticket));
+        }
+        SSL *s = loopback_handshake(listener, peer, port, c);
+        assert(SSL_session_reused(c) == resumed && SSL_session_reused(s) == resumed);
+        assert(SSL_get_verify_result(c) == X509_V_OK);
+        check_negotiation(c, group, suite);
+        check_negotiation(s, group, suite);
+        if (ticket) {
+            assert(!SSL_SESSION_is_resumable(ticket));
+            SSL_SESSION_free(ticket);
+        }
+        ticket = SSL_get1_session(c);
+        assert(ticket && SSL_SESSION_is_resumable(ticket) && !SSL_SESSION_get_max_early_data(ticket));
+        assert(SSL_CTX_sess_number(SSL_get_SSL_CTX(listener)) == 1);
+        assert(SSL_set_default_stream_mode(c, SSL_DEFAULT_STREAM_MODE_AUTO_BIDI));
+        assert(SSL_set_default_stream_mode(s, SSL_DEFAULT_STREAM_MODE_AUTO_BIDI));
+        char data[5];
+        assert(SSL_write(c, "hello", 5) == 5 && SSL_handle_events(listener));
+        assert(SSL_read(s, data, 5) == 5 && !memcmp(data, "hello", 5));
+        assert(SSL_write(s, "world", 5) == 5 && SSL_handle_events(c));
+        assert(SSL_read(c, data, 5) == 5 && !memcmp(data, "world", 5));
+        SSL_free(c);
+        SSL_free(s);
+        closesocket(peer);
+    }
+    SSL *wrong = SSL_new(ctx);
+    assert(wrong && SSL_set_session(wrong, ticket));
+    assert(SSL_set1_host(wrong, "other.example.test") && SSL_set_tlsext_host_name(wrong, "other.example.test"));
+    assert(SSL_connect(wrong) < 0 && SSL_SESSION_is_resumable(ticket));
+    SSL_free(wrong);
+    wrong = SSL_new(ctx);
+    assert(wrong && SSL_set_session(wrong, ticket));
+    assert(SSL_set1_host(wrong, "server.example.test") && SSL_set_tlsext_host_name(wrong, "server.example.test"));
+    assert(!SSL_set_alpn_protos(wrong, (const unsigned char *)"\x03" "alt", 4));
+    assert(SSL_connect(wrong) < 0 && SSL_SESSION_is_resumable(ticket));
+    SSL_free(wrong);
+    SSL_SESSION_free(ticket);
+    SSL_CTX_free(ctx);
+    SSL_free(listener);
+    closesocket(fd);
+    printf("QUIC 1-RTT resumption, ticket renewal and identity checks passed for %s %s\n", group, suite);
 }
 
 static void negotiation_test(const char *client_groups, const char *server_groups, const char *suite, const char *expected) {
@@ -856,6 +933,9 @@ int main(int argc, char **argv) {
         credit_test(BIDIRECTIONAL);
         credit_test(UNIDIRECTIONAL);
         credit_test(DEFAULT_UNIDIRECTIONAL);
+        resumption_test("X25519", "TLS_AES_128_GCM_SHA256");
+        resumption_test("MLKEM768", "TLS_AES_256_GCM_SHA384");
+        resumption_test("X25519MLKEM768", "TLS_CHACHA20_POLY1305_SHA256");
         negotiation_test("X25519", "X25519", "TLS_AES_256_GCM_SHA384", "X25519");
         negotiation_test("MLKEM768", "MLKEM768", "TLS_AES_128_GCM_SHA256", "MLKEM768");
         negotiation_test("X25519:MLKEM768", "MLKEM768", "TLS_AES_128_GCM_SHA256", "MLKEM768");

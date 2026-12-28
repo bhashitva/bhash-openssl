@@ -60,6 +60,12 @@ try {
         '/entry:bhash_windows_start',"/out:$directory/bhash-openssl.exe","$directory/pki.obj"
     ) + $libraries)
     if ($TestDrivers) {
+        $sources = @(Get-Content src/library_sources.txt) + $windowsSources + 'tests/quic_tls_adapter.bhash'
+        Get-Content src/exports.txt,tests/quic_tls_exports.txt | Set-Content -Encoding utf8 "$directory/quic_tls_exports.txt"
+        Invoke-Native 'java' @('-Dfile.encoding=UTF-8','--class-path',$CompilerJar,
+            'tools/EmitStatic.java',($sources -join ','),"$directory/quic_tls_exports.txt","$directory/quic_tls.ll",'windows')
+        Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-O2','-ffunction-sections',
+            '-mllvm','-disable-loop-idiom-all','-c',"$directory/quic_tls.ll",'-o',"$directory/quic_tls.obj")
         Invoke-Native $clang @('--target=x86_64-pc-windows-msvc','-std=c17','-O2','-Wall','-Wextra','-Werror',
             '-fuse-ld=lld','-Iinclude','tests/quic.c',"$directory/bhashopenssl.lib",'-o',"$directory/quic.exe",
             '-Xlinker',"/libpath:$SdkLib",'-lkernel32','-lbcrypt','-lws2_32','-ladvapi32','-lcrypt32','-lshell32')
