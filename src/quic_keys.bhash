@@ -3,7 +3,7 @@
 // separate send/receive byte ranges and a receive bitmap.
 फलन क्यूक्षेत्र(दशा: पूर्णांक, स्तर: पूर्णांक) -> पूर्णांक {
     // 0-RTT and 1-RTT share one application packet number space.
-    यदि (स्तर == 3) { स्तर = 2; }
+    यदि (स्तर == 3) { लौटाओ दशा + 512 + 2 * 256; }
     लौटाओ दशा + 512 + स्तर * 256;
 }
 
