@@ -1416,6 +1416,7 @@ try {
         $modes = @($profile,"retry-$group","prefs-$group","multi-$group")
         if ($profile -eq 'MLKEM512') { $modes += @('prefs-X25519','multi-X25519') }
         if ($profile -eq 'MLKEM768') { $modes += 'tuple' }
+        if ($group -eq 'X25519MLKEM768') { $modes += @("preset-$group",'preset-X25519') }
         foreach ($mode in $modes) {
             $selected = if ($mode -like '*-X25519') { 'X25519' } else { $group }
             $kemOptions = @('-tls1_3','-alpn','http/1.1','-ciphersuites','TLS_AES_128_GCM_SHA256')
@@ -1426,6 +1427,8 @@ try {
                 $clientGroups = if ($selected -eq 'X25519') { '*MLKEM512:X25519' } else { "*X25519:$selected" }
             } elseif ($mode -like 'multi-*') {
                 $clientGroups = if ($selected -eq 'X25519') { '*MLKEM512:*X25519' } else { "*X25519:*$selected" }
+            } elseif ($mode -like 'preset-*') {
+                $clientGroups = 'DEFAULT'
             } elseif ($mode -eq 'tuple') {
                 $clientGroups = 'MLKEM1024:*X25519:*MLKEM768'
             }
@@ -1461,6 +1464,11 @@ try {
                 foreach ($traceRole in 'server','client') {
                     $traceFile = "$mode-$traceRole.msg"
                     Assert-Condition (Select-String -Quiet -Path $traceFile -Pattern 'ServerHello') "Missing ServerHello for $selected."
+                    if ($mode -like 'preset-*') {
+                        # OpenSSL reports the handshake length in hexadecimal. Require at least 1280 bytes.
+                        $largeHello = Select-String -Quiet -Path $traceFile -Pattern 'Handshake \[length 0[5-9a-f][0-9a-f]{2}\], ClientHello'
+                        Assert-Condition $largeHello "Missing large ClientHello for $selected on the OpenSSL $traceRole."
+                    }
                     $sawRetry = Select-String -Quiet -Path $traceFile -Pattern 'cf 21 ad 74 e5 9a 61 11'
                     Assert-Condition ($sawRetry -eq $expectRetry) "Unexpected retry result for $selected on the OpenSSL $traceRole."
                 }
