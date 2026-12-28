@@ -14,9 +14,14 @@ static const SSL_CIPHER suites[] = {
     {4865, "TLS_AES_128_GCM_SHA256"},
     {4866, "TLS_AES_256_GCM_SHA384"},
     {4867, "TLS_CHACHA20_POLY1305_SHA256"},
-    {49199, "ECDHE-RSA-AES128-GCM-SHA256"},
-    {49195, "ECDHE-ECDSA-AES128-GCM-SHA256"}
+    // TLS 1.2 mask bits in the order used by बारहसंकुलमुखौटा.
+    {0xC02B, "ECDHE-ECDSA-AES128-GCM-SHA256"},
+    {0xC02F, "ECDHE-RSA-AES128-GCM-SHA256"},
+    {0xC02C, "ECDHE-ECDSA-AES256-GCM-SHA384"},
+    {0xC030, "ECDHE-RSA-AES256-GCM-SHA384"}
 };
+
+enum { TLS12_FIRST = 3, TLS12_COUNT = sizeof(suites) / sizeof(*suites) - TLS12_FIRST };
 
 struct protocols {
     unsigned char list[1024];
@@ -169,6 +174,7 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) {
     atomic_init(&ctx->cache_lock, 0);
     atomic_init(&ctx->cached, 0);
     ctx->method = method;
+    ctx->cipher12 = (1 << TLS12_COUNT) - 1;
     // Preserve the original QUIC client profile unless the caller opts
     // into a different suite or the TLS 1.3 suite list.
     if (method == &quic_client) ctx->cipher = suites[0].id;
@@ -247,19 +253,29 @@ int SSL_CTX_set_max_proto_version(SSL_CTX *ctx, int version) {
 int SSL_CTX_get_min_proto_version(const SSL_CTX *ctx) { return ctx ? ctx->minimum : 0; }
 int SSL_CTX_get_max_proto_version(const SSL_CTX *ctx) { return ctx ? ctx->maximum : 0; }
 
+static int tls12_mask(int id) {
+    for (int i = 0; i < TLS12_COUNT; ++i)
+        if (suites[TLS12_FIRST + i].id == id) return 1 << i;
+    return 0;
+}
+
 int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *names) {
     if (!ctx || !names) return compat_error(BAD_ARGUMENT);
     int mask = 0;
     while (*names) {
         size_t length = strcspn(names, ":");
-        if (length == strlen(suites[3].name) && !strncmp(names, suites[3].name, length)) mask |= 1;
-        else if (length == strlen(suites[4].name) && !strncmp(names, suites[4].name, length)) mask |= 2;
-        else return compat_error(BAD_CONFIGURATION);
+        int i = 0;
+        for (; i < TLS12_COUNT; ++i) {
+            const char *name = suites[TLS12_FIRST + i].name;
+            if (length == strlen(name) && !strncmp(names, name, length)) break;
+        }
+        if (i == TLS12_COUNT) return compat_error(BAD_CONFIGURATION);
+        mask |= 1 << i;
         names += length;
         if (*names && !*++names) return compat_error(BAD_CONFIGURATION);
     }
     if (!mask) return compat_error(BAD_CONFIGURATION);
-    ctx->cipher12 = mask == 3 ? 0 : suites[mask + 2].id;
+    ctx->cipher12 = mask;
     return 1;
 }
 
@@ -1508,9 +1524,10 @@ static int permits_protocol(const SSL *ssl, const SSL_SESSION *session) {
 static int claim_session(SSL *ssl) {
     SSL_SESSION *session = ssl->session;
     SSL_CTX *ctx = ssl->ctx;
-    int cipher = ssl->version == TLS1_2_VERSION ? ctx->cipher12 : ctx->cipher;
+    int allowed_cipher = ssl->version == TLS1_2_VERSION ? (ctx->cipher12 & tls12_mask(session->cipher))
+                                                        : (!ctx->cipher || ctx->cipher == session->cipher);
     if (!ticket_policy(ssl) || !ssl->param.host[0] || session->scope != ctx->scope ||
-        (!ssl->quic && session->version != ssl->version) || (cipher && cipher != session->cipher) ||
+        (!ssl->quic && session->version != ssl->version) || !allowed_cipher ||
         !permits_protocol(ssl, session) ||
         session->trust_generation != ctx->trust_generation ||
         strcmp(session->param.host, ssl->param.host) || session->param.flags != ssl->param.flags ||
@@ -1608,6 +1625,8 @@ static int start(SSL *ssl) {
         if (ssl->role != CLIENT) return 0;
         if (ssl->version == TLS1_3_VERSION) return resume_client(ssl);
         if (!claim_session(ssl)) return 0;
+        // An abbreviated handshake must use the original session's cipher.
+        cipher = tls12_mask(ssl->session->cipher);
     }
 
     if (ssl->role == CLIENT) {

@@ -1,4 +1,4 @@
-// TLS 1.2 AES-128-GCM. The common BIO and buffer layout is shared with
+// TLS 1.2 AES-GCM. The common BIO and buffer layout is shared with
 // TLS 1.3, but the explicit nonce, AAD, and independent sequence numbers
 // belong to this protocol. The first protected record in each direction
 // is Finished, with sequence number zero.
@@ -32,7 +32,7 @@
     बड़ादीर्घलिखो(अतिरिक्त, क्रम);
     प्रतिलिपिकरो(अतिरिक्त + 8, अभिलेखमान, 3);
     बड़ाछोटालिखो(अतिरिक्त + 11, आकार);
-    पीकेजीसीएमकुंजी(कुंजी, 16, नॉन्स, दशा);
+    पीकेजीसीएमकुंजी(कुंजी, बारहकुंजीआकार(ग्राहक), नॉन्स, दशा);
     लौटाओ टीएलएसजीसीएमडेटा(दशा, अतिरिक्त, 13, डेटा + 0x08, आकार, खोलना);
 }
 

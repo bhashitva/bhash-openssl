@@ -354,13 +354,18 @@ client uses the configured maximum for its outgoing handshake.
 ```c
 if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) ||
     !SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION) ||
-    !SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256"))
+    !SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"))
     return 0;
 ```
 
 The TLS 1.2 profile requires X25519, extended master secrets and secure
-renegotiation signaling. It uses AES-128-GCM with SHA-256 and authenticates
-the server with a P-256 or RSA-2048 certificate. The client verifies the
+renegotiation signaling. The English API enables both AES-128-GCM with
+SHA-256 and AES-256-GCM with SHA-384 by default. It prefers AES-128 when
+both are available. Use `SSL_CTX_set_cipher_list` as above to require
+AES-256, or include `ECDHE-ECDSA-AES128-GCM-SHA256` and
+`ECDHE-RSA-AES128-GCM-SHA256` to allow AES-128 as well. This setting
+applies only to TLS 1.2. The server uses its P-256 or RSA-2048 certificate
+to select the matching suite. The client verifies the
 chain and DNS or IP SAN. SNI and ALPN use the same callbacks as TLS 1.3.
 For mutual authentication, load the server's trusted client CAs and set
 the verification policy before creating the connection. The same policy

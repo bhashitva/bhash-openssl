@@ -1515,7 +1515,7 @@ try {
             $options = @('-min_protocol','TLSv1.2','-max_protocol','TLSv1.3')
             if ($version -ne 'both') { $options = @("-$version") }
             $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect $address @options `
-                -cipher ECDHE-ECDSA-AES128-GCM-SHA256 -ciphersuites TLS_AES_128_GCM_SHA256 `
+                -cipher ECDHE-ECDSA-AES256-GCM-SHA384 -ciphersuites TLS_AES_128_GCM_SHA256 `
                 -groups X25519:P-256 -alpn http/1.1 -servername server.example.test `
                 -verify_hostname server.example.test -verify_return_error -CAfile compat-ca.pem -quiet 2>tls-range.err
             Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
@@ -1526,7 +1526,7 @@ try {
     } finally {
         if (!$native.Process.HasExited) { $native.Process.Kill() }
     }
-    foreach ($profile in 'ec','rsa','mtls-ec','mtls-rsa') {
+    foreach ($profile in 'ec','rsa','ec256','rsa256','mtls-ec','mtls-rsa','mtls-ec256','mtls-rsa256') {
         $driver = 'tls12'
         $keyProfile = $profile
         $request = @()
@@ -1536,7 +1536,7 @@ try {
             $keyProfile = $profile.Substring(5)
             $request = @('-Verify','2','-verify_return_error','-CAfile','compat-ca.pem')
             $clientIdentity = @('-cert','tls-client.pem','-cert_chain','cms-sign-issuer.pem','-key','compat-client.key')
-            if ($keyProfile -eq 'rsa') {
+            if ($keyProfile -like 'rsa*') {
                 $request += @('-client_sigalgs','rsa_pkcs1_sha256')
                 $clientIdentity = @('-cert','compat-rsa-client-leaf.pem','-cert_chain','cms-sign-issuer.pem','-key','compat-rsa-client.key')
             }
@@ -1544,11 +1544,12 @@ try {
         $suite = 'ECDHE-ECDSA-AES128-GCM-SHA256'
         $site = 'server.example.test'
         $identity = @('-cert','tls-server.pem','-key','server.key')
-        if ($profile -eq 'rsa') {
+        if ($profile -like 'rsa*') {
             $suite = 'ECDHE-RSA-AES128-GCM-SHA256'
             $site = 'other.example.test'
             $identity = @('-cert','sni-server.pem','-key','cms-recipient.key')
         }
+        if ($profile -like '*256') { $suite = $suite.Replace('AES128-GCM-SHA256','AES256-GCM-SHA384') }
         $options = @('-tls1_2','-cipher',$suite,'-groups','X25519:P-256','-alpn','http/1.1')
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert_chain','tls-chain.pem') +
             $options + $identity + $request
