@@ -132,6 +132,70 @@ static void finish_stream(SSL *stream, int incoming) {
     SSL_free(stream);
 }
 
+static SSL *one_way(SSL *conn, int incoming, uint64_t id) {
+    SSL *stream = incoming ? SSL_accept_stream(conn, 0) : SSL_new_stream(conn, SSL_STREAM_FLAG_UNI);
+    assert(stream && SSL_get0_connection(stream) == conn && SSL_get_stream_id(stream) == id);
+    assert(SSL_is_stream_local(stream) == !incoming);
+    int expected_type = incoming ? SSL_STREAM_TYPE_READ : SSL_STREAM_TYPE_WRITE;
+    assert(SSL_get_stream_type(stream) == expected_type);
+    assert(SSL_get_stream_read_state(stream) == (incoming ? SSL_STREAM_STATE_OK : SSL_STREAM_STATE_WRONG_DIR));
+    assert(SSL_get_stream_write_state(stream) == (incoming ? SSL_STREAM_STATE_WRONG_DIR : SSL_STREAM_STATE_OK));
+#ifndef BHASH_REFERENCE
+    char byte;
+    int n = incoming ? SSL_write(stream, "x", 1) : SSL_read(stream, &byte, 1);
+    assert(n < 0 && SSL_get_error(stream, n) == SSL_ERROR_SSL);
+    if (incoming) {
+        assert(!SSL_stream_conclude(stream, 0) && !SSL_stream_reset(stream, NULL, 0));
+    }
+#endif
+    return stream;
+}
+
+static void unidirectional(SSL *conn, SSL *sync, int server) {
+    uint64_t local = server ? 3 : 2, remote = server ? 2 : 3;
+    SSL *slow = one_way(conn, 0, local);
+    assert(SSL_write(slow, "held", 4) == 4);
+    SSL *busy = one_way(conn, 0, local + 4);
+    assert(SSL_write(busy, "start", 5) == 5);
+    SSL *peer_slow = one_way(conn, 1, remote);
+    SSL *peer_busy = one_way(conn, 1, remote + 4);
+    unsigned char sent[4096], received[4096];
+    read_exact(peer_busy, received, 5);
+    assert(!memcmp(received, "start", 5));
+    // Both endpoints send while their first incoming stream stays unread.
+    for (int block = 0; block < 12; block++) {
+        for (size_t i = 0; i < sizeof(sent); i++) sent[i] = (unsigned char)(i + block + local);
+        assert(SSL_write(busy, sent, sizeof(sent)) == sizeof(sent));
+        read_exact(peer_busy, received, sizeof(received));
+        for (size_t i = 0; i < sizeof(received); i++)
+            assert(received[i] == (unsigned char)(i + block + remote));
+    }
+    assert(SSL_stream_conclude(busy, 0));
+    char end;
+    assert(SSL_read(peer_busy, &end, 1) == 0 && SSL_get_error(peer_busy, 0) == SSL_ERROR_ZERO_RETURN);
+    assert(SSL_get_stream_read_state(peer_busy) == SSL_STREAM_STATE_FINISHED);
+    assert(SSL_handle_events(conn));
+#ifndef BHASH_REFERENCE
+    assert(SSL_get_stream_write_state(busy) == SSL_STREAM_STATE_FINISHED);
+#endif
+    SSL_free(peer_busy);
+    SSL_free(busy);
+    read_exact(peer_slow, received, 4);
+    assert(!memcmp(received, "held", 4));
+    // RESET_STREAM may discard unread data. Confirm both reads before resetting.
+    round_trip(sync, "held-read", server);
+    SSL_STREAM_RESET_ARGS args = {.quic_error_code = 0x500 + local};
+    assert(SSL_stream_reset(slow, &args, sizeof(args)));
+    assert(SSL_get_stream_write_state(slow) == SSL_STREAM_STATE_RESET_LOCAL);
+    assert(SSL_read(peer_slow, &end, 1) <= 0);
+    uint64_t code;
+    assert(SSL_get_stream_read_state(peer_slow) == SSL_STREAM_STATE_RESET_REMOTE);
+    assert(SSL_get_stream_read_error_code(peer_slow, &code) == 1 && code == 0x500 + remote);
+    SSL_free(peer_slow);
+    SSL_free(slow);
+    puts("QUIC concurrent unidirectional streams, 48 KiB per endpoint, FIN and reset passed");
+}
+
 static void multiplex(SSL *conn, int server) {
     assert(SSL_set_default_stream_mode(conn, SSL_DEFAULT_STREAM_MODE_NONE));
     assert(SSL_set_incoming_stream_policy(conn, SSL_INCOMING_STREAM_POLICY_ACCEPT, 0));
@@ -192,6 +256,7 @@ static void multiplex(SSL *conn, int server) {
         assert(SSL_stream_conclude(reverse, 0));
     }
     SSL_free(reverse);
+    unidirectional(conn, slow, server);
     round_trip(slow, "alive", server);
     finish_stream(slow, server);
     puts("QUIC concurrent bidirectional streams, 96 KiB transfer and independent reset passed");
@@ -383,7 +448,24 @@ static SSL *client(const char *host, const char *group) {
     return ssl;
 }
 
-static void credit_test(void) {
+static void default_uni_test(SSL *client_ssl, SSL *server_ssl) {
+    assert(SSL_set_default_stream_mode(client_ssl, SSL_DEFAULT_STREAM_MODE_AUTO_UNI));
+    assert(SSL_set_default_stream_mode(server_ssl, SSL_DEFAULT_STREAM_MODE_AUTO_BIDI));
+    assert(SSL_write(client_ssl, "auto", 4) == 4);
+    assert(SSL_get_stream_id(client_ssl) == 2 && SSL_get_stream_type(client_ssl) == SSL_STREAM_TYPE_WRITE);
+    unsigned char data[4];
+    read_exact(server_ssl, data, sizeof(data));
+    assert(!memcmp(data, "auto", 4));
+    assert(SSL_get_stream_id(server_ssl) == 2 && SSL_get_stream_type(server_ssl) == SSL_STREAM_TYPE_READ);
+    assert(SSL_stream_conclude(client_ssl, 0));
+    assert(SSL_read(server_ssl, data, sizeof(data)) == 0);
+    puts("English QUIC automatic unidirectional default stream passed");
+}
+
+enum stream_case { BIDIRECTIONAL, UNIDIRECTIONAL, DEFAULT_UNIDIRECTIONAL };
+
+static void credit_test(enum stream_case mode) {
+    int uni = mode == UNIDIRECTIONAL;
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_server_method());
     assert(ctx && SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
     assert(SSL_CTX_use_PrivateKey_file(ctx, "compat-key.pem", SSL_FILETYPE_PEM));
@@ -412,31 +494,70 @@ static void credit_test(void) {
         s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
     }
     assert(s && SSL_is_init_finished(c));
+    if (mode == DEFAULT_UNIDIRECTIONAL) {
+        default_uni_test(c, s);
+        SSL_shutdown(c);
+        SSL_free(c);
+        SSL_free(s);
+        SSL_free(listener);
+        closesocket(fd);
+        closesocket(peer);
+        return;
+    }
     SSL *out[4], *in[4];
     for (int i = 0; i < 4; i++) {
-        out[i] = open_stream(c, 0, (uint64_t)i * 4);
+        uint64_t id = (uint64_t)i * 4 + (uni ? 2 : 0);
+        out[i] = uni ? one_way(c, 0, id) : open_stream(c, 0, id);
         assert(SSL_write(out[i], "x", 1) == 1);
     }
-    assert(!SSL_new_stream(c, SSL_STREAM_FLAG_NO_BLOCK) && SSL_get_error(c, 0) == SSL_ERROR_WANT_READ);
+    uint64_t flags = SSL_STREAM_FLAG_NO_BLOCK | (uni ? SSL_STREAM_FLAG_UNI : 0);
+    assert(!SSL_new_stream(c, flags) && SSL_get_error(c, 0) == SSL_ERROR_WANT_READ);
     assert(SSL_handle_events(listener) && SSL_get_accept_stream_queue_len(s) == 4);
-    for (int i = 0; i < 4; i++) in[i] = open_stream(s, 1, (uint64_t)i * 4);
+    for (int i = 0; i < 4; i++) {
+        uint64_t id = (uint64_t)i * 4 + (uni ? 2 : 0);
+        in[i] = uni ? one_way(s, 1, id) : open_stream(s, 1, id);
+    }
     assert(!SSL_accept_stream(s, SSL_ACCEPT_STREAM_NO_BLOCK));
     char byte;
     assert(SSL_read(in[0], &byte, 1) == 1 && byte == 'x');
     assert(SSL_stream_conclude(out[0], 0) && SSL_read(in[0], &byte, 1) == 0);
-    assert(SSL_stream_conclude(in[0], 0) && SSL_read(out[0], &byte, 1) == 0);
+    if (!uni) assert(SSL_stream_conclude(in[0], 0) && SSL_read(out[0], &byte, 1) == 0);
     SSL_free(out[0]);
     SSL_free(in[0]);
     SSL *replacement = NULL;
     for (int turn = 0; turn < 100 && !replacement; turn++) {
         assert(SSL_handle_events(listener) && SSL_handle_events(c));
-        replacement = SSL_new_stream(c, SSL_STREAM_FLAG_NO_BLOCK);
+        replacement = SSL_new_stream(c, flags);
     }
-    assert(replacement && SSL_get_stream_id(replacement) == 16);
+    uint64_t id = uni ? 18 : 16;
+    assert(replacement && SSL_get_stream_id(replacement) == id);
     assert(SSL_write(replacement, "y", 1) == 1);
-    SSL *received = open_stream(s, 1, 16);
+    SSL *received = uni ? one_way(s, 1, id) : open_stream(s, 1, id);
     assert(SSL_read(received, &byte, 1) == 1 && byte == 'y');
     assert(SSL_read(in[3], &byte, 1) == 1 && byte == 'x');
+    if (uni) {
+        // Release a receive-only handle before FIN to signal STOP_SENDING.
+        SSL_free(in[1]);
+        in[1] = NULL;
+        assert(SSL_handle_events(c));
+        assert(SSL_get_stream_write_state(out[1]) == SSL_STREAM_STATE_RESET_REMOTE);
+        uint64_t code = 0;
+        assert(SSL_get_stream_write_error_code(out[1], &code) == 1 && code == 0);
+        assert(SSL_handle_events(listener) && SSL_handle_events(c));
+        SSL_free(out[1]);
+        out[1] = NULL;
+        assert(SSL_handle_events(listener) && SSL_handle_events(c));
+        assert(SSL_set_incoming_stream_policy(s, SSL_INCOMING_STREAM_POLICY_REJECT, 0x123));
+        SSL *denied = one_way(c, 0, 22);
+        assert(SSL_write(denied, "z", 1) == 1);
+        assert(SSL_handle_events(listener) && !SSL_get_accept_stream_queue_len(s));
+        assert(SSL_handle_events(c));
+        assert(SSL_get_stream_write_error_code(denied, &code) == 1 && code == 0x123);
+        SSL_free(denied);
+        // Exhausting the one-way stream budget must not spend bidi credit.
+        SSL *bidi = open_stream(c, 0, 0);
+        SSL_free(bidi);
+    }
     assert(SSL_shutdown(c) == 1);
     SSL_free(replacement);
     SSL_free(received);
@@ -449,7 +570,7 @@ static void credit_test(void) {
     SSL_free(listener);
     closesocket(fd);
     closesocket(peer);
-    puts("English QUIC stream-limit exhaustion and credit renewal passed");
+    printf("English QUIC %s stream-limit exhaustion and credit renewal passed\n", uni ? "unidirectional" : "bidirectional");
 }
 
 static void blocked_flight(void) {
@@ -562,7 +683,9 @@ int main(int argc, char **argv) {
 #else
         sockets();
         blocked_flight();
-        credit_test();
+        credit_test(BIDIRECTIONAL);
+        credit_test(UNIDIRECTIONAL);
+        credit_test(DEFAULT_UNIDIRECTIONAL);
         puts("English BIO_ADDR, datagram boundaries and TLS idle timeout passed");
 #endif
     } else if (argc == 5 && !strcmp(argv[1], "pair")) {

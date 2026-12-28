@@ -76,7 +76,8 @@ int64_t bhash_compat_quic_timer(bhash_quic conn, uintptr_t now);
 bhash_quic bhash_compat_quic_server(uintptr_t chain, int64_t count, uintptr_t key, int64_t key_size,
     uintptr_t alpn, int64_t alpn_size, int64_t group, uintptr_t callback, uintptr_t context);
 int64_t bhash_compat_quic_stream(bhash_quic conn, int64_t id, uintptr_t info);
-int64_t bhash_compat_quic_open(bhash_quic conn, int64_t incoming);
+enum quic_open_mode { QUIC_OPEN_BIDI, QUIC_ACCEPT, QUIC_OPEN_UNI };
+int64_t bhash_compat_quic_open(bhash_quic conn, int64_t mode);
 int64_t bhash_compat_quic_read(bhash_quic conn, int64_t id, uintptr_t dest, int64_t length);
 int64_t bhash_compat_quic_write(bhash_quic conn, int64_t id, uintptr_t data, int64_t length);
 int64_t bhash_compat_quic_finish(bhash_quic conn, int64_t id, int64_t error);
