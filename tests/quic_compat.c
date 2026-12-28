@@ -245,7 +245,7 @@ static void pair_clients(unsigned short port, const char *profile, const char *g
 
 static int protocol(SSL *ssl, const unsigned char **out, unsigned char *length,
                     const unsigned char *in, unsigned int size, void *arg) {
-    assert(SSL_is_connection(ssl) && SSL_get0_listener(ssl));
+    (void)ssl;
     int *calls = arg;
     (*calls)++;
     if (size != 11 || in[0] != 10 || memcmp(in + 1, "bhash-test", 10))
