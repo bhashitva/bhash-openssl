@@ -39,6 +39,9 @@ static const struct quic_group {
     const char *name;
 } groups[] = {
     {BHASH_TLS13_X25519, "X25519"},
+    {BHASH_TLS13_MLKEM512, "MLKEM512"},
+    {BHASH_TLS13_MLKEM768, "MLKEM768"},
+    {BHASH_TLS13_MLKEM1024, "MLKEM1024"},
     {BHASH_TLS13_X25519MLKEM768, "X25519MLKEM768"},
     {BHASH_TLS13_SECP256R1MLKEM768, "SecP256r1MLKEM768"},
     {BHASH_TLS13_SECP384R1MLKEM1024, "SecP384r1MLKEM1024"}
@@ -114,6 +117,48 @@ static bhash_quic_recovery_stats recovery(bhash_quic peer) {
 extern int64_t bhash_compat_quic_open(bhash_quic conn, int64_t mode);
 extern int64_t bhash_compat_quic_read(bhash_quic conn, int64_t id, uintptr_t dest, int64_t length);
 extern int64_t bhash_compat_quic_write(bhash_quic conn, int64_t id, uintptr_t data, int64_t length);
+
+static void phase_test(int server_sender) {
+    bhash_quic client = client_new("server.example.test", BHASH_TLS13_X25519);
+    bhash_quic server = server_new(0, BHASH_TLS13_X25519);
+    assert(!bhash_quic_key_update(client) && !bhash_quic_key_update(server));
+    for (int i = 0; i < 3; i++) {
+        transfer(client, server);
+        transfer(server, client);
+    }
+    assert(bhash_quic_write(client, (uintptr_t)"x", 1) == 1);
+    transfer(client, server);
+    char data[4];
+    assert(bhash_quic_read(server, (uintptr_t)data, 1) == 1);
+    transfer(server, client);
+    transfer(client, server);
+    bhash_quic sender = server_sender ? server : client;
+    bhash_quic receiver = server_sender ? client : server;
+    struct packet previous, current;
+    assert(bhash_quic_write(sender, (uintptr_t)"a", 1) == 1 && next(sender, &previous));
+    assert(bhash_quic_key_update(sender) && !bhash_quic_key_update(sender));
+    assert(bhash_quic_write(sender, (uintptr_t)"b", 1) == 1 && next(sender, &current));
+    // A forged packet cannot commit the new phase or consume its number.
+    current.bytes[current.size - 1] ^= 1;
+    assert(!feed(receiver, &current));
+    current.bytes[current.size - 1] ^= 1;
+    assert(feed(receiver, &current) == 1 && !feed(receiver, &current));
+    assert(!bhash_quic_read(receiver, (uintptr_t)data, sizeof(data)));
+    assert(feed(receiver, &previous) == 1 && !feed(receiver, &previous));
+    assert(bhash_quic_read(receiver, (uintptr_t)data, sizeof(data)) == 2 && !memcmp(data, "ab", 2));
+    transfer(receiver, sender);
+    transfer(sender, receiver);
+    assert(bhash_quic_timeout(sender, 10) >= 0 && bhash_quic_timeout(receiver, 10) >= 0);
+    // A second update returns to the original phase bit with fresh keys.
+    assert(bhash_quic_write(sender, (uintptr_t)"c", 1) == 1 && next(sender, &previous));
+    assert(bhash_quic_key_update(sender) && next(sender, &current));
+    assert(feed(receiver, &current) == 1);
+    assert(bhash_quic_timeout(receiver, 10000) >= 0 && !feed(receiver, &previous));
+    assert(!bhash_quic_read(receiver, (uintptr_t)data, sizeof(data)));
+    bhash_quic_free(client);
+    bhash_quic_free(server);
+    printf("QUIC %s key updates, delayed packets and key retirement passed\n", server_sender ? "server" : "client");
+}
 
 static void fair_recovery(void) {
     bhash_quic client = client_new("server.example.test", BHASH_TLS13_X25519);
@@ -268,7 +313,8 @@ static void memory_test(const struct quic_group *selected) {
     assert(!bhash_quic_receive(server, (uintptr_t)packet.bytes, packet.size));
     assert(bhash_quic_timeout(client, 1000) == 1);
     assert(next(client, &packet));
-    if (group != BHASH_TLS13_X25519) {
+    int fragmented = group != BHASH_TLS13_X25519 && group != BHASH_TLS13_MLKEM512;
+    if (fragmented) {
         // The client and server key shares each span two padded Initials.
         assert(next(client, &second) && second.size == 1200);
         assert(feed(server, &second) == 1 && !bhash_quic_status(server));
@@ -276,7 +322,7 @@ static void memory_test(const struct quic_group *selected) {
     }
     assert(feed(server, &packet) == 1);
     assert(next(server, &packet) && packet.size == 1200);
-    if (group != BHASH_TLS13_X25519) {
+    if (fragmented) {
         assert(next(server, &second) && second.size == 1200);
         assert(feed(client, &second) == 1 && !bhash_quic_status(client));
     }
@@ -332,12 +378,9 @@ static void reject_wrong_host(int group) {
 
 static void reject_wrong_group(void) {
     const char *host = "server.example.test";
-    const int pure[] = {BHASH_TLS13_MLKEM512, BHASH_TLS13_MLKEM768, BHASH_TLS13_MLKEM1024};
-    for (size_t i = 0; i < sizeof(pure) / sizeof(pure[0]); ++i) {
-        assert(!bhash_quic_client_new_ex((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, strlen(host),
-                                        (uintptr_t)"bhash-test", 10, pure[i]));
-        assert(!server_new(0, pure[i]));
-    }
+    assert(!bhash_quic_client_new_ex((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, strlen(host),
+                                    (uintptr_t)"bhash-test", 10, 0xFFFF));
+    assert(!server_new(0, 0xFFFF));
     for (size_t i = 0; i < group_count; ++i) {
         for (size_t j = 0; j < group_count; ++j) {
             if (i == j) continue;
@@ -485,6 +528,8 @@ int main(int argc, char **argv) {
         recovery_test(0);
         recovery_test(1);
         fair_recovery();
+        phase_test(0);
+        phase_test(1);
     } else {
         assert((argc == 3 || argc == 4) && (!strcmp(argv[2], "rsa") || !strcmp(argv[2], "ec")));
         const char *name = argc == 4 ? argv[3] : "X25519";

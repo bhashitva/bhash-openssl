@@ -13,7 +13,7 @@ void quic_free(struct quic_transport *q) {
 }
 
 int quic_start(struct quic_transport *q, BIO *input, BIO *output, X509_STORE *trust,
-               const char *host, const unsigned char *alpn, uint16_t group) {
+               const char *host, const unsigned char *alpn, const struct quic_options *options) {
     if (!datagram_prepare(input) || (output != input && !datagram_prepare(output))) return 0;
     q->source = BIO_ADDR_new();
     if (!q->source) return 0;
@@ -21,8 +21,8 @@ int quic_start(struct quic_transport *q, BIO *input, BIO *output, X509_STORE *tr
         q->peer = BIO_ADDR_new();
         if (!q->peer || !BIO_dgram_detect_peer_addr(output, q->peer) || !datagram_ip(q->peer)) return 0;
     }
-    q->conn = bhash_quic_client_new_ex((uintptr_t)trust->file, (uintptr_t)trust->directory,
-        (uintptr_t)host, strlen(host), (uintptr_t)(alpn + 1), alpn[0], group);
+    q->conn = bhash_compat_quic_client((uintptr_t)trust->file, (uintptr_t)trust->directory,
+        (uintptr_t)host, strlen(host), (uintptr_t)alpn, alpn[0] + 1, (uintptr_t)options);
     return q->conn && bhash_compat_quic_timer(q->conn, (uintptr_t)&q->last) >= 0;
 }
 

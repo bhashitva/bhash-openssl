@@ -507,7 +507,8 @@
             कुकी = डेटा + बाइटस्थान2;
             कुकीआकार = आकार;
         } अन्यथा यदि (किस्म == विस्तारएएलपीएन) {
-            यदि (नामचयन) {
+            // QUIC selects ALPN once, after the final ClientHello has a usable share.
+            यदि (नामचयन || शब्दपढ़ो(ग्राहक + निर्गतबीओस्थान) == 0) {
                 // The selected context supplies ALPN, independent of extension order.
                 प्रोटोकॉल = डेटा;
                 प्रोटोकॉलआकार = आकार;

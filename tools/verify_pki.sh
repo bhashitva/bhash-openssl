@@ -724,6 +724,39 @@ trap 'rm -rf -- "$stage"' EXIT
                 cat "$port_file"
             done
         done
+        # Exercise both roles with pure groups, multiple initial shares and
+        # a server-only group which forces TLS HelloRetryRequest.
+        case_number=0
+        for case in \
+            MLKEM512,MLKEM512,TLS_AES_128_GCM_SHA256,MLKEM512 \
+            MLKEM768,MLKEM768,TLS_AES_128_GCM_SHA256,MLKEM768 \
+            X25519,X25519,TLS_CHACHA20_POLY1305_SHA256,X25519 \
+            X25519,X25519,TLS_AES_256_GCM_SHA384,X25519 \
+            MLKEM768,MLKEM768,TLS_AES_256_GCM_SHA384,MLKEM768 \
+            MLKEM1024,MLKEM1024,TLS_CHACHA20_POLY1305_SHA256,MLKEM1024 \
+            '*X25519:*MLKEM768,MLKEM768/X25519,TLS_AES_256_GCM_SHA384,MLKEM768' \
+            X25519:MLKEM1024,MLKEM1024,TLS_CHACHA20_POLY1305_SHA256,MLKEM1024 \
+            X25519:SecP256r1MLKEM768,SecP256r1MLKEM768,TLS_AES_128_GCM_SHA256,SecP256r1MLKEM768; do
+            case_number=$((case_number + 1))
+            IFS=, read -r client_groups server_groups suite expected <<< "$case"
+            echo "QUIC negotiation $profile $case"
+            for server_driver in "$quic_compat" "$quic_compat-reference"; do
+                client_driver="$quic_compat-reference"
+                if [[ $server_driver == "$quic_compat-reference" ]]; then client_driver="$quic_compat"; fi
+                port_file="quic-negotiation-$profile-$case_number-${server_driver##*/}"
+                timeout 20 "$server_driver" server "$profile" "$server_groups" "$suite" "$expected" >"$port_file" &
+                listener=$!
+                for ((i=0; i<100; i++)); do
+                    if [[ -s "$port_file" ]]; then break; fi
+                    sleep .05
+                done
+                port=$(head -1 "$port_file")
+                [[ $port =~ ^[1-9][0-9]*$ ]]
+                timeout 20 "$client_driver" pair "$port" "$profile" "$client_groups" "$suite" "$expected"
+                wait "$listener"
+                cat "$port_file"
+            done
+        done
     done
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     suite=TLS_AES_256_GCM_SHA384

@@ -80,7 +80,7 @@ Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
 $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
     'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites','SSL_CTX_ctrl',
     'SSL_new_listener','SSL_set_fd','SSL_listen','SSL_accept_connection','SSL_read','SSL_write',
-    'SSL_stream_conclude','SSL_shutdown','SSL_free','TLS_server_method','TLS_client_method',
+    'SSL_stream_conclude','SSL_shutdown','SSL_get_shutdown','SSL_free','TLS_server_method','TLS_client_method',
     'SSL_CTX_load_verify_locations','SSL_CTX_set_verify','SSL_set1_host','SSL_new','SSL_accept','SSL_connect',
     'SSL_version','SSL_get_error','SSL_do_handshake','SSL_key_update','SSL_get_key_update_type',
     'SSL_export_keying_material','SSL_export_keying_material_early','SSL_CTX_set_max_early_data',
@@ -92,6 +92,7 @@ $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_
     'SSL_CTX_sess_set_remove_cb','SSL_CTX_sess_get_remove_cb','SSL_CTX_add_session','SSL_CTX_remove_session',
     'SSL_SESSION_get_max_early_data','SSL_get_event_timeout','SSL_handle_events',
     'OSSL_QUIC_client_method','SSL_set_blocking_mode','SSL_set1_initial_peer_addr','SSL_ctrl',
+    'SSL_get_current_cipher','SSL_CIPHER_get_name',
     'SSL_CTX_set_alpn_protos','SSL_get0_alpn_selected','SSL_get0_group_name','SSL_is_connection',
     'SSL_is_listener','SSL_get0_listener','SSL_get0_connection','SSL_is_init_finished','SSL_pending',
     'SSL_set_default_stream_mode','SSL_set_incoming_stream_policy','SSL_new_stream','SSL_accept_stream',
@@ -1590,6 +1591,42 @@ try {
                         throw "QUIC clients failed for $profile $group with listener $serverDriver"
                     }
                     Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) "QUIC listener failed. $(Get-Content "$portPath.err")"
+                    Get-Content $portPath
+                } finally {
+                    if ($nativeClient -and !$nativeClient.HasExited) { $nativeClient.Kill() }
+                    if (!$native.Process.HasExited) { $native.Process.Kill() }
+                }
+            }
+        }
+        $caseNumber = 0
+        foreach ($case in @(
+            'MLKEM512,MLKEM512,TLS_AES_128_GCM_SHA256,MLKEM512',
+            'MLKEM768,MLKEM768,TLS_AES_128_GCM_SHA256,MLKEM768',
+            'X25519,X25519,TLS_CHACHA20_POLY1305_SHA256,X25519',
+            'X25519,X25519,TLS_AES_256_GCM_SHA384,X25519',
+            'MLKEM768,MLKEM768,TLS_AES_256_GCM_SHA384,MLKEM768',
+            'MLKEM1024,MLKEM1024,TLS_CHACHA20_POLY1305_SHA256,MLKEM1024',
+            '*X25519:*MLKEM768,MLKEM768/X25519,TLS_AES_256_GCM_SHA384,MLKEM768',
+            'X25519:MLKEM1024,MLKEM1024,TLS_CHACHA20_POLY1305_SHA256,MLKEM1024',
+            'X25519:SecP256r1MLKEM768,SecP256r1MLKEM768,TLS_AES_128_GCM_SHA256,SecP256r1MLKEM768'
+        )) {
+            $caseNumber++
+            $clientGroups, $serverGroups, $suite, $expected = $case.Split(',')
+            Write-Host "QUIC negotiation $profile $case"
+            foreach ($serverDriver in $quicCompat,$quicCompatReference) {
+                $clientDriver = if ($serverDriver -eq $quicCompat) { $quicCompatReference } else { $quicCompat }
+                $portPath = Join-Path $stage "quic-negotiation-$profile-$caseNumber-$(Split-Path $serverDriver -Leaf)"
+                $native = Start-BhashListener $serverDriver $stage $portPath $profile @($serverGroups,$suite,$expected)
+                try {
+                    $nativeClient = Start-Process -FilePath $clientDriver -WorkingDirectory $stage -WindowStyle Hidden `
+                        -ArgumentList @("pair","$($native.Port)",$profile,$clientGroups,$suite,$expected) -PassThru `
+                        -RedirectStandardError (Join-Path $stage 'quic-pair.err')
+                    if (!$nativeClient.WaitForExit(20000) -or $nativeClient.ExitCode -ne 0 -or
+                        !$native.Process.WaitForExit(10000) -or $native.Process.ExitCode -ne 0) {
+                        Get-Content "$portPath.err"
+                        Get-Content quic-pair.err
+                        throw "QUIC negotiation failed for $case with listener $serverDriver"
+                    }
                     Get-Content $portPath
                 } finally {
                     if ($nativeClient -and !$nativeClient.HasExited) { $nativeClient.Kill() }
