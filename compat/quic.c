@@ -51,14 +51,17 @@ int quic_wait(SSL *ssl) {
     struct timeval tv;
     int infinite;
     if (fd < 0 || !SSL_get_event_timeout(ssl, &tv, &infinite)) return 0;
-#ifndef _WIN32
+#ifdef _WIN32
+    SOCKET socket_fd = (SOCKET)fd;
+#else
     if (fd >= FD_SETSIZE) return 0;
+    int socket_fd = fd;
 #endif
     fd_set read_set, write_set;
     FD_ZERO(&read_set);
     FD_ZERO(&write_set);
-    FD_SET(fd, &read_set);
-    if (SSL_net_write_desired(ssl)) FD_SET(fd, &write_set);
+    FD_SET(socket_fd, &read_set);
+    if (SSL_net_write_desired(ssl)) FD_SET(socket_fd, &write_set);
     return select(fd + 1, &read_set, &write_set, NULL, infinite ? NULL : &tv) >= 0;
 }
 
