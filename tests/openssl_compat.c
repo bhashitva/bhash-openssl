@@ -1053,7 +1053,6 @@ static void post_auth_test(int offer, int has_cert, int required, int reject) {
             CHECK(result <= 0 && SSL_get_error(server, result) == SSL_ERROR_SSL && ERR_peek_error());
             CHECK(!SSL_get0_peer_certificate(server));
             if (reject >= 0) CHECK(SSL_get_verify_result(server) == X509_V_ERR_APPLICATION_VERIFICATION);
-        if (untrusted) CHECK(SSL_get_verify_result(server) == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY);
             ERR_clear_error();
         } else {
             CHECK(wants_io(server, result));
@@ -1282,6 +1281,7 @@ static void mtls12_memory(enum authentication auth, int identity, int range, int
         CHECK(!SSL_is_init_finished(server) && !SSL_get0_peer_certificate(server));
         CHECK(!SSL_get0_verified_chain(server) && ERR_get_error());
         if (reject >= 0) CHECK(SSL_get_verify_result(server) == X509_V_ERR_APPLICATION_VERIFICATION);
+        if (untrusted) CHECK(SSL_get_verify_result(server) == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY);
         ERR_clear_error();
     } else {
         CHECK(result == 1);
