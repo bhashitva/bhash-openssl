@@ -1448,7 +1448,7 @@ static int start(SSL *ssl) {
     int cipher = ssl->version == TLS1_2_VERSION ? ctx->cipher12 : ctx->cipher;
     int allow12 = !((ctx->group_count && (ctx->group_count != 1 || ctx->groups[0] != BHASH_TLS13_X25519)) ||
          ssl->status_mode || ctx->offline.count || ctx->staples.count || ctx->status_cb ||
-         (ssl->role == SERVER && mode) || (ssl->role == CLIENT && ctx->key));
+         (mode & SSL_VERIFY_POST_HANDSHAKE) || ssl->post_handshake_auth);
     if (ssl->version == TLS1_2_VERSION && !allow12) return 0;
     // An explicit TLS 1.2 floor opts the listener into version negotiation.
     // TLS 1.3-only features keep their existing requirements.
@@ -1501,8 +1501,8 @@ static int start(SSL *ssl) {
     if (ssl->role == SERVER && ssl->version == TLS1_3_VERSION) {
         if (!bhash_tls13_server_enable_post_handshake_auth(ssl->tls)) return 0;
         if (mode & SSL_VERIFY_POST_HANDSHAKE) return set_revocation(ssl);
-        ssl->client_requested = 1;
     }
+    if (ssl->role == SERVER) ssl->client_requested = 1;
     if (!bhash_compat_verify_chain(ssl->tls, (uintptr_t)ctx->store.file, (uintptr_t)ctx->store.directory,
         mode & SSL_VERIFY_FAIL_IF_NO_PEER_CERT, (uintptr_t)verify_peer, (uintptr_t)ssl, ssl->verify.depth,
         (uintptr_t)&ssl->verify_error)) return 0;
