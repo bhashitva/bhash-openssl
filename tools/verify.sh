@@ -14,6 +14,10 @@ cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" -Iinclude tests
     build/quic_tls.o build/linux-syscall.o "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" \
     -pthread -ldl -o build/quic-tls-reference
 cc -std=c17 -Wall -Wextra -Werror -Iinclude tests/dtls12.c build/libbhashopenssl.a -o build/dtls12
+cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/dtls_compat.c \
+    build/libbhashopenssl_compat.a -o build/dtls-compat
+cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" tests/dtls_compat.c \
+    "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o build/dtls-compat-reference
 cc -std=c17 -Wall -Wextra -Werror -Iinclude tests/quic.c build/libbhashopenssl.a -o build/quic
 cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/quic_compat.c \
     build/libbhashopenssl_compat.a -o build/quic-compat

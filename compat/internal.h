@@ -27,6 +27,9 @@ int64_t bhash_compat_negotiate(bhash_tls13 tls, int64_t cipher12, uintptr_t vers
 int64_t bhash_compat_server_identity(bhash_tls13 tls, uintptr_t chain, int64_t count,
     uintptr_t key, int64_t length);
 int64_t bhash_compat_tls_info(bhash_tls13 tls, uintptr_t dest);
+bhash_dtls12 bhash_compat_dtls_start(uintptr_t first, uintptr_t second, uintptr_t third, uintptr_t fourth,
+                                    int64_t server, int64_t cipher, int64_t mtu);
+int64_t bhash_compat_dtls_timer(bhash_dtls12 conn, uintptr_t now);
 int64_t bhash_compat_session_valid(bhash_tls13_session session);
 bhash_tls13 bhash_compat_resume(bhash_tls13_session session, bhash_bio input, bhash_bio output, int64_t options);
 int64_t bhash_compat_enable_tickets(bhash_tls13 tls, uintptr_t callback, uintptr_t context, int64_t limit, int64_t read);
@@ -123,6 +126,21 @@ size_t datagram_space(BIO *bio);
 void datagram_close(BIO *bio);
 int datagram_address_equal(const BIO_ADDR *a, const BIO_ADDR *b);
 int datagram_ip(const BIO_ADDR *addr);
+
+struct dtls_transport {
+    bhash_dtls12 conn;
+    BIO_ADDR *peer, *source;
+    int64_t last;
+    unsigned int mtu;
+    size_t pending;
+    int available, received;
+    unsigned char wire[16384], data[2048];
+};
+void dtls_free(struct dtls_transport *d);
+int dtls_bind(struct dtls_transport *d, BIO *input, BIO *output, int server);
+int64_t dtls_delay(struct dtls_transport *d);
+int dtls_tick(struct dtls_transport *d, BIO *output);
+int dtls_events(struct dtls_transport *d, BIO *input, BIO *output);
 
 struct quic_transport {
     bhash_quic conn;

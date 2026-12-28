@@ -17,6 +17,7 @@ extern "C" {
 
 #define TLS1_2_VERSION 0x0303
 #define TLS1_3_VERSION 0x0304
+#define DTLS1_2_VERSION 0xFEFD
 #define SSL_FILETYPE_PEM X509_FILETYPE_PEM
 #define SSL_FILETYPE_ASN1 X509_FILETYPE_ASN1
 #define SSL_VERIFY_NONE 0
@@ -71,6 +72,15 @@ typedef int (*SSL_CTX_alpn_select_cb_func)(SSL *ssl, const unsigned char **out,
     unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg);
 
 const SSL_METHOD *TLS_method(void);
+struct timeval;
+const SSL_METHOD *DTLS_method(void);
+const SSL_METHOD *DTLS_client_method(void);
+const SSL_METHOD *DTLS_server_method(void);
+int SSL_is_dtls(const SSL *ssl);
+long SSL_set_mtu(SSL *ssl, long mtu);
+size_t DTLS_get_data_mtu(const SSL *ssl);
+int DTLSv1_get_timeout(SSL *ssl, struct timeval *tv);
+int DTLSv1_handle_timeout(SSL *ssl);
 const SSL_METHOD *OSSL_QUIC_client_method(void);
 const SSL_METHOD *OSSL_QUIC_server_method(void);
 #define SSL_ACCEPT_CONNECTION_NO_BLOCK (1UL << 0)

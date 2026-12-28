@@ -448,6 +448,30 @@ memory BIO data or retrying TCP readiness as for TLS 1.3. Use the matching
 
 ## DTLS 1.2 client and server
 
+The English API exposes DTLS 1.2 through `DTLS_method`, `DTLS_client_method`
+and `DTLS_server_method`. Use `DTLS1_2_VERSION` for protocol bounds. This
+profile supports full server-authenticated handshakes with X25519,
+AES-128-GCM and a P-256 or RSA-2048 server certificate. The client verifies
+the chain and a DNS name or IP address. Configure trust and the reference
+identity before starting the handshake.
+
+Attach a connected UDP socket with `SSL_set_fd`, or attach a `BIO_new_dgram`
+BIO using `SSL_set_bio`. For an unconnected client, set the peer with
+`BIO_dgram_set_peer`. A bound server socket accepts one peer and keeps its
+address for that association. `SSL_set_fd` leaves the socket open on
+`SSL_free`. Use `BIO_new_bio_dgram_pair` for an in-memory link.
+
+Call `SSL_connect` or `SSL_accept` to start. On `SSL_ERROR_WANT_READ` or
+`SSL_ERROR_WANT_WRITE`, wait for socket readiness or the deadline from
+`SSL_get_event_timeout`, then call `SSL_handle_events` and retry the operation.
+The socket path uses nonblocking I/O by default. `DTLSv1_get_timeout` and
+`DTLSv1_handle_timeout` also support timer-driven retransmission.
+
+`SSL_set_mtu` accepts UDP payload limits from 256 to 1200 bytes before the
+handshake. The default is 1200. Each `SSL_write` sends one datagram up to
+`DTLS_get_data_mtu` bytes. `SSL_read` takes one datagram and discards any
+portion beyond the destination buffer. See the [English DTLS tests](tests/dtls_compat.c).
+
 The native `bhash_dtls12_*` API uses one association per UDP peer. The
 application owns the socket and routes packets from the same peer to that
 handle. The client validates the server chain and DNS or IP SAN. Both roles
