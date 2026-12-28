@@ -156,10 +156,8 @@ static void recovery_test(int server_sender) {
     assert(count >= 4 && before.pacing_blocks && before.bytes_in_flight <= before.congestion_window);
     assert(before.bytes_in_flight + 1200 > before.congestion_window);
     // Drop the first datagram. Deliver the third before the second and
-    // duplicate it. A disjoint ACK must not retire an unreceived prefix.
+    // duplicate it. The ACK for the rest now crosses the packet threshold.
     assert(feed(receiver, &packets[2]) == 1 && !feed(receiver, &packets[2]));
-    transfer(receiver, sender);
-    assert(recovery(sender).packets_lost[2] == 0);
     assert(feed(receiver, &packets[1]) == 1);
     for (size_t i = 3; i < count; i++) assert(feed(receiver, &packets[i]) == 1);
     assert(bhash_quic_read(receiver, (uintptr_t)output, sizeof(output)) == 0);
@@ -180,6 +178,20 @@ static void recovery_test(int server_sender) {
     }
     assert(used == sizeof(output) && !memcmp(output, input, used));
     assert(!recovery(sender).bytes_in_flight);
+    // A single missing packet below the packet threshold is only lost
+    // after the time threshold. Keep the two send timestamps identical.
+    assert(bhash_quic_timeout(sender, 100) == 0);
+    assert(bhash_quic_write(sender, (uintptr_t)input, 2200) == 2200);
+    assert(next(sender, &packets[0]) && next(sender, &packets[1]));
+    assert(feed(receiver, &packets[1]) == 1);
+    transfer(receiver, sender);
+    bhash_quic_recovery_stats gap = recovery(sender);
+    assert(gap.packets_lost[2] == 1 && gap.bytes_in_flight > 0 && gap.next_timeout_ms > 0);
+    assert(bhash_quic_timeout(sender, gap.next_timeout_ms) == 1);
+    assert(recovery(sender).packets_lost[2] == 2 && !recovery(sender).probes_sent);
+    transfer(sender, receiver);
+    assert(bhash_quic_read(receiver, (uintptr_t)output, 2200) == 2200 && !memcmp(output, input, 2200));
+    transfer(receiver, sender);
     // A lone lost FIN needs a PTO, not a packet-threshold loss declaration.
     assert(bhash_quic_timeout(sender, 100) >= 0 && bhash_quic_finish(sender) == 1);
     assert(next(sender, &packet));
