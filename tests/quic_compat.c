@@ -435,7 +435,13 @@ static void serve(const char *profile, const char *group, const char *suite, con
     SSL *a = accept_peer(listener, expected ? expected : group);
     fprintf(stderr, "Accepting second client\n");
     SSL *b = accept_peer(listener, expected ? expected : group);
-    if (calls != 2) {
+    // OpenSSL invokes the callback for both ClientHellos during a retry.
+    // The Bhash listener selects once after group negotiation.
+    int valid_calls = calls == 2;
+#ifdef BHASH_REFERENCE
+    if (expected && calls == 4) valid_calls = 1;
+#endif
+    if (!valid_calls) {
         fprintf(stderr, "QUIC ALPN selection ran %d times for two connections\n", calls);
         abort();
     }
