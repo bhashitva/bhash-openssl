@@ -108,7 +108,7 @@ struct ssl_st {
     int stream_mode, stream_policy, explicit_streams;
     SSL_SESSION *session, *issued, *lookup;
     uint32_t early_limit, early_sent;
-    int early_write, early_read, early_finished, reused;
+    int early_write, early_read, early_finished, reused, early_limit_set;
     SSL_CTX *ctx, *initial_ctx;
     enum role role;
     struct verification verify;
@@ -1057,6 +1057,7 @@ int SSL_set_max_early_data(SSL *ssl, uint32_t limit) {
     if (!ssl || ssl->tls || (ssl->quic && (ssl->quic->conn || ssl->listening)) ||
         (ssl->quic ? limit && limit != UINT32_MAX : limit > 65536)) return compat_error(BAD_ARGUMENT);
     ssl->early_limit = limit;
+    ssl->early_limit_set = 1;
     return 1;
 }
 
@@ -1908,7 +1909,7 @@ static SSL *new_peer(SSL *listener, const unsigned char *id, size_t length) {
     memcpy(q->initial_id, id, length);
     q->initial_size = length;
     ssl->alpn = listener->alpn;
-    ssl->early_limit = listener->early_limit;
+    if (listener->early_limit_set) ssl->early_limit = listener->early_limit;
     ssl->blocking = listener->blocking;
     ssl->input = listener->input;
     ssl->output = listener->output;
@@ -2084,6 +2085,7 @@ int SSL_get_event_timeout(SSL *ssl, struct timeval *tv, int *infinite) {
 int SSL_handle_events(SSL *ssl) {
     if (!ssl || ssl->failed) return 0;
     if (!ssl->quic) return 1;
+    if (ssl->stream && ssl->parent->role == CLIENT) return SSL_handle_events(ssl->parent);
     SSL *listener = SSL_get0_listener(ssl);
     if (listener) {
         if (!listener_events(listener)) {

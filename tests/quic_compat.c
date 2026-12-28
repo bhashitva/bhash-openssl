@@ -711,7 +711,10 @@ static void replay_test(void) {
     puts("QUIC 0-RTT replay rejected on the same and a second connection");
 }
 
-static void early_data_test(const char *group, const char *suite, int reject) {
+enum early_policy { ACCEPT_EARLY, DISABLE_EARLY, EXPIRE_TICKET };
+
+static void early_data_test(const char *group, const char *suite, enum early_policy policy) {
+    int reject = policy != ACCEPT_EARLY;
     udp_socket fd = udp(), first = udp(), second = udp();
     unsigned short port;
     SSL *listener = loopback_listener(fd, group, suite, &port, 1);
@@ -725,7 +728,8 @@ static void early_data_test(const char *group, const char *suite, int reject) {
     SSL_free(c);
     SSL_free(s);
     closesocket(first);
-    if (reject) assert(SSL_CTX_set_max_early_data(SSL_get_SSL_CTX(listener), 0));
+    if (policy == DISABLE_EARLY) assert(SSL_CTX_set_max_early_data(SSL_get_SSL_CTX(listener), 0));
+    if (policy == EXPIRE_TICKET) SSL_CTX_flush_sessions(SSL_get_SSL_CTX(listener), 0);
 
     c = SSL_new(ctx);
     BIO_ADDR *target = loopback(port);
@@ -758,7 +762,9 @@ static void early_data_test(const char *group, const char *suite, int reject) {
     }
     assert(s && SSL_is_init_finished(c) && SSL_is_init_finished(s));
     assert(SSL_handle_events(c) && SSL_handle_events(listener));
-    assert(SSL_session_reused(c) && SSL_session_reused(s));
+    assert(SSL_session_reused(c) == (policy != EXPIRE_TICKET));
+    assert(SSL_session_reused(s) == (policy != EXPIRE_TICKET));
+    assert(SSL_get_verify_result(c) == X509_V_OK);
     int expected = reject ? SSL_EARLY_DATA_REJECTED : SSL_EARLY_DATA_ACCEPTED;
     assert(SSL_get_early_data_status(c) == expected && SSL_get_early_data_status(s) == expected);
     assert(SSL_read_early_data(s, data, sizeof(data), &count) == SSL_READ_EARLY_DATA_FINISH && !count);
@@ -782,7 +788,8 @@ static void early_data_test(const char *group, const char *suite, int reject) {
     SSL_free(listener);
     closesocket(second);
     closesocket(fd);
-    printf("QUIC 0-RTT %s passed for %s %s\n", reject ? "retransmission" : "acceptance", group, suite);
+    printf("QUIC 0-RTT %s passed for %s %s\n", policy == EXPIRE_TICKET ? "full handshake fallback" :
+           reject ? "retransmission" : "acceptance", group, suite);
 }
 
 static void resumption_test(const char *group, const char *suite) {
@@ -1071,10 +1078,11 @@ int main(int argc, char **argv) {
         credit_test(UNIDIRECTIONAL);
         credit_test(DEFAULT_UNIDIRECTIONAL);
         replay_test();
-        early_data_test("X25519", "TLS_AES_128_GCM_SHA256", 0);
-        early_data_test("X25519", "TLS_AES_128_GCM_SHA256", 1);
-        early_data_test("MLKEM768", "TLS_AES_256_GCM_SHA384", 0);
-        early_data_test("X25519MLKEM768", "TLS_CHACHA20_POLY1305_SHA256", 1);
+        early_data_test("X25519", "TLS_AES_128_GCM_SHA256", ACCEPT_EARLY);
+        early_data_test("X25519", "TLS_AES_128_GCM_SHA256", DISABLE_EARLY);
+        early_data_test("X25519", "TLS_AES_128_GCM_SHA256", EXPIRE_TICKET);
+        early_data_test("MLKEM768", "TLS_AES_256_GCM_SHA384", ACCEPT_EARLY);
+        early_data_test("X25519MLKEM768", "TLS_CHACHA20_POLY1305_SHA256", DISABLE_EARLY);
         resumption_test("X25519", "TLS_AES_128_GCM_SHA256");
         resumption_test("MLKEM768", "TLS_AES_256_GCM_SHA384");
         resumption_test("X25519MLKEM768", "TLS_CHACHA20_POLY1305_SHA256");
