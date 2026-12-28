@@ -670,7 +670,15 @@ trap 'rm -rf -- "$stage"' EXIT
     cat tls-range-port
 
     for profile in ec rsa ec256 rsa256 ecchacha rsachacha \
-        mtls-ec mtls-rsa mtls-ec256 mtls-rsa256 mtls-ecchacha mtls-rsachacha; do
+        mtls-ec mtls-rsa mtls-ec256 mtls-rsa256 mtls-ecchacha mtls-rsachacha \
+        ec-p256 rsa-p256 ec256-p256 rsa256-p256 ecchacha-p256 rsachacha-p256 mtls-ec-p256 mtls-rsa-p256; do
+        group=X25519
+        peer_groups=X25519:P-256
+        if [[ $profile == *-p256 ]]; then
+            group=P-256
+            peer_groups=P-256
+            profile=${profile%-p256}
+        fi
         driver=tls12
         key_profile=$profile
         request=()
@@ -695,7 +703,7 @@ trap 'rm -rf -- "$stage"' EXIT
         fi
         if [[ $profile == *256 ]]; then suite=${suite/AES128-GCM-SHA256/AES256-GCM-SHA384}; fi
         if [[ $profile == *chacha ]]; then suite=${suite/AES128-GCM-SHA256/CHACHA20-POLY1305}; fi
-        options=(-tls1_2 -cipher "$suite" -groups X25519:P-256 -alpn http/1.1)
+        options=(-tls1_2 -cipher "$suite" -groups "$peer_groups" -alpn http/1.1)
         port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 \
             "${options[@]}" "${identity[@]}" "${request[@]}" >tls12-server.log 2>&1 &
@@ -704,10 +712,10 @@ trap 'rm -rf -- "$stage"' EXIT
             if grep -q ACCEPT tls12-server.log; then break; fi
             sleep .05
         done
-        timeout 20 "$compat" "$port" "$driver" "$key_profile"
+        timeout 20 "$compat" "$port" "$driver" "$key_profile" "$group"
         wait "$listener"
-        port_file="tls12-$profile-port"
-        timeout 20 "$compat" 0 "$driver" "$key_profile" >"$port_file" &
+        port_file="tls12-$group-$profile-port"
+        timeout 20 "$compat" 0 "$driver" "$key_profile" "$group" >"$port_file" &
         listener=$!
         for ((i=0; i<100; i++)); do
             if [[ -s "$port_file" ]]; then break; fi
@@ -727,17 +735,17 @@ trap 'rm -rf -- "$stage"' EXIT
             if [[ $resumption == session ]]; then ticket_options=(-no_ticket); fi
             port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
             timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 3 "${ticket_options[@]}" \
-                "${options[@]}" "${identity[@]}" >"tls12-$resumption-$profile.log" 2>&1 &
+                "${options[@]}" "${identity[@]}" >"tls12-$resumption-$group-$profile.log" 2>&1 &
             listener=$!
             for ((i=0; i<100; i++)); do
-                if grep -q ACCEPT "tls12-$resumption-$profile.log"; then break; fi
+                if grep -q ACCEPT "tls12-$resumption-$group-$profile.log"; then break; fi
                 sleep .05
             done
-            timeout 20 "$compat" "$port" "tls12-$resumption" "$profile"
+            timeout 20 "$compat" "$port" "tls12-$resumption" "$profile" "$group"
             wait "$listener"
 
-            port_file="tls12-$resumption-$profile-port"
-            timeout 30 "$compat" 0 "tls12-$resumption" "$profile" >"$port_file" &
+            port_file="tls12-$resumption-$group-$profile-port"
+            timeout 30 "$compat" 0 "tls12-$resumption" "$profile" "$group" >"$port_file" &
             listener=$!
             for ((i=0; i<100; i++)); do
                 if [[ -s "$port_file" ]]; then break; fi
@@ -745,10 +753,10 @@ trap 'rm -rf -- "$stage"' EXIT
             done
             port=$(head -1 "$port_file")
             for round in 0 1 2; do
-                session_args=(-sess_out "tls12-$resumption-$profile.session")
+                session_args=(-sess_out "tls12-$resumption-$group-$profile.session")
                 expected=New
                 if (( round > 0 )); then
-                    session_args=(-sess_in "tls12-$resumption-$profile.session")
+                    session_args=(-sess_in "tls12-$resumption-$group-$profile.session")
                     expected=Reused
                 fi
                 timeout 10 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" "${ticket_options[@]}" \
@@ -761,7 +769,7 @@ trap 'rm -rf -- "$stage"' EXIT
             cat "$port_file"
         done
 
-        if [[ $profile == *256 || $profile == *chacha ]]; then continue; fi
+        if [[ $group == P-256 || $profile == *256 || $profile == *chacha ]]; then continue; fi
         options=(-dtls1_2 -cipher "$suite" -groups X25519:P-256 -quiet -ign_eof -mtu 1200)
         port=$(python3 -c 'import socket; s=socket.socket(type=socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         printf 'openssl-dtls\n' >&9

@@ -1315,18 +1315,25 @@ static void paired_io_test(int suite, int truncate) {
     SSL_free(server);
 }
 
-static void network12(int port, int suite) {
+static void check_group12(SSL *ssl, const char *group) {
+    const char *name = SSL_get0_group_name(ssl);
+    CHECK(name && !strcmp(name, group));
+}
+
+static void network12(int port, int suite, const char *group) {
     int rsa = suite & 1;
     int listener = open_loopback(port);
     int fd = port ? listener : accept_loopback(listener);
     SSL *ssl = endpoint12(!port, suite, rsa ? alternate : host);
+    if (!strcmp(group, "P-256")) CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(ssl), group));
     const char *fingerprint = rsa ? "compat-site.sha256" : "compat.sha256";
     exchange(ssl, fd, !port, "http/1.1", port ? fingerprint : NULL);
     CHECK(SSL_version(ssl) == TLS1_2_VERSION && !strcmp(SSL_get_cipher_name(ssl), suites12[suite]));
+    check_group12(ssl, group);
     SSL_free(ssl);
     close_loopback(fd);
     if (!port) close_loopback(listener);
-    printf("TLS 1.2 %s with OpenSSL %s passed\n", port ? "client" : "server", suites12[suite]);
+    printf("TLS 1.2 %s %s with OpenSSL %s passed\n", group, port ? "client" : "server", suites12[suite]);
 }
 
 #ifdef BHASH_OPENSSL_SSL_H
@@ -1383,16 +1390,18 @@ static SSL *mtls12_endpoint(int server, enum authentication auth, int suite, int
     return ssl;
 }
 
-static void mtls12_network(int port, const char *profile) {
+static void mtls12_network(int port, const char *profile, const char *group) {
     int suite = tls12_profile(profile);
     int rsa = suite & 1;
     SSL *ssl = mtls12_endpoint(!port, REQUIRED, suite, 0);
+    if (!strcmp(group, "P-256")) CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(ssl), group));
     watch_chain(ssl, -1);
     int listener = open_loopback(port);
     int fd = port ? listener : accept_loopback(listener);
     const char *fingerprint = port ? "compat.sha256" : rsa ? "compat-rsa-client.sha256" : "compat-client.sha256";
     exchange(ssl, fd, !port, "http/1.1", fingerprint);
     CHECK(SSL_version(ssl) == TLS1_2_VERSION && !strcmp(SSL_get_cipher_name(ssl), suites12[suite & ~1]));
+    check_group12(ssl, group);
 #ifdef _WIN32
     check_chain(ssl, !port, port != 0);
 #else
@@ -1401,8 +1410,8 @@ static void mtls12_network(int port, const char *profile) {
     SSL_free(ssl);
     close_loopback(fd);
     if (!port) close_loopback(listener);
-    printf("TLS 1.2 mTLS %s with OpenSSL %s and %s client certificate passed\n",
-           port ? "client" : "server", suites12[suite & ~1], rsa ? "RSA" : "P-256");
+    printf("TLS 1.2 %s mTLS %s with OpenSSL %s and %s client certificate passed\n",
+           group, port ? "client" : "server", suites12[suite & ~1], rsa ? "RSA" : "P-256");
 }
 
 static void mtls12_memory(enum authentication auth, int identity, int range, int reject, int untrusted) {
@@ -1480,11 +1489,60 @@ static SSL_CTX *range_context(void) {
     SSL_CTX *ctx = make_context(1, SERVER_ONLY, NULL);
     CHECK(SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION));
     CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    CHECK(SSL_CTX_set1_groups_list(ctx, "P-256:X25519"));
     CHECK(SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:"
                                        "ECDHE-ECDSA-CHACHA20-POLY1305"));
     CHECK(!SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-AES128-GCM-SHA256:TLS_AES_256_GCM_SHA384"));
     ERR_clear_error();
     return ctx;
+}
+
+static void tls12_group_pair(const char *client_groups, const char *server_groups, const char *expected) {
+    SSL *client = endpoint12(0, 1, alternate);
+    SSL *server = endpoint12(1, 1, NULL);
+    CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(client), client_groups));
+    CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(server), server_groups));
+    BIO *a = NULL, *b = NULL;
+    CHECK(BIO_new_bio_pair(&a, 4096, &b, 4096));
+    SSL_set_bio(client, a, a);
+    SSL_set_bio(server, b, b);
+    if (expected) {
+        connect_endpoints(client, server);
+        check_group12(client, expected);
+        check_group12(server, expected);
+    } else {
+        CHECK(wants_io(client, SSL_connect(client)));
+        int result = SSL_accept(server);
+        CHECK(result < 0 && SSL_get_error(server, result) == SSL_ERROR_SSL);
+        CHECK(!SSL_get0_group_name(server) && !SSL_is_init_finished(server));
+        ERR_clear_error();
+    }
+    SSL_free(client);
+    SSL_free(server);
+}
+
+static void tls12_bad_point(int compressed) {
+    SSL *client = endpoint12(0, 0, host);
+    SSL *server = endpoint12(1, 0, NULL);
+    CHECK(SSL_CTX_set1_groups_list(SSL_get_SSL_CTX(client), "P-256"));
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    CHECK(wants_io(client, SSL_connect(client)));
+    copy_wire(client, server);
+    CHECK(wants_io(server, SSL_accept(server)));
+    copy_wire(server, client);
+    CHECK(wants_io(client, SSL_connect(client)));
+    unsigned char record[75];
+    CHECK(BIO_read(SSL_get_wbio(client), record, sizeof(record)) == sizeof(record));
+    CHECK(!memcmp(record, "\x16\x03\x03\x00\x46\x10\x00\x00\x42\x41\x04", 11));
+    if (compressed) record[10] = 2;
+    else memset(record + 11, 0, 64);
+    CHECK(BIO_write(SSL_get_rbio(server), record, sizeof(record)) == sizeof(record));
+    int result = SSL_accept(server);
+    CHECK(result < 0 && SSL_get_error(server, result) == SSL_ERROR_SSL && !SSL_is_init_finished(server));
+    ERR_clear_error();
+    SSL_free(client);
+    SSL_free(server);
 }
 
 static void range_network(void) {
@@ -1498,7 +1556,10 @@ static void range_network(void) {
         CHECK(ssl);
         exchange(ssl, fd, 1, versions[i] ? "http/1.1" : NULL, NULL);
         CHECK(SSL_version(ssl) == versions[i]);
-        if (versions[i] == TLS1_2_VERSION) CHECK(!strcmp(SSL_get_cipher_name(ssl), suites12[4]));
+        if (versions[i] == TLS1_2_VERSION) {
+            CHECK(!strcmp(SSL_get_cipher_name(ssl), suites12[4]));
+            check_group12(ssl, "P-256");
+        }
         if (versions[i]) {
             const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
             CHECK(name && !strcmp(name, host));
@@ -1508,7 +1569,7 @@ static void range_network(void) {
     }
     close_loopback(listener);
     SSL_CTX_free(ctx);
-    puts("TLS version range on one listener passed with OpenSSL TLS 1.2 ChaCha20-Poly1305, incompatible, TLS 1.3 and dual-version clients");
+    puts("TLS version range on one listener passed with OpenSSL TLS 1.2 P-256 ChaCha20-Poly1305, incompatible, TLS 1.3 and dual-version clients");
 }
 
 static void fragmented_hello(int version) {
@@ -1638,7 +1699,7 @@ static void group_list_checks(void) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     CHECK(ctx && SSL_CTX_set1_groups_list(ctx, "*MLKEM512:*X25519/MLKEM768"));
     const char *invalid[] = {"", ":", "X25519:", ":X25519", "X25519::MLKEM512",
-        "X25519:X25519", "MLKEM512:unknown", "*X25519:*MLKEM512:*MLKEM768:*MLKEM1024:*X25519MLKEM768",
+        "X25519:X25519", "P-256:secp256r1", "MLKEM512:unknown", "*X25519:*MLKEM512:*MLKEM768:*MLKEM1024:*X25519MLKEM768",
         "X25519/", "/X25519", "MLKEM512//X25519", "X25519:/MLKEM512", "*", "MLKEM"};
     for (size_t i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
         CHECK(!SSL_CTX_set1_groups_list(ctx, invalid[i]));
@@ -1899,10 +1960,12 @@ static void check_session12(SSL *ssl, int resumed, int tickets) {
     CHECK(length == 8 && !memcmp(protocol, "http/1.1", length));
 }
 
-static void session12_network(int port, int suite, int tickets) {
+static void session12_network(int port, int suite, int tickets, const char *group) {
     int rsa = suite & 1;
     int server = !port;
     SSL_CTX *ctx = session12_context(server, suite, server && rsa);
+    if (!strcmp(group, "P-256"))
+        CHECK(SSL_CTX_set1_groups_list(ctx, server && rsa ? "P-256:X25519" : group));
     if (!tickets) CHECK(SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET) & SSL_OP_NO_TICKET);
     int listener = server ? open_loopback(0) : -1;
     SSL_SESSION *session = NULL;
@@ -1913,6 +1976,7 @@ static void session12_network(int port, int suite, int tickets) {
         const char *fingerprint = rsa ? "compat-site.sha256" : "compat.sha256";
         exchange(ssl, fd, server, "http/1.1", server ? NULL : fingerprint);
         check_session12(ssl, round != 0, tickets);
+        check_group12(ssl, group);
         CHECK(!strcmp(SSL_get_cipher_name(ssl), suites12[suite]));
         if (server && tickets) CHECK(SSL_CTX_sess_number(ctx) == 0);
         if (!server && !round) session = SSL_get1_session(ssl);
@@ -1923,8 +1987,8 @@ static void session12_network(int port, int suite, int tickets) {
     SSL_SESSION_free(session);
     if (server) close_loopback(listener);
     SSL_CTX_free(ctx);
-    printf("TLS 1.2 %s %s with OpenSSL passed full and two resumed %s handshakes\n",
-           tickets ? "ticket" : "session ID", server ? "server" : "client", suites12[suite]);
+    printf("TLS 1.2 %s %s %s with OpenSSL passed full and two resumed %s handshakes\n",
+           group, tickets ? "ticket" : "session ID", server ? "server" : "client", suites12[suite]);
 }
 
 static int session12_events;
@@ -2407,6 +2471,13 @@ int main(int argc, char **argv) {
         void kem_native_test(void);
         void mldsa_native_test(void);
         tls12_native_test();
+        tls12_group_pair("X25519:P-256", "P-256:X25519", "P-256");
+        tls12_group_pair("P-256:X25519", "X25519", "X25519");
+        tls12_group_pair("secp256r1", "prime256v1", "P-256");
+        tls12_group_pair("X25519", "P-256", NULL);
+        tls12_bad_point(0);
+        tls12_bad_point(1);
+        puts("TLS 1.2 P-256 group order, fallback, disjoint lists and invalid points passed");
         chacha12_records(0);
         chacha12_records(1);
         puts("TLS 1.2 ChaCha20-Poly1305 record size, tag and replay checks passed");
@@ -2471,13 +2542,14 @@ int main(int argc, char **argv) {
         memory_test(REQUIRED, 1, DEPTH_EXCEEDED);
         sni_memory_test();
         puts("OpenSSL compatibility memory mTLS, optional authentication and rejection tests passed");
-    } else if (argc == 4 && !strcmp(argv[2], "tls12")) {
-        network12(atoi(argv[1]), tls12_profile(argv[3]));
+    } else if ((argc == 4 || argc == 5) && !strcmp(argv[2], "tls12")) {
+        network12(atoi(argv[1]), tls12_profile(argv[3]), argc == 5 ? argv[4] : "X25519");
 #ifdef BHASH_OPENSSL_SSL_H
-    } else if (argc == 4 && (!strcmp(argv[2], "tls12-session") || !strcmp(argv[2], "tls12-ticket"))) {
-        session12_network(atoi(argv[1]), tls12_profile(argv[3]), !strcmp(argv[2], "tls12-ticket"));
-    } else if (argc == 4 && !strcmp(argv[2], "tls12-mtls")) {
-        mtls12_network(atoi(argv[1]), argv[3]);
+    } else if ((argc == 4 || argc == 5) && (!strcmp(argv[2], "tls12-session") || !strcmp(argv[2], "tls12-ticket"))) {
+        session12_network(atoi(argv[1]), tls12_profile(argv[3]), !strcmp(argv[2], "tls12-ticket"),
+                          argc == 5 ? argv[4] : "X25519");
+    } else if ((argc == 4 || argc == 5) && !strcmp(argv[2], "tls12-mtls")) {
+        mtls12_network(atoi(argv[1]), argv[3], argc == 5 ? argv[4] : "X25519");
     } else if (argc == 3 && !strcmp(argv[2], "range")) {
         range_network();
     } else if ((argc == 4 || argc == 5) && !strncmp(argv[2], "ssl-early-", 10)) {

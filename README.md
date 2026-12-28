@@ -358,8 +358,16 @@ if (!SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) ||
     return 0;
 ```
 
-The TLS 1.2 profile requires X25519, extended master secrets and secure
-renegotiation signaling. The English API enables all six suites by default.
+The English TLS 1.2 API supports X25519 and P-256 key exchange. The server
+selects the first group on its list that the client offers. The default
+order is X25519 then P-256. Use `SSL_CTX_set1_groups_list(ctx, "P-256:X25519")`
+to prefer P-256, or `"P-256"` to require it on a TLS 1.2-only endpoint.
+`SSL_get0_group_name` reports the selected group, including after resumption.
+The exchange group is independent of the server's certificate type.
+Native TLS 1.2 and DTLS 1.2 use X25519.
+
+TLS 1.2 requires extended master secrets and secure renegotiation signaling.
+The English API enables all six suites by default.
 For each server certificate type, it prefers AES-128-GCM with SHA-256,
 then AES-256-GCM with SHA-384, then ChaCha20-Poly1305 with SHA-256.
 Use `SSL_CTX_set_cipher_list` to restrict TLS 1.2 to a colon-separated
@@ -408,7 +416,8 @@ context, hostname, SNI and ALPN. Release the reference with
 `SSL_SESSION_free` when finished. `SSL_session_reused` distinguishes an
 abbreviated handshake from a full handshake after a cache miss.
 
-TLS 1.2 tickets and IDs can be reused for up to five minutes, bounded by
+TLS 1.2 tickets and IDs retain the negotiated cipher and group. They can be
+reused for up to five minutes, bounded by
 certificate validity and the peer's ticket lifetime hint. Cached IDs also
 expire on eviction. The server checks the selected cipher,
 identity, SNI and ALPN. Mutual authentication, explicit revocation checks,

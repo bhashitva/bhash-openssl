@@ -62,7 +62,8 @@ struct ssl_ctx_st {
     unsigned int trust_generation;
     const SSL_METHOD *method;
     int cipher, cipher12, minimum, maximum;
-    uint16_t groups[7];
+    uint16_t groups[7], groups12[2];
+    int group12_count;
     int group_count, share_mask, tuple_ends;
     struct verification verify;
     X509_VERIFY_PARAM param;
@@ -177,6 +178,9 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) {
     atomic_init(&ctx->cached, 0);
     ctx->method = method;
     ctx->cipher12 = (1 << TLS12_COUNT) - 1;
+    ctx->groups12[0] = BHASH_TLS13_X25519;
+    ctx->groups12[1] = 0x0017;
+    ctx->group12_count = 2;
     // Preserve the original QUIC client profile unless the caller opts
     // into a different suite or the TLS 1.3 suite list.
     if (method == &quic_client) ctx->cipher = suites[0].id;
@@ -286,6 +290,7 @@ static const struct {
     uint16_t id;
 } tls_groups[] = {
     {"X25519", BHASH_TLS13_X25519},
+    {"P-256", 0x0017},
     {"MLKEM512", BHASH_TLS13_MLKEM512},
     {"MLKEM768", BHASH_TLS13_MLKEM768},
     {"MLKEM1024", BHASH_TLS13_MLKEM1024},
@@ -312,6 +317,8 @@ int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
                 break;
             }
         }
+        if ((length == 9 && !memcmp(groups, "secp256r1", length)) ||
+            (length == 10 && !memcmp(groups, "prime256v1", length))) id = 0x0017;
         if (!id || count >= (int)(sizeof(ids) / sizeof(ids[0]))) return compat_error(BAD_CONFIGURATION);
         for (int i = 0; i < count; i++)
             if (ids[i] == id) return compat_error(BAD_CONFIGURATION);
@@ -320,17 +327,32 @@ int SSL_CTX_set1_groups_list(SSL_CTX *ctx, const char *groups) {
         if (groups[length] == '/') tuple_ends |= 1 << (count - 1);
         groups += length + 1;
     }
-    memcpy(ctx->groups, ids, count * sizeof(ids[0]));
-    ctx->group_count = count;
-    ctx->share_mask = share_mask ? share_mask : 1;
-    ctx->tuple_ends = tuple_ends;
+    // Filter the ordered list by protocol. P-256 is a TLS 1.2 group here.
+    uint16_t classical[2];
+    int n12 = 0, n13 = 0, mask13 = 0, ends13 = 0;
+    for (int i = 0; i < count; ++i) {
+        if (ids[i] == BHASH_TLS13_X25519 || ids[i] == 0x0017) classical[n12++] = ids[i];
+        if (ids[i] == 0x0017) {
+            if (ctx->method->quic) return compat_error(BAD_CONFIGURATION);
+            continue;
+        }
+        if (share_mask & (1 << i)) mask13 |= 1 << n13;
+        if (tuple_ends & (1 << i)) ends13 |= 1 << n13;
+        ids[n13++] = ids[i];
+    }
+    memcpy(ctx->groups12, classical, n12 * sizeof(*classical));
+    ctx->group12_count = n12;
+    memcpy(ctx->groups, ids, n13 * sizeof(*ids));
+    ctx->group_count = n13;
+    ctx->share_mask = mask13 ? mask13 : 1;
+    ctx->tuple_ends = ends13;
     return 1;
 }
 
 const char *SSL_get0_group_name(SSL *ssl) {
     if (!ssl || !ssl->cipher || ssl->failed) return NULL;
     int64_t id = ssl->quic ? bhash_quic_get_group(ssl->quic->conn) :
-        ssl->version == TLS1_2_VERSION ? BHASH_TLS13_X25519 : bhash_tls13_get_group(ssl->tls);
+        bhash_tls13_get_group(ssl->tls);
     for (size_t i = 0; i < sizeof(tls_groups) / sizeof(tls_groups[0]); i++)
         if (tls_groups[i].id == id) return tls_groups[i].name;
     return NULL;
@@ -1341,8 +1363,7 @@ static void publish_session(SSL *ssl, SSL_SESSION *session) {
     if (ssl->quic) {
         session->group = (uint16_t)bhash_quic_get_group(ssl->quic->conn);
         bhash_compat_quic_transport(ssl->quic->conn, (uintptr_t)session->transport);
-    } else if (session->version == TLS1_2_VERSION) session->group = BHASH_TLS13_X25519;
-    else session->group = (uint16_t)bhash_tls13_get_group(ssl->tls);
+    } else session->group = (uint16_t)bhash_tls13_get_group(ssl->tls);
     session->cipher = ssl->cipher->id;
     session->selected_size = ssl->selected_size;
     memcpy(session->selected, ssl->selected, ssl->selected_size);
@@ -1535,8 +1556,12 @@ static int claim_session(SSL *ssl) {
         strcmp(session->param.host, ssl->param.host) || session->param.flags != ssl->param.flags ||
         strcmp(session->sni, ssl->sni ? ssl->sni : "") ||
         session->verify.mode != ssl->verify.mode || session->verify.depth != ssl->verify.depth) return 0;
-    if (ssl->version == TLS1_2_VERSION)
-        return !(session->ticket_size && (ssl->options & SSL_OP_NO_TICKET)) && SSL_SESSION_is_resumable(session);
+    if (ssl->version == TLS1_2_VERSION) {
+        if ((session->ticket_size && (ssl->options & SSL_OP_NO_TICKET)) || !SSL_SESSION_is_resumable(session)) return 0;
+        for (int i = 0; i < ctx->group12_count; ++i)
+            if (ctx->groups12[i] == session->group) return 1;
+        return 0;
+    }
     int allowed = !ctx->group_count && session->group == BHASH_TLS13_X25519;
     for (int i = 0; i < ctx->group_count; i++)
         if (ctx->groups[i] == session->group) allowed = 1;
@@ -1580,7 +1605,9 @@ static int enable_tickets(SSL *ssl) {
 
 static int64_t step(SSL *ssl) {
     if (ssl->negotiate) {
-        int64_t result = bhash_compat_negotiate(ssl->tls, ssl->range_cipher12, (uintptr_t)&ssl->version);
+        SSL_CTX *ctx = ssl->initial_ctx;
+        int64_t result = bhash_compat_negotiate(ssl->tls, ssl->range_cipher12, (uintptr_t)&ssl->version,
+                                                (uintptr_t)ctx->groups12, ctx->group12_count);
         if (result != 1) return result;
         ssl->negotiate = 0;
     }
@@ -1609,9 +1636,11 @@ static int start(SSL *ssl) {
     if (ctx->maximum && ctx->minimum > ctx->maximum) return 0;
     ssl->version = ctx->maximum == TLS1_2_VERSION ? TLS1_2_VERSION : TLS1_3_VERSION;
     int cipher = ssl->version == TLS1_2_VERSION ? ctx->cipher12 : ctx->cipher;
-    int allow12 = !((ctx->group_count && (ctx->group_count != 1 || ctx->groups[0] != BHASH_TLS13_X25519)) ||
-         (mode & SSL_VERIFY_POST_HANDSHAKE) || ssl->post_handshake_auth);
+    int allow12 = ctx->group12_count && !(mode & SSL_VERIFY_POST_HANDSHAKE) && !ssl->post_handshake_auth;
     if (ssl->version == TLS1_2_VERSION && !allow12) return 0;
+    if (ssl->version == TLS1_3_VERSION && !ctx->group_count && ctx->group12_count == 1) return 0;
+    const uint16_t *groups = ssl->version == TLS1_2_VERSION ? ctx->groups12 : ctx->groups;
+    int group_count = ssl->version == TLS1_2_VERSION ? ctx->group12_count : ctx->group_count;
     // An explicit TLS 1.2 floor opts the listener into version negotiation.
     // TLS 1.3-only features keep their existing requirements.
     ssl->negotiate = ssl->role == SERVER && !ssl->early_read && allow12 &&
@@ -1640,7 +1669,7 @@ static int start(SSL *ssl) {
             param->flags & X509_CHECK_FLAG_NO_WILDCARDS,
             (uintptr_t)param->peername, (uintptr_t)&ssl->verify_error, (uintptr_t)ssl->status_mode,
             (uintptr_t)ssl->version, (uintptr_t)ctx->share_mask,
-            (uintptr_t)ctx->groups, (uintptr_t)ctx->group_count,
+            (uintptr_t)groups, (uintptr_t)group_count,
             ssl->version == TLS1_3_VERSION && ssl->post_handshake_auth
         };
         uintptr_t presentation[] = {
@@ -1666,7 +1695,7 @@ static int start(SSL *ssl) {
         if (!ctx->servername && (!ctx->key || !ctx->count)) return 0;
         ssl->tls = bhash_compat_server(ssl->input->native, ssl->output->native, cipher,
             (uintptr_t)select_site, (uintptr_t)select_alpn, (uintptr_t)ssl, ssl->version,
-            (uintptr_t)ctx->groups, ctx->group_count, ctx->tuple_ends);
+            (uintptr_t)groups, group_count, ctx->tuple_ends);
         if (ssl->tls && ssl->version == TLS1_3_VERSION && !enable_tickets(ssl)) return 0;
     }
     if (!ssl->tls) return 0;
