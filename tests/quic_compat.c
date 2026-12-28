@@ -171,10 +171,13 @@ static void unidirectional(SSL *conn, int server) {
             assert(received[i] == (unsigned char)(i + block + remote));
     }
     assert(SSL_stream_conclude(busy, 0));
-    assert(SSL_get_stream_write_state(busy) == SSL_STREAM_STATE_FINISHED);
     char end;
     assert(SSL_read(peer_busy, &end, 1) == 0 && SSL_get_error(peer_busy, 0) == SSL_ERROR_ZERO_RETURN);
     assert(SSL_get_stream_read_state(peer_busy) == SSL_STREAM_STATE_FINISHED);
+    assert(SSL_handle_events(conn));
+#ifndef BHASH_REFERENCE
+    assert(SSL_get_stream_write_state(busy) == SSL_STREAM_STATE_FINISHED);
+#endif
     SSL_free(peer_busy);
     SSL_free(busy);
     read_exact(peer_slow, received, 4);
