@@ -87,6 +87,24 @@ initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
 
+### AES-GCM with EVP
+
+Use `EVP_CIPHER_CTX_new` with `EVP_aes_128_gcm`, `EVP_aes_192_gcm` or
+`EVP_aes_256_gcm`. Initialize with `EVP_EncryptInit_ex` or `EVP_DecryptInit_ex`.
+The default IV length is 12 bytes. For a different length (1–128 bytes),
+select the cipher first, set `EVP_CTRL_GCM_SET_IVLEN`, then supply the key
+and IV. The `_ex2` functions also accept the `ivlen` parameter. Use a unique
+IV for each encryption with a given key.
+
+Pass associated data to the update function with a NULL output before
+processing the payload. Each payload update produces one byte per input byte
+and supports in-place operation. Retrieve the tag with `EVP_CTRL_GCM_GET_TAG`
+after encryption finishes. Set it with `EVP_CTRL_GCM_SET_TAG` before
+`EVP_DecryptFinal_ex`. The `tag` parameter also supports these operations.
+Use the full 16-byte tag when possible. **Treat decrypted bytes as untrusted
+until finalization succeeds.** Discard them on failure. Reset or free the
+context when done. See the [OpenSSL interoperability fixture](tests/evp_aes_gcm.c).
+
 ### Standalone ML-KEM
 
 Generate a key pair with `EVP_PKEY_Q_keygen(NULL, NULL, "ML-KEM-512")` or use
