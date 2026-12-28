@@ -487,12 +487,13 @@ static void sockets(void) {
     closesocket(sender);
 }
 
-static SSL *client(const char *host, const char *group) {
+static SSL *client(const char *host, const char *group, const char *suite) {
     static const unsigned char alpn[] = "\x0a" "bhash-test";
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_client_method());
     assert(ctx && SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
     assert(SSL_CTX_set1_groups_list(ctx, group));
+    if (suite) assert(SSL_CTX_set_ciphersuites(ctx, suite));
     assert(!SSL_CTX_set_alpn_protos(ctx, alpn, sizeof(alpn) - 1));
     SSL *ssl = SSL_new(ctx);
     SSL_CTX_free(ctx);
@@ -529,8 +530,9 @@ static void default_uni_test(SSL *client_ssl, SSL *server_ssl) {
 
 enum stream_case { BIDIRECTIONAL, UNIDIRECTIONAL, DEFAULT_UNIDIRECTIONAL };
 
-static SSL *connect_loopback(SSL *listener, udp_socket fd, unsigned short port, SSL **client_ssl) {
-    SSL *c = client("server.example.test", "X25519");
+static SSL *connect_loopback(SSL *listener, udp_socket fd, unsigned short port, SSL **client_ssl,
+                             const char *groups, const char *suite) {
+    SSL *c = client("server.example.test", groups, suite);
     BIO_ADDR *target = loopback(port);
     assert(SSL_set_fd(c, (int)fd) && SSL_set1_initial_peer_addr(c, target));
     BIO_ADDR_free(target);
@@ -555,7 +557,7 @@ static SSL *connect_loopback(SSL *listener, udp_socket fd, unsigned short port, 
 static void shared_deadline(SSL *listener, SSL *sender, unsigned short port) {
     udp_socket fd = udp();
     SSL *peer;
-    SSL *idle = connect_loopback(listener, fd, port, &peer);
+    SSL *idle = connect_loopback(listener, fd, port, &peer, "X25519", NULL);
     struct timeval tv;
     int infinite;
     assert(SSL_get_event_timeout(idle, &tv, &infinite) && infinite);
@@ -572,16 +574,17 @@ static void shared_deadline(SSL *listener, SSL *sender, unsigned short port) {
     puts("QUIC shared listener deadline passed");
 }
 
-static void credit_test(enum stream_case mode) {
-    int uni = mode == UNIDIRECTIONAL;
+static SSL *loopback_listener(udp_socket fd, const char *group, const char *suite, unsigned short *port) {
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_server_method());
     assert(ctx && SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
     assert(SSL_CTX_use_PrivateKey_file(ctx, "compat-key.pem", SSL_FILETYPE_PEM));
+    if (group) assert(SSL_CTX_set1_groups_list(ctx, group));
+    if (suite) assert(SSL_CTX_set_ciphersuites(ctx, suite));
     static const unsigned char alpn[] = "\x0a" "bhash-test";
     assert(!SSL_CTX_set_alpn_protos(ctx, alpn, sizeof(alpn) - 1));
     SSL *listener = SSL_new_listener(ctx, 0);
     SSL_CTX_free(ctx);
-    udp_socket fd = udp(), peer = udp();
+
     struct sockaddr_in address = {0};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -589,9 +592,43 @@ static void credit_test(enum stream_case mode) {
     socklen_t length = sizeof(address);
     assert(!getsockname(fd, (struct sockaddr *)&address, &length));
     assert(SSL_set_fd(listener, (int)fd) && SSL_set_blocking_mode(listener, 0) && SSL_listen(listener));
+    *port = ntohs(address.sin_port);
+    return listener;
+}
+
+static void negotiation_test(const char *client_groups, const char *server_groups, const char *suite, const char *expected) {
+    udp_socket fd = udp(), peer = udp();
+    unsigned short port;
+    SSL *listener = loopback_listener(fd, server_groups, suite, &port);
+    SSL *client_ssl;
+    fprintf(stderr, "QUIC loopback %s %s %s\n", client_groups, server_groups, suite);
+    SSL *server_ssl = connect_loopback(listener, peer, port, &client_ssl, client_groups, suite);
+    check_negotiation(client_ssl, expected, suite);
+    check_negotiation(server_ssl, expected, suite);
+    assert(SSL_set_default_stream_mode(client_ssl, SSL_DEFAULT_STREAM_MODE_AUTO_BIDI));
+    assert(SSL_set_default_stream_mode(server_ssl, SSL_DEFAULT_STREAM_MODE_AUTO_BIDI));
+    assert(SSL_write(client_ssl, "client", 6) == 6);
+    assert(SSL_handle_events(listener));
+    char data[6];
+    assert(SSL_read(server_ssl, data, 6) == 6 && !memcmp(data, "client", 6));
+    assert(SSL_write(server_ssl, "server", 6) == 6);
+    assert(SSL_handle_events(client_ssl));
+    assert(SSL_read(client_ssl, data, 6) == 6 && !memcmp(data, "server", 6));
+    SSL_free(client_ssl);
+    SSL_free(server_ssl);
+    SSL_free(listener);
+    closesocket(fd);
+    closesocket(peer);
+    printf("QUIC loopback negotiated %s %s\n", expected, suite);
+}
+
+static void credit_test(enum stream_case mode) {
+    int uni = mode == UNIDIRECTIONAL;
+    udp_socket fd = udp(), peer = udp();
+    unsigned short port;
+    SSL *listener = loopback_listener(fd, NULL, NULL, &port);
     SSL *c;
-    unsigned short port = ntohs(address.sin_port);
-    SSL *s = connect_loopback(listener, peer, port, &c);
+    SSL *s = connect_loopback(listener, peer, port, &c, "X25519", NULL);
     if (mode == BIDIRECTIONAL) {
         shared_deadline(listener, s, port);
         assert(SSL_handle_events(c) && SSL_handle_events(listener));
@@ -679,7 +716,7 @@ static void blocked_flight(void) {
     assert(BIO_new_bio_dgram_pair(&a, 2048, &b, 2048));
     unsigned char packet[1200] = {0};
     assert(BIO_write(a, packet, sizeof(packet)) == sizeof(packet));
-    SSL *ssl = client("server.example.test", "X25519");
+    SSL *ssl = client("server.example.test", "X25519", NULL);
     SSL_set_bio(ssl, a, a);
     int r = SSL_connect(ssl);
     assert(r < 0 && SSL_get_error(ssl, r) == SSL_ERROR_WANT_WRITE);
@@ -703,7 +740,7 @@ static void blocked_flight(void) {
 
 static void exchange(unsigned short port, const char *profile, const char *group, int lost) {
     const char *host = !strcmp(profile, "rsa") ? "other.example.test" : "server.example.test";
-    SSL *ssl = client(host, group);
+    SSL *ssl = client(host, group, NULL);
     udp_socket fd = udp();
     BIO_ADDR *peer = loopback(port);
     if (lost) {
@@ -787,6 +824,11 @@ int main(int argc, char **argv) {
         credit_test(BIDIRECTIONAL);
         credit_test(UNIDIRECTIONAL);
         credit_test(DEFAULT_UNIDIRECTIONAL);
+        negotiation_test("X25519", "X25519", "TLS_AES_256_GCM_SHA384", "X25519");
+        negotiation_test("X25519", "X25519", "TLS_CHACHA20_POLY1305_SHA256", "X25519");
+        negotiation_test("MLKEM768", "MLKEM768", "TLS_AES_128_GCM_SHA256", "MLKEM768");
+        negotiation_test("X25519:MLKEM768", "MLKEM768", "TLS_AES_128_GCM_SHA256", "MLKEM768");
+        negotiation_test("*X25519:*MLKEM768", "MLKEM768/X25519", "TLS_AES_128_GCM_SHA256", "MLKEM768");
         puts("English BIO_ADDR, datagram boundaries and TLS idle timeout passed");
 #endif
     } else if ((argc == 5 || argc == 7) && !strcmp(argv[1], "pair")) {
