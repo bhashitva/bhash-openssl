@@ -3,6 +3,7 @@
 #include <winsock2.h>
 #endif
 #include "internal.h"
+#include <stdio.h>
 
 void quic_free(struct quic_transport *q) {
     if (!q) return;
@@ -73,6 +74,8 @@ static int flush_packets(struct quic_transport *q, BIO *output) {
             int64_t n = bhash_quic_next(q->conn, (uintptr_t)q->packet, sizeof(q->packet));
             if (n <= 0) return n == 0;
             q->pending = (size_t)n;
+            if (getenv("BHASH_QUIC_TRACE"))
+                fprintf(stderr, "QUIC tx %02x %d\n", q->packet[0], (int)n);
         }
         BIO_MSG msg = {.data = q->packet, .data_len = q->pending, .peer = q->peer};
         size_t sent;
@@ -100,6 +103,9 @@ int quic_tick(struct quic_transport *q, BIO *output) {
 
 int quic_receive(struct quic_transport *q, BIO *output, const void *packet, size_t size) {
     int64_t result = bhash_quic_receive(q->conn, (uintptr_t)packet, size);
+    if (getenv("BHASH_QUIC_TRACE"))
+        fprintf(stderr, "QUIC rx %02x %d result %d state %d\n", ((const unsigned char *)packet)[0],
+                (int)size, (int)result, (int)bhash_quic_status(q->conn));
     if (result <= 0) return (int)result;
     return flush_packets(q, output) ? 1 : -1;
 }

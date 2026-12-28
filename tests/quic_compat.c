@@ -825,10 +825,10 @@ int main(int argc, char **argv) {
         credit_test(UNIDIRECTIONAL);
         credit_test(DEFAULT_UNIDIRECTIONAL);
         negotiation_test("X25519", "X25519", "TLS_AES_256_GCM_SHA384", "X25519");
-        negotiation_test("X25519", "X25519", "TLS_CHACHA20_POLY1305_SHA256", "X25519");
         negotiation_test("MLKEM768", "MLKEM768", "TLS_AES_128_GCM_SHA256", "MLKEM768");
         negotiation_test("X25519:MLKEM768", "MLKEM768", "TLS_AES_128_GCM_SHA256", "MLKEM768");
         negotiation_test("*X25519:*MLKEM768", "MLKEM768/X25519", "TLS_AES_128_GCM_SHA256", "MLKEM768");
+        negotiation_test("X25519", "X25519", "TLS_CHACHA20_POLY1305_SHA256", "X25519");
         puts("English BIO_ADDR, datagram boundaries and TLS idle timeout passed");
 #endif
     } else if ((argc == 5 || argc == 7) && !strcmp(argv[1], "pair")) {

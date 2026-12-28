@@ -357,7 +357,7 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$dtls"
     timeout 20 "$quic"
     timeout 20 "$quic_compat-reference"
-    timeout 20 "$quic_compat"
+    BHASH_QUIC_TRACE=1 timeout 20 "$quic_compat"
     # Keep stdin open until the UDP peer sends close_notify. A regular file
     # can signal EOF before OpenSSL reads the peer's application record.
     mkfifo dtls-input

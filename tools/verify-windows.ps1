@@ -1269,7 +1269,9 @@ try {
     Invoke-Checked $dtls @()
     Invoke-Checked $quic @()
     Invoke-Checked $quicCompatReference @()
+    $env:BHASH_QUIC_TRACE = "1"
     Invoke-Checked $quicCompat @()
+    Remove-Item Env:BHASH_QUIC_TRACE
     [IO.File]::WriteAllText((Join-Path $stage 'dtls-input'), "openssl-dtls`n")
     $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
         '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','tls-server.pem','-key','server.key',
