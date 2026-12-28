@@ -78,7 +78,7 @@ $quicReference = Join-Path $output 'quic-reference.exe'
 $quicTlsReference = Join-Path $output 'quic-tls-reference.exe'
 Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
 # Link the independent reference listener to the same OpenSSL DLL as the CLI.
-$sslImports = @('SSL_set_quic_tls_cbs','SSL_set_quic_tls_transport_params','SSL_set_accept_state',
+$sslImports = @('SSL_set_quic_tls_early_data_enabled','SSL_set_quic_tls_cbs','SSL_set_quic_tls_transport_params','SSL_set_accept_state',
     'SSL_set_connect_state','SSL_set_shutdown','OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
     'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites','SSL_CTX_ctrl',
     'SSL_new_listener','SSL_set_fd','SSL_listen','SSL_accept_connection','SSL_read','SSL_write',
@@ -128,7 +128,9 @@ $dsa = Join-Path $output 'evp-mldsa.exe'
 $dsaReference = Join-Path $output 'evp-mldsa-reference.exe'
 $slh = Join-Path $output 'evp-slh_dsa.exe'
 $slhReference = Join-Path $output 'evp-slh_dsa-reference.exe'
-$evpImports = @('EVP_PKEY_CTX_new_from_name','EVP_PKEY_CTX_new_from_pkey','EVP_PKEY_CTX_free',
+$evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIPHER_CTX_new',
+    'EVP_CIPHER_CTX_free','EVP_CipherInit_ex','EVP_CipherUpdate','EVP_CipherFinal_ex','EVP_CIPHER_CTX_ctrl',
+    'EVP_PKEY_CTX_new_from_name','EVP_PKEY_CTX_new_from_pkey','EVP_PKEY_CTX_free',
     'EVP_PKEY_CTX_set_params','EVP_PKEY_fromdata_init','EVP_PKEY_fromdata','EVP_PKEY_keygen_init',
     'EVP_PKEY_generate','EVP_PKEY_Q_keygen','EVP_PKEY_is_a','EVP_PKEY_get_size',
     'EVP_PKEY_get_octet_string_param','EVP_PKEY_encapsulate_init','EVP_PKEY_encapsulate',
@@ -146,7 +148,7 @@ $evpLibrary = Join-Path $output 'evp-reference.lib'
 Invoke-Checked (Join-Path $LlvmBin 'lld-link.exe') @('/lib','/machine:x64',"/def:$evpDefinition","/out:$evpLibrary")
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @(
     (Join-Path $PSScriptRoot '../tests/quic_tls_reference.c'),(Join-Path $output 'quic_tls.obj'),
-    $importLibrary,'-o',$quicTlsReference) + $controlLibs)
+    $importLibrary,$evpLibrary,'-o',$quicTlsReference) + $controlLibs)
 $quicSource = Join-Path $PSScriptRoot '../tests/quic_compat.c'
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @($quicSource,
     (Join-Path $output 'bhashopenssl-compat.lib'),'-o',$quicCompat) + $controlLibs)

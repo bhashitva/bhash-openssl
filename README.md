@@ -478,7 +478,34 @@ connection.
 Tickets are single-use and scoped to the authenticated site, negotiated
 ALPN, cipher, group and advertised transport limits. Each resumed connection
 performs a fresh key exchange. Application streams start after the handshake.
-QUIC early data is disabled.
+### QUIC 0-RTT streams
+
+Enable early data on the server context with
+`SSL_CTX_set_max_early_data(ctx, UINT32_MAX)` before creating the listener.
+The server uses its shared internal session cache to consume each ticket
+once. A zero limit disables early data. QUIC uses the advertised stream and
+connection limits for flow control.
+
+After saving a ticket, check that `SSL_SESSION_get_max_early_data` returns
+`UINT32_MAX`. Set the session on a fresh connection and call
+`SSL_write_early_data` before `SSL_connect`. Check the returned byte count.
+For an explicit first stream, set `SSL_set_max_early_data(ssl, UINT32_MAX)`
+before `SSL_new_stream` and write with `SSL_write_early_data` on the stream.
+Use `SSL_stream_conclude` to send FIN. Only send operations safe to repeat
+before handshake completion.
+
+An opted-in server can receive a connection from `SSL_accept_connection`
+before Client Finished. Call `SSL_read_early_data` to consume the accepted
+early prefix. Continue processing events until `SSL_READ_EARLY_DATA_FINISH`,
+then use ordinary stream reads. Check `SSL_get_early_data_status` on both
+endpoints after the handshake. If the peer rejects early data, the client
+automatically queues the original bytes and FIN for 1-RTT delivery. Keep
+the same streams and advance the handshake without resending those bytes.
+
+The [OpenSSL QUIC TLS test](tests/quic_tls_reference.c) uses OpenSSL's
+third-party TLS callbacks and libcrypto for 0-RTT packet interoperability.
+The [UDP tests](tests/quic_compat.c) exercise replay, stream delivery and
+retransmission.
 
 ### Nonblocking QUIC with the English API
 
