@@ -314,6 +314,9 @@ bhash_quic bhash_quic_server_new_ex(uintptr_t chain, int64_t count,
     uintptr_t key, int64_t key_length, uintptr_t alpn, int64_t alpn_length, int64_t group);
 /* IANA group ID after the handshake, zero before completion or on failure. */
 int64_t bhash_quic_get_group(bhash_quic connection);
+/* Start a 1-RTT key update after handshake confirmation and an ACK for
+ * the current phase. Returns 1 when started or 0 when unavailable. */
+int64_t bhash_quic_key_update(bhash_quic connection);
 /* Receive one datagram. Returns 1 when processed, 0 when discarded, -1 on
  * failure. Drain next after construction, receive, timeout and writes.
  * Next returns one datagram size, 0 when drained or blocked by congestion

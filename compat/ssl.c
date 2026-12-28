@@ -1663,10 +1663,15 @@ int SSL_get_key_update_type(const SSL *ssl) {
 }
 
 int SSL_key_update(SSL *ssl, int updatetype) {
-    if (!SSL_is_init_finished(ssl) || ssl->quic || ssl->version != TLS1_3_VERSION ||
+    if (!SSL_is_init_finished(ssl) || ssl->version != TLS1_3_VERSION ||
         ssl->write_data || SSL_get_shutdown(ssl)) return compat_error(BAD_CONFIGURATION);
     if (updatetype != SSL_KEY_UPDATE_NOT_REQUESTED && updatetype != SSL_KEY_UPDATE_REQUESTED)
         return compat_error(BAD_ARGUMENT);
+    if (ssl->quic) {
+        if (!SSL_is_connection(ssl) || !bhash_quic_key_update(ssl->quic->conn))
+            return compat_error(BAD_CONFIGURATION);
+        return SSL_handle_events(ssl);
+    }
     ssl->key_update = updatetype;
     return 1;
 }

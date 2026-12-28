@@ -233,6 +233,13 @@ static void multiplex(SSL *conn, int server) {
         if (server) assert(SSL_write(busy, reply, sizeof(reply)) == sizeof(reply));
     }
     fprintf(stderr, "Finishing bidirectional transfer\n");
+    // Each direction initiates a transport key update in a separate exchange.
+    if (!server) {
+        assert(!SSL_key_update(busy, SSL_KEY_UPDATE_REQUESTED));
+        assert(SSL_key_update(conn, SSL_KEY_UPDATE_NOT_REQUESTED));
+        assert(SSL_get_key_update_type(conn) == SSL_KEY_UPDATE_NONE);
+    }
+    round_trip(busy, "updated", server);
     finish_stream(busy, server);
     if (server) {
         assert(SSL_pending(slow) == 4);
@@ -263,6 +270,10 @@ static void multiplex(SSL *conn, int server) {
     }
     SSL_free(reverse);
     fprintf(stderr, "Starting unidirectional transfers\n");
+    if (server) {
+        assert(SSL_key_update(conn, SSL_KEY_UPDATE_REQUESTED));
+        assert(SSL_get_key_update_type(conn) == SSL_KEY_UPDATE_NONE);
+    }
     unidirectional(conn, slow, server);
     round_trip(slow, "alive", server);
     fprintf(stderr, "Closing first connection stream\n");
