@@ -22,7 +22,8 @@ bhash_tls13 bhash_compat_client(uintptr_t file, uintptr_t directory, uintptr_t r
     bhash_bio input, bhash_bio output, uintptr_t protocols, int64_t length, uintptr_t presentation);
 bhash_tls13 bhash_compat_server(bhash_bio input, bhash_bio output, int64_t cipher,
     uintptr_t sni, uintptr_t alpn, uintptr_t context, int64_t version, uintptr_t groups, int64_t group_count, int64_t tuple_ends);
-int64_t bhash_compat_negotiate(bhash_tls13 tls, int64_t cipher12, uintptr_t version);
+int64_t bhash_compat_negotiate(bhash_tls13 tls, int64_t cipher12, uintptr_t version,
+                               uintptr_t groups, int64_t count);
 int64_t bhash_compat_server_identity(bhash_tls13 tls, uintptr_t chain, int64_t count,
     uintptr_t key, int64_t length);
 int64_t bhash_compat_tls_info(bhash_tls13 tls, uintptr_t dest);

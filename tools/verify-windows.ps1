@@ -1527,7 +1527,16 @@ try {
         if (!$native.Process.HasExited) { $native.Process.Kill() }
     }
     foreach ($profile in 'ec','rsa','ec256','rsa256','ecchacha','rsachacha',
-                         'mtls-ec','mtls-rsa','mtls-ec256','mtls-rsa256','mtls-ecchacha','mtls-rsachacha') {
+                         'mtls-ec','mtls-rsa','mtls-ec256','mtls-rsa256','mtls-ecchacha','mtls-rsachacha',
+                         'ec-p256','rsa-p256','ec256-p256','rsa256-p256','ecchacha-p256','rsachacha-p256',
+                         'mtls-ec-p256','mtls-rsa-p256') {
+        $group = 'X25519'
+        $peerGroups = 'X25519:P-256'
+        if ($profile -like '*-p256') {
+            $group = 'P-256'
+            $peerGroups = 'P-256'
+            $profile = $profile.Substring(0, $profile.Length - 5)
+        }
         $driver = 'tls12'
         $keyProfile = $profile
         $request = @()
@@ -1552,19 +1561,19 @@ try {
         }
         if ($profile -like '*256') { $suite = $suite.Replace('AES128-GCM-SHA256','AES256-GCM-SHA384') }
         if ($profile -like '*chacha') { $suite = $suite.Replace('AES128-GCM-SHA256','CHACHA20-POLY1305') }
-        $options = @('-tls1_2','-cipher',$suite,'-groups','X25519:P-256','-alpn','http/1.1')
+        $options = @('-tls1_2','-cipher',$suite,'-groups',$peerGroups,'-alpn','http/1.1')
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert_chain','tls-chain.pem') +
             $options + $identity + $request
         $referenceServer = Start-Process @launch
         try {
             Wait-OpenSslListener $referenceServer $port
-            Invoke-Checked $compat @("$port",$driver,$keyProfile)
+            Invoke-Checked $compat @("$port",$driver,$keyProfile,$group)
         } finally {
             if (!$referenceServer.HasExited) { $referenceServer.Kill() }
             $referenceServer.WaitForExit()
         }
-        $portPath = Join-Path $stage "tls12-$profile-port"
-        $native = Start-BhashListener $compat $stage $portPath "$driver $keyProfile"
+        $portPath = Join-Path $stage "tls12-$group-$profile-port"
+        $native = Start-BhashListener $compat $stage $portPath "$driver $keyProfile $group"
         try {
             $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options @clientIdentity `
                 -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site -quiet 2>tls12.err
@@ -1585,19 +1594,19 @@ try {
             $referenceServer = Start-Process @launch
             try {
                 Wait-OpenSslListener $referenceServer $port
-                Invoke-Checked $compat @("$port","tls12-$resumption",$profile)
+                Invoke-Checked $compat @("$port","tls12-$resumption",$profile,$group)
             } finally {
                 if (!$referenceServer.HasExited) { $referenceServer.Kill() }
                 $referenceServer.WaitForExit()
             }
-            $portPath = Join-Path $stage "tls12-$resumption-$profile-port"
-            $native = Start-BhashListener $compat $stage $portPath "tls12-$resumption $profile"
+            $portPath = Join-Path $stage "tls12-$resumption-$group-$profile-port"
+            $native = Start-BhashListener $compat $stage $portPath "tls12-$resumption $profile $group"
             try {
                 foreach ($round in 0,1,2) {
-                    $sessionArgs = @('-sess_out',"tls12-$resumption-$profile.session")
+                    $sessionArgs = @('-sess_out',"tls12-$resumption-$group-$profile.session")
                     $expected = 'New'
                     if ($round -gt 0) {
-                        $sessionArgs = @('-sess_in',"tls12-$resumption-$profile.session")
+                        $sessionArgs = @('-sess_in',"tls12-$resumption-$group-$profile.session")
                         $expected = 'Reused'
                     }
                     $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options `
