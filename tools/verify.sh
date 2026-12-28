@@ -4,6 +4,15 @@ export LC_ALL=C
 cd "$(dirname "$0")/.."
 : "${OPENSSL_REFERENCE:?Set OPENSSL_REFERENCE to a configured OpenSSL 3.5 tree with libcrypto.a}"
 bash tools/build.sh
+# Only the reference test needs access to the QUIC CRYPTO stream buffers.
+cat src/exports.txt tests/quic_tls_exports.txt > build/quic_tls_exports.txt
+java -Dfile.encoding=UTF-8 --class-path "$BHASH_COMPILER_JAR" tools/EmitStatic.java \
+    "$(paste -sd, src/library_sources.txt),tests/quic_tls_adapter.bhash" build/quic_tls_exports.txt build/quic_tls.ll
+clang-18 --target=x86_64-unknown-linux-gnu -O2 -fPIC -mllvm -disable-loop-idiom-all \
+    -c build/quic_tls.ll -o build/quic_tls.o
+cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" -Iinclude tests/quic_tls_reference.c \
+    build/quic_tls.o build/linux-syscall.o "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" \
+    -pthread -ldl -o build/quic-tls-reference
 cc -std=c17 -Wall -Wextra -Werror -Iinclude tests/dtls12.c build/libbhashopenssl.a -o build/dtls12
 cc -std=c17 -Wall -Wextra -Werror -Iinclude tests/quic.c build/libbhashopenssl.a -o build/quic
 cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/quic_compat.c \

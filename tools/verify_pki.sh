@@ -23,6 +23,7 @@ dtls=$PWD/build/dtls12
 quic=$PWD/build/quic
 quic_compat=$PWD/build/quic-compat
 quic_reference=$PWD/build/quic-reference
+quic_tls_reference=$PWD/build/quic-tls-reference
 compat_reference=$PWD/build/compat-reference
 controls=$PWD/build/tls13-controls
 controls_reference=$PWD/build/tls13-controls-reference
@@ -358,6 +359,7 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$quic"
     timeout 20 "$quic_compat-reference"
     timeout 20 "$quic_compat"
+    timeout 20 "$quic_tls_reference"
     # Keep stdin open until the UDP peer sends close_notify. A regular file
     # can signal EOF before OpenSSL reads the peer's application record.
     mkfifo dtls-input

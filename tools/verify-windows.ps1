@@ -75,9 +75,11 @@ $quic = Join-Path $output 'quic.exe'
 $quicCompat = Join-Path $output 'quic-compat.exe'
 $quicCompatReference = Join-Path $output 'quic-compat-reference.exe'
 $quicReference = Join-Path $output 'quic-reference.exe'
+$quicTlsReference = Join-Path $output 'quic-tls-reference.exe'
 Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
 # Link the independent reference listener to the same OpenSSL DLL as the CLI.
-$sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
+$sslImports = @('SSL_set_quic_tls_cbs','SSL_set_quic_tls_transport_params','SSL_set_accept_state',
+    'SSL_set_connect_state','OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
     'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites','SSL_CTX_ctrl',
     'SSL_new_listener','SSL_set_fd','SSL_listen','SSL_accept_connection','SSL_read','SSL_write',
     'SSL_stream_conclude','SSL_shutdown','SSL_get_shutdown','SSL_free','TLS_server_method','TLS_client_method',
@@ -142,6 +144,9 @@ $evpDefinition = Join-Path $output 'evp-reference.def'
 @("LIBRARY $([IO.Path]::GetFileName($cryptoDll))",'EXPORTS') + $evpImports | Set-Content -Encoding ascii $evpDefinition
 $evpLibrary = Join-Path $output 'evp-reference.lib'
 Invoke-Checked (Join-Path $LlvmBin 'lld-link.exe') @('/lib','/machine:x64',"/def:$evpDefinition","/out:$evpLibrary")
+Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @(
+    (Join-Path $PSScriptRoot '../tests/quic_tls_reference.c'),(Join-Path $output 'quic_tls.obj'),
+    $importLibrary,'-o',$quicTlsReference) + $controlLibs)
 $quicSource = Join-Path $PSScriptRoot '../tests/quic_compat.c'
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @($quicSource,
     (Join-Path $output 'bhashopenssl-compat.lib'),'-o',$quicCompat) + $controlLibs)
@@ -1270,6 +1275,7 @@ try {
     Invoke-Checked $quic @()
     Invoke-Checked $quicCompatReference @()
     Invoke-Checked $quicCompat @()
+    Invoke-Checked $quicTlsReference @()
     [IO.File]::WriteAllText((Join-Path $stage 'dtls-input'), "openssl-dtls`n")
     $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3',
         '-ciphersuites','TLS_AES_128_GCM_SHA256','-cert','tls-server.pem','-key','server.key',

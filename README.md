@@ -1,5 +1,21 @@
 # Bhash OpenSSL milestone
 
+### QUIC 1-RTT session resumption
+
+Enable the client cache with `SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_CLIENT)`.
+After the first handshake, keep processing events with `SSL_handle_events`
+until `SSL_get1_session` returns a ticket that passes `SSL_SESSION_is_resumable`.
+On a new client connection using the same context, configure the same peer
+identity and ALPN, then call `SSL_set_session` before `SSL_connect`. Release
+the caller's reference with `SSL_SESSION_free`. Check `SSL_session_reused`
+on each endpoint after the handshake and save a fresh ticket for the next
+connection.
+
+Tickets are single-use and scoped to the authenticated site, negotiated
+ALPN, cipher, group and advertised transport limits. Each resumed connection
+performs a fresh key exchange. Application streams start after the handshake.
+QUIC early data is disabled.
+
 ## हिंदी मार्गदर्शिकाएँ
 
 | मार्गदर्शिका | स्रोत | PDF डाउनलोड |
