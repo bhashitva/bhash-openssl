@@ -626,7 +626,7 @@ static void shared_deadline(SSL *listener, SSL *sender, unsigned short port) {
     puts("QUIC shared listener deadline passed");
 }
 
-static SSL *loopback_listener(udp_socket fd, const char *group, const char *suite, unsigned short *port) {
+static SSL *loopback_listener(udp_socket fd, const char *group, const char *suite, unsigned short *port, int early) {
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_server_method());
     assert(ctx && SSL_CTX_use_certificate_chain_file(ctx, "compat-chain.pem"));
     assert(SSL_CTX_use_PrivateKey_file(ctx, "compat-key.pem", SSL_FILETYPE_PEM));
@@ -634,6 +634,7 @@ static SSL *loopback_listener(udp_socket fd, const char *group, const char *suit
     if (suite) assert(SSL_CTX_set_ciphersuites(ctx, suite));
     static const unsigned char alpn[] = "\x0a" "bhash-test";
     assert(!SSL_CTX_set_alpn_protos(ctx, alpn, sizeof(alpn) - 1));
+    if (early) assert(SSL_CTX_set_max_early_data(ctx, UINT32_MAX));
     SSL *listener = SSL_new_listener(ctx, 0);
     SSL_CTX_free(ctx);
 
@@ -648,10 +649,82 @@ static SSL *loopback_listener(udp_socket fd, const char *group, const char *suit
     return listener;
 }
 
+static void early_data_test(const char *group, const char *suite, int reject) {
+    udp_socket fd = udp(), first = udp(), second = udp();
+    unsigned short port;
+    SSL *listener = loopback_listener(fd, group, suite, &port, 1);
+    SSL *c = client("server.example.test", group, suite);
+    SSL_CTX *ctx = SSL_get_SSL_CTX(c);
+    assert(SSL_CTX_up_ref(ctx));
+    SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_CLIENT);
+    SSL *s = loopback_handshake(listener, first, port, c);
+    SSL_SESSION *ticket = SSL_get1_session(c);
+    assert(ticket && SSL_SESSION_get_max_early_data(ticket) == UINT32_MAX);
+    SSL_free(c);
+    SSL_free(s);
+    closesocket(first);
+    if (reject) assert(SSL_CTX_set_max_early_data(SSL_get_SSL_CTX(listener), 0));
+
+    c = SSL_new(ctx);
+    BIO_ADDR *target = loopback(port);
+    assert(c && SSL_set_fd(c, (int)second) && SSL_set_blocking_mode(c, 0));
+    assert(SSL_set1_initial_peer_addr(c, target) && SSL_set1_host(c, "server.example.test"));
+    assert(SSL_set_tlsext_host_name(c, "server.example.test") && SSL_set_session(c, ticket));
+    BIO_ADDR_free(target);
+    size_t written, count;
+    assert(SSL_write_early_data(c, "early", 5, &written) && written == 5);
+    assert(!SSL_is_init_finished(c) && !SSL_SESSION_is_resumable(ticket));
+    assert(SSL_stream_conclude(c, 0));
+    SSL *uni = SSL_new_stream(c, SSL_STREAM_FLAG_UNI);
+    assert(uni && SSL_get_stream_id(uni) == 2);
+    assert(SSL_write_early_data(uni, "second", 6, &written) && written == 6);
+    assert(SSL_stream_conclude(uni, 0));
+    assert(SSL_handle_events(listener));
+    s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    char data[16];
+    if (reject) {
+        assert(!s);
+    } else {
+        assert(s && !SSL_is_init_finished(s));
+        assert(SSL_read_early_data(s, data, sizeof(data), &count) == SSL_READ_EARLY_DATA_SUCCESS);
+        assert(count == 5 && !memcmp(data, "early", 5));
+    }
+    for (int turn = 0; turn < 100 && (!s || !SSL_is_init_finished(s)); turn++) {
+        assert(SSL_handle_events(c) && SSL_handle_events(listener));
+        if (!s) s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    }
+    assert(s && SSL_is_init_finished(c) && SSL_is_init_finished(s));
+    assert(SSL_handle_events(c) && SSL_handle_events(listener));
+    assert(SSL_session_reused(c) && SSL_session_reused(s));
+    int expected = reject ? SSL_EARLY_DATA_REJECTED : SSL_EARLY_DATA_ACCEPTED;
+    assert(SSL_get_early_data_status(c) == expected && SSL_get_early_data_status(s) == expected);
+    assert(SSL_read_early_data(s, data, sizeof(data), &count) == SSL_READ_EARLY_DATA_FINISH && !count);
+    if (reject) {
+        assert(SSL_set_default_stream_mode(s, SSL_DEFAULT_STREAM_MODE_AUTO_BIDI));
+        assert(SSL_read(s, data, sizeof(data)) == 5 && !memcmp(data, "early", 5));
+    }
+    assert(SSL_read(s, data, sizeof(data)) == 0);
+    SSL *received = SSL_accept_stream(s, SSL_ACCEPT_STREAM_NO_BLOCK);
+    assert(received && SSL_get_stream_id(received) == 2);
+    assert(SSL_read(received, data, sizeof(data)) == 6 && !memcmp(data, "second", 6));
+    assert(SSL_read(received, data, sizeof(data)) == 0);
+    assert(!SSL_get_accept_stream_queue_len(s));
+    SSL_free(received);
+    SSL_free(uni);
+    SSL_free(s);
+    SSL_free(c);
+    SSL_SESSION_free(ticket);
+    SSL_CTX_free(ctx);
+    SSL_free(listener);
+    closesocket(second);
+    closesocket(fd);
+    printf("QUIC 0-RTT %s passed for %s %s\n", reject ? "retransmission" : "acceptance", group, suite);
+}
+
 static void resumption_test(const char *group, const char *suite) {
     udp_socket fd = udp();
     unsigned short port;
-    SSL *listener = loopback_listener(fd, group, suite, &port);
+    SSL *listener = loopback_listener(fd, group, suite, &port, 0);
     SSL *c = client("server.example.test", group, suite);
     SSL_CTX *ctx = SSL_get_SSL_CTX(c);
     assert(SSL_CTX_up_ref(ctx));
@@ -708,7 +781,7 @@ static void resumption_test(const char *group, const char *suite) {
 static void negotiation_test(const char *client_groups, const char *server_groups, const char *suite, const char *expected) {
     udp_socket fd = udp(), peer = udp();
     unsigned short port;
-    SSL *listener = loopback_listener(fd, server_groups, suite, &port);
+    SSL *listener = loopback_listener(fd, server_groups, suite, &port, 0);
     SSL *client_ssl;
     fprintf(stderr, "QUIC loopback %s %s %s\n", client_groups, server_groups, suite);
     SSL *server_ssl = connect_loopback(listener, peer, port, &client_ssl, client_groups, suite);
@@ -735,7 +808,7 @@ static void credit_test(enum stream_case mode) {
     int uni = mode == UNIDIRECTIONAL;
     udp_socket fd = udp(), peer = udp();
     unsigned short port;
-    SSL *listener = loopback_listener(fd, NULL, NULL, &port);
+    SSL *listener = loopback_listener(fd, NULL, NULL, &port, 0);
     SSL *c;
     SSL *s = connect_loopback(listener, peer, port, &c, "X25519", NULL);
     if (mode == BIDIRECTIONAL) {
@@ -933,6 +1006,10 @@ int main(int argc, char **argv) {
         credit_test(BIDIRECTIONAL);
         credit_test(UNIDIRECTIONAL);
         credit_test(DEFAULT_UNIDIRECTIONAL);
+        early_data_test("X25519", "TLS_AES_128_GCM_SHA256", 0);
+        early_data_test("X25519", "TLS_AES_128_GCM_SHA256", 1);
+        early_data_test("MLKEM768", "TLS_AES_256_GCM_SHA384", 0);
+        early_data_test("X25519MLKEM768", "TLS_CHACHA20_POLY1305_SHA256", 1);
         resumption_test("X25519", "TLS_AES_128_GCM_SHA256");
         resumption_test("MLKEM768", "TLS_AES_256_GCM_SHA384");
         resumption_test("X25519MLKEM768", "TLS_CHACHA20_POLY1305_SHA256");

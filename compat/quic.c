@@ -14,7 +14,7 @@ void quic_free(struct quic_transport *q) {
 
 int quic_start(struct quic_transport *q, BIO *input, BIO *output, X509_STORE *trust,
                const char *host, const unsigned char *alpn, const struct quic_options *options,
-               bhash_tls13_session ticket) {
+               bhash_tls13_session ticket, const uint64_t *limits) {
     if (!datagram_prepare(input) || (output != input && !datagram_prepare(output))) return 0;
     q->source = BIO_ADDR_new();
     if (!q->source) return 0;
@@ -22,7 +22,9 @@ int quic_start(struct quic_transport *q, BIO *input, BIO *output, X509_STORE *tr
         q->peer = BIO_ADDR_new();
         if (!q->peer || !BIO_dgram_detect_peer_addr(output, q->peer) || !datagram_ip(q->peer)) return 0;
     }
-    q->conn = ticket ? bhash_compat_quic_resume(ticket) : bhash_compat_quic_client((uintptr_t)trust->file, (uintptr_t)trust->directory,
+    q->conn = ticket ? bhash_compat_quic_resume(ticket, (uintptr_t)limits, (uintptr_t)trust->file,
+                                               (uintptr_t)trust->directory)
+                     : bhash_compat_quic_client((uintptr_t)trust->file, (uintptr_t)trust->directory,
         (uintptr_t)host, strlen(host), (uintptr_t)alpn, alpn[0] + 1, (uintptr_t)options);
     return q->conn && bhash_compat_quic_timer(q->conn, (uintptr_t)&q->last) >= 0;
 }

@@ -35,7 +35,7 @@ extern int64_t bhash_test_quic_setup(bhash_quic, uintptr_t);
 extern int64_t bhash_test_quic_feed(bhash_quic, int64_t, uintptr_t, int64_t);
 extern int64_t bhash_test_quic_pull(bhash_quic, int64_t, uintptr_t);
 extern int64_t bhash_compat_enable_tickets(bhash_tls13, uintptr_t, uintptr_t, int64_t, int64_t);
-extern bhash_quic bhash_compat_quic_resume(bhash_tls13_session);
+extern bhash_quic bhash_compat_quic_resume(bhash_tls13_session, uintptr_t, uintptr_t, uintptr_t);
 extern int64_t bhash_compat_reused(bhash_tls13);
 
 struct bridge {
@@ -159,7 +159,7 @@ static void exchange(int openssl_server) {
         assert(ssl);
         if (openssl_server) {
             SSL_set_accept_state(ssl);
-            b.peer = native_ticket ? bhash_compat_quic_resume(native_ticket)
+            b.peer = native_ticket ? bhash_compat_quic_resume(native_ticket, 0, (uintptr_t)"compat-ca.pem", 0)
                                    : client_new("server.example.test", BHASH_TLS13_X25519);
             if (native_ticket) bhash_tls13_session_free(native_ticket);
             native_ticket = 0;

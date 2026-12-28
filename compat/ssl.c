@@ -1045,7 +1045,8 @@ static int set_revocation(SSL *ssl) {
 }
 
 int SSL_CTX_set_max_early_data(SSL_CTX *ctx, uint32_t limit) {
-    if (!ctx || limit > 65536) return compat_error(BAD_ARGUMENT);
+    if (!ctx || (ctx->method->quic ? limit && limit != UINT32_MAX : limit > 65536))
+        return compat_error(BAD_ARGUMENT);
     ctx->early_limit = limit;
     return 1;
 }
@@ -1053,7 +1054,8 @@ int SSL_CTX_set_max_early_data(SSL_CTX *ctx, uint32_t limit) {
 uint32_t SSL_CTX_get_max_early_data(const SSL_CTX *ctx) { return ctx ? ctx->early_limit : 0; }
 
 int SSL_set_max_early_data(SSL *ssl, uint32_t limit) {
-    if (!ssl || ssl->tls || limit > 65536) return compat_error(BAD_ARGUMENT);
+    if (!ssl || ssl->tls || (ssl->quic && (ssl->quic->conn || ssl->listening)) ||
+        (ssl->quic ? limit && limit != UINT32_MAX : limit > 65536)) return compat_error(BAD_ARGUMENT);
     ssl->early_limit = limit;
     return 1;
 }
@@ -1220,8 +1222,11 @@ void SSL_SESSION_get0_alpn_selected(const SSL_SESSION *session, const unsigned c
 int SSL_session_reused(const SSL *ssl) { return ssl && ssl->cipher && !ssl->failed && ssl->reused; }
 
 int SSL_get_early_data_status(const SSL *ssl) {
-    if (!ssl || !ssl->tls || !ssl->cipher || ssl->failed || ssl->version != TLS1_3_VERSION) return SSL_EARLY_DATA_NOT_SENT;
-    switch (bhash_tls13_early_status(ssl->tls)) {
+    if (ssl && ssl->stream) ssl = ssl->parent;
+    if (!ssl || !ssl->cipher || ssl->failed || ssl->version != TLS1_3_VERSION) return SSL_EARLY_DATA_NOT_SENT;
+    bhash_tls13 tls = ssl->quic ? ssl->quic->conn : ssl->tls;
+    if (!tls) return SSL_EARLY_DATA_NOT_SENT;
+    switch (bhash_tls13_early_status(tls)) {
     case BHASH_TLS13_EARLY_ACCEPTED: return SSL_EARLY_DATA_ACCEPTED;
     case BHASH_TLS13_EARLY_REJECTED: return SSL_EARLY_DATA_REJECTED;
     default: return SSL_EARLY_DATA_NOT_SENT;
@@ -1398,7 +1403,14 @@ static int enable_tickets(SSL *ssl) {
         if (ssl->verify.mode || (!(ctx->cache_mode & SSL_SESS_CACHE_SERVER) && !ctx->get_cb) ||
             (!ssl->quic && !ctx->group_count && !ssl->early_limit && !ctx->new_cb && !ctx->get_cb)) return 1;
     }
-    if (ssl->quic) return (int)bhash_compat_enable_tickets(ssl->quic->conn, (uintptr_t)on_session, (uintptr_t)ssl, 0, 0);
+    if (ssl->quic) {
+        // Only the shared, single-use server cache can authorize early data.
+        long mode = ctx->cache_mode;
+        int replay_safe = (mode & SSL_SESS_CACHE_SERVER) && !(mode & SSL_SESS_CACHE_NO_INTERNAL);
+        uint32_t limit = ssl->role == SERVER && replay_safe ? ssl->early_limit : 0;
+        return (int)bhash_compat_enable_tickets(ssl->quic->conn, (uintptr_t)on_session,
+                                                (uintptr_t)ssl, limit, limit != 0);
+    }
     return (int)bhash_compat_enable_tickets(ssl->tls, (uintptr_t)on_session, (uintptr_t)ssl,
                                             ssl->early_limit, ssl->early_read);
 }
@@ -1730,9 +1742,14 @@ int SSL_export_keying_material_early(SSL *ssl, unsigned char *out, size_t olen, 
     return export_material(ssl, out, olen, label, llen, context, contextlen, 1);
 }
 
+static int start_quic_client(SSL *ssl);
+static int quic_write_early(SSL *ssl, const void *buf, size_t length, size_t *written);
+static int quic_read_early(SSL *ssl, void *buf, size_t length, size_t *readbytes);
+
 int SSL_write_early_data(SSL *ssl, const void *buf, size_t length, size_t *written) {
     if (written) *written = 0;
     if (!ssl || ssl->failed) return 0;
+    if (ssl->quic) return quic_write_early(ssl, buf, length, written);
     SSL_set_connect_state(ssl);
     if (!written || !buf || !length || ssl->role != CLIENT || !ssl->session ||
         ssl->cipher || (ssl->tls && !ssl->early_write) ||
@@ -1773,6 +1790,7 @@ int SSL_write_early_data(SSL *ssl, const void *buf, size_t length, size_t *writt
 int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
     if (readbytes) *readbytes = 0;
     if (!ssl || ssl->failed) return SSL_READ_EARLY_DATA_ERROR;
+    if (ssl->quic) return quic_read_early(ssl, buf, length, readbytes);
     SSL_set_accept_state(ssl);
     if (!buf || !length || !readbytes || ssl->role != SERVER || ssl->early_finished ||
         (ssl->tls && !ssl->early_read) || ssl->selecting || ssl->status_active || ssl->verifying) {
@@ -1846,7 +1864,7 @@ static int quic_ready(SSL *ssl) {
         ssl->reused = bhash_compat_reused(conn) != 0;
         if (ssl->role == CLIENT && ssl->session) {
             uint64_t limits[8];
-            if (!ssl->reused || !bhash_compat_quic_transport(conn, (uintptr_t)limits) ||
+            if (!bhash_compat_quic_transport(conn, (uintptr_t)limits) ||
                 memcmp(limits, ssl->session->transport, sizeof(limits))) return 0;
         }
         ssl->param.authenticated = 1;
@@ -1890,6 +1908,7 @@ static SSL *new_peer(SSL *listener, const unsigned char *id, size_t length) {
     memcpy(q->initial_id, id, length);
     q->initial_size = length;
     ssl->alpn = listener->alpn;
+    ssl->early_limit = listener->early_limit;
     ssl->blocking = listener->blocking;
     ssl->input = listener->input;
     ssl->output = listener->output;
@@ -1928,7 +1947,8 @@ static int peer_packet(SSL *listener, const unsigned char *packet, size_t length
         count++;
         if (!datagram_address_equal(q->peer, listener->quic->source)) continue;
         if (size == 8 && !memcmp(id, q->local_id, 8)) break;
-        if (initial && size == q->initial_size && !memcmp(id, q->initial_id, size)) break;
+        if (long_header && !(packet[0] & 0x20) && size == q->initial_size &&
+            !memcmp(id, q->initial_id, size)) break;
     }
     int fresh = !*link;
     if (fresh) {
@@ -1986,7 +2006,8 @@ static int listener_events(SSL *listener) {
 }
 
 static int queued(const SSL *ssl) {
-    return !ssl->accepted && ssl->cipher && !ssl->failed && bhash_quic_status(ssl->quic->conn) == 1;
+    return !ssl->accepted && !ssl->failed &&
+        ((ssl->cipher && bhash_quic_status(ssl->quic->conn) == 1) || bhash_compat_quic_early(ssl->quic->conn));
 }
 
 size_t SSL_get_accept_connection_queue_len(SSL *ssl) {
@@ -2119,12 +2140,17 @@ static SSL *stream_object(SSL *ssl, enum quic_open_mode mode, int no_block) {
         if (!apply_stream_policy(ssl)) return NULL;
     }
     ssl->explicit_streams = 1;
-    if (!ssl->cipher && SSL_do_handshake(ssl) != 1) return NULL;
+    if (!ssl->cipher && !ssl->quic->conn && ssl->role == CLIENT && ssl->early_limit &&
+        ssl->session && ssl->session->early_limit && mode != QUIC_ACCEPT) {
+        ssl->early_write = 1;
+        if (start_quic_client(ssl) != 1) return NULL;
+    }
+    if (!ssl->cipher && !bhash_compat_quic_early(ssl->quic->conn) && SSL_do_handshake(ssl) != 1) return NULL;
     SSL *stream = new_ssl(ssl->ctx, ssl);
     if (!stream) return NULL;
     for (;;) {
         if (!SSL_handle_events(ssl)) break;
-        if (bhash_quic_status(ssl->quic->conn) != 1) {
+        if (bhash_quic_status(ssl->quic->conn) != 1 && !bhash_compat_quic_early(ssl->quic->conn)) {
             ssl->error = SSL_ERROR_ZERO_RETURN;
             break;
         }
@@ -2251,24 +2277,95 @@ static int default_stream(SSL *ssl, int incoming) {
     return -1;
 }
 
-static int quic_handshake(SSL *ssl) {
+static int start_quic_client(SSL *ssl) {
     SSL_CTX *ctx = ssl->ctx;
-    if (!ssl->quic->conn) {
-        if (ssl->role != CLIENT || ctx->maximum == TLS1_2_VERSION || !ssl->param.host[0] ||
-            ssl->param.flags || ssl->param.verify_flags || ssl->param.ip_length ||
-            ssl->verify.callback || ssl->verify.depth != -1 ||
-            ssl->status_mode || ctx->offline.count || ctx->store.roots || ctx->store.file_count || ctx->store.list_count ||
-            ctx->key || (ssl->sni && strcmp(ssl->param.host, ssl->sni)) ||
-            !ssl->alpn.list[0] || ssl->alpn.length != 1u + ssl->alpn.list[0])
-            return fail(ssl, BAD_CONFIGURATION);
-        ssl->param.locked = 1;
-        struct quic_options options = quic_options(ctx);
-        if (ssl->session && !claim_session(ssl)) return fail(ssl, BAD_CONFIGURATION);
-        bhash_tls13_session ticket = ssl->session ? ssl->session->ticket : 0;
-        if (!quic_start(ssl->quic, ssl->input, ssl->output, &ctx->store, ssl->param.host, ssl->alpn.list,
-                        &options, ticket) || !enable_tickets(ssl) || !apply_stream_policy(ssl))
-            return fail(ssl, BAD_CONFIGURATION);
+    if (ssl->role != CLIENT || ctx->maximum == TLS1_2_VERSION || !ssl->param.host[0] ||
+        ssl->param.flags || ssl->param.verify_flags || ssl->param.ip_length ||
+        ssl->verify.callback || ssl->verify.depth != -1 ||
+        ssl->status_mode || ctx->offline.count || ctx->store.roots || ctx->store.file_count || ctx->store.list_count ||
+        ctx->key || (ssl->sni && strcmp(ssl->param.host, ssl->sni)) ||
+        !ssl->alpn.list[0] || ssl->alpn.length != 1u + ssl->alpn.list[0])
+        return fail(ssl, BAD_CONFIGURATION);
+    ssl->param.locked = 1;
+    struct quic_options options = quic_options(ctx);
+    if (ssl->session && !claim_session(ssl)) return fail(ssl, BAD_CONFIGURATION);
+    bhash_tls13_session ticket = ssl->session ? ssl->session->ticket : 0;
+    const uint64_t *limits = ssl->early_write ? ssl->session->transport : NULL;
+    if (!quic_start(ssl->quic, ssl->input, ssl->output, &ctx->store, ssl->param.host, ssl->alpn.list,
+                    &options, ticket, limits) || !enable_tickets(ssl) || !apply_stream_policy(ssl))
+        return fail(ssl, BAD_CONFIGURATION);
+    return 1;
+}
+
+static int quic_write_early(SSL *ssl, const void *buf, size_t length, size_t *written) {
+    SSL *conn = SSL_get0_connection(ssl);
+    if (!conn || conn->role != CLIENT || conn->failed || conn->cipher || !conn->session ||
+        conn->session->early_limit != UINT32_MAX || !written || !buf || !length || length > INT_MAX)
+        return compat_error(BAD_ARGUMENT);
+    if (!conn->quic->conn) {
+        conn->early_write = 1;
+        if (start_quic_client(conn) != 1) return 0;
     }
+    if (!bhash_compat_quic_early(conn->quic->conn)) return compat_error(BAD_CONFIGURATION);
+    int ready = default_stream(ssl, 0);
+    if (ready < 0) return 0;
+    int64_t n = ready ? bhash_compat_quic_write(conn->quic->conn, (int64_t)ssl->stream_id,
+                                                (uintptr_t)buf, (int64_t)length) : 0;
+    if (n < 0 || !SSL_handle_events(conn)) return 0;
+    if (!n) {
+        ssl->error = SSL_ERROR_WANT_READ;
+        return 0;
+    }
+    *written = (size_t)n;
+    ssl->error = SSL_ERROR_NONE;
+    return 1;
+}
+
+static int quic_read_early(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
+    SSL *conn = SSL_get0_connection(ssl);
+    if (!conn || conn->role != SERVER || !conn->accepted || conn->failed || ssl->early_finished ||
+        !buf || !length || length > INT_MAX || !readbytes) return compat_error(BAD_ARGUMENT);
+    for (;;) {
+        if (!SSL_handle_events(conn)) return SSL_READ_EARLY_DATA_ERROR;
+        if (bhash_compat_quic_early(conn->quic->conn) ||
+            SSL_get_early_data_status(conn) == SSL_EARLY_DATA_ACCEPTED) {
+            if (!ssl->stream && !ssl->explicit_streams && ssl->stream_id == UINT64_MAX)
+                ssl->stream_mode = SSL_DEFAULT_STREAM_MODE_AUTO_BIDI;
+            int ready = default_stream(ssl, 1);
+            if (ready < 0) return SSL_READ_EARLY_DATA_ERROR;
+            int64_t n = ready ? bhash_compat_quic_read(conn->quic->conn, (int64_t)ssl->stream_id,
+                                                       (uintptr_t)buf, (int64_t)length, 1) : 0;
+            if (n < 0) return SSL_READ_EARLY_DATA_ERROR;
+            if (n > 0) {
+                *readbytes = (size_t)n;
+                ssl->error = SSL_ERROR_NONE;
+                return SSL_READ_EARLY_DATA_SUCCESS;
+            }
+        }
+        if (conn->cipher) {
+            ssl->early_finished = 1;
+            return SSL_READ_EARLY_DATA_FINISH;
+        }
+        if (!ssl->blocking) {
+            ssl->error = SSL_ERROR_WANT_READ;
+            return SSL_READ_EARLY_DATA_ERROR;
+        }
+        if (!quic_wait(conn)) return SSL_READ_EARLY_DATA_ERROR;
+    }
+}
+
+static int quic_handshake(SSL *ssl) {
+    if (ssl->stream && !ssl->cipher) {
+        SSL *conn = ssl->parent;
+        int result = quic_handshake(conn);
+        ssl->error = conn->error;
+        if (result != 1) return result;
+        ssl->cipher = conn->cipher;
+        ssl->version = conn->version;
+        ssl->selected_size = conn->selected_size;
+        memcpy(ssl->selected, conn->selected, ssl->selected_size);
+    }
+    if (!ssl->quic->conn && start_quic_client(ssl) != 1) return -1;
     do {
         if (!SSL_handle_events(ssl)) return -1;
         if (!ssl->quic->pending && ssl->cipher) {
@@ -2327,7 +2424,7 @@ static int read_data(SSL *ssl, void *buf, int length, int peek) {
             int ready = default_stream(ssl, 1);
             if (ready < 0) return -1;
             n = ready ? bhash_compat_quic_read(ssl->quic->conn, (int64_t)ssl->stream_id,
-                                               (uintptr_t)buf, length) : 0;
+                                               (uintptr_t)buf, length, 0) : 0;
             if (n > 0) {
                 // Return consumed credit before the next blocking read.
                 if (!SSL_handle_events(ssl)) return -1;

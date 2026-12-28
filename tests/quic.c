@@ -69,7 +69,7 @@ static bhash_quic_recovery_stats recovery(bhash_quic peer) {
 // Exercise the same stream operations used by the English API with a
 // deterministic clock and explicit datagram delivery.
 extern int64_t bhash_compat_quic_open(bhash_quic conn, int64_t mode);
-extern int64_t bhash_compat_quic_read(bhash_quic conn, int64_t id, uintptr_t dest, int64_t length);
+extern int64_t bhash_compat_quic_read(bhash_quic conn, int64_t id, uintptr_t dest, int64_t length, int64_t early);
 extern int64_t bhash_compat_quic_write(bhash_quic conn, int64_t id, uintptr_t data, int64_t length);
 
 static void phase_test(int server_sender) {
@@ -135,7 +135,7 @@ static void fair_recovery(void) {
     assert(feed(server, &packets[2]) == 1 && feed(server, &packets[1]) == 1);
     assert(!feed(server, &packets[1]) && feed(server, &packets[3]) == 1);
     assert(bhash_compat_quic_open(server, 1) == 0 && bhash_compat_quic_open(server, 1) == 4);
-    assert(bhash_compat_quic_read(server, 4, (uintptr_t)output, 1) == 1 && output[0] == 'x');
+    assert(bhash_compat_quic_read(server, 4, (uintptr_t)output, 1, 0) == 1 && output[0] == 'x');
     assert(!bhash_quic_read(server, (uintptr_t)output, sizeof(output)));
     transfer(server, client);
     assert(recovery(client).packets_lost[2] == 1);
