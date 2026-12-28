@@ -10,6 +10,7 @@ extern "C" {
 #define EVP_MAX_KEY_LENGTH 64
 #define EVP_MAX_IV_LENGTH 16
 #define EVP_MAX_BLOCK_LENGTH 32
+#define EVP_CIPH_STREAM_CIPHER 0x0
 #define EVP_CIPH_GCM_MODE 0x6
 #define EVP_CTRL_AEAD_SET_IVLEN 0x9
 #define EVP_CTRL_AEAD_GET_TAG 0x10
@@ -21,6 +22,7 @@ extern "C" {
 const EVP_CIPHER *EVP_aes_128_gcm(void);
 const EVP_CIPHER *EVP_aes_192_gcm(void);
 const EVP_CIPHER *EVP_aes_256_gcm(void);
+const EVP_CIPHER *EVP_chacha20_poly1305(void);
 const char *EVP_CIPHER_get0_name(const EVP_CIPHER *cipher);
 int EVP_CIPHER_get_key_length(const EVP_CIPHER *cipher);
 int EVP_CIPHER_get_iv_length(const EVP_CIPHER *cipher);

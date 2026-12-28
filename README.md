@@ -103,7 +103,19 @@ after encryption finishes. Set it with `EVP_CTRL_GCM_SET_TAG` before
 `EVP_DecryptFinal_ex`. The `tag` parameter also supports these operations.
 Use the full 16-byte tag when possible. **Treat decrypted bytes as untrusted
 until finalization succeeds.** Discard them on failure. Reset or free the
-context when done. See the [OpenSSL interoperability fixture](tests/evp_aes_gcm.c).
+context when done. See the [OpenSSL interoperability fixture](tests/evp_aead.c).
+
+### ChaCha20-Poly1305 with EVP
+
+Use `EVP_chacha20_poly1305()` with the same EVP context, update and
+finalization calls as AES-GCM. Supply a 32-byte key and a unique 12-byte
+nonce. The nonce length is fixed. Pass any associated data before the
+payload. Use `EVP_CTRL_AEAD_GET_TAG` after encryption or
+`EVP_CTRL_AEAD_SET_TAG` before finishing decryption. The `tag` parameter
+also works. Use a full 16-byte tag for new messages. The API also supports
+shorter tags for interoperability. Discard the plaintext if authentication
+fails. The [shared fixture](tests/evp_aead.c) checks RFC 8439 section 2.8.2
+and exchanges ciphertext and tags with OpenSSL in both directions.
 
 ### Standalone ML-KEM
 
