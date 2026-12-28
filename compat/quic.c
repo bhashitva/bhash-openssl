@@ -26,26 +26,43 @@ int quic_start(struct quic_transport *q, BIO *input, BIO *output, X509_STORE *tr
     return q->conn && bhash_compat_quic_timer(q->conn, (uintptr_t)&q->last) >= 0;
 }
 
-int quic_deadline(struct quic_transport *q, struct timeval *tv, int *infinite) {
-    if (!tv || !infinite) return 0;
-    *infinite = 1;
-    tv->tv_sec = tv->tv_usec = 0;
-    if (!q || !q->conn) return 1;
+int64_t quic_delay(struct quic_transport *q) {
+    if (!q || !q->conn) return INT64_MAX;
+    if (q->pending) return 0;
     int64_t now;
     int64_t delay = bhash_compat_quic_timer(q->conn, (uintptr_t)&now);
-    if (delay < 0) return 0;
-    if (q->pending) {
-        *infinite = 0;
-    } else if (delay) {
-        *infinite = 0;
-        int64_t elapsed = now - q->last;
-        if (elapsed < delay) {
-            delay -= elapsed;
-            tv->tv_sec = (long)(delay / 1000);
-            tv->tv_usec = (long)(delay % 1000) * 1000;
-        }
-    }
+    if (delay < 0) return -1;
+    if (!delay) return INT64_MAX;
+    int64_t elapsed = now - q->last;
+    return elapsed < delay ? delay - elapsed : 0;
+}
+
+int quic_timeout(int64_t delay, struct timeval *tv, int *infinite) {
+    if (!tv || !infinite || delay < 0) return 0;
+    *infinite = delay == INT64_MAX;
+    if (*infinite) delay = 0;
+    tv->tv_sec = (long)(delay / 1000);
+    tv->tv_usec = (long)(delay % 1000) * 1000;
     return 1;
+}
+
+int quic_wait(SSL *ssl) {
+    int fd = SSL_get_fd(ssl);
+    struct timeval tv;
+    int infinite;
+    if (fd < 0 || !SSL_get_event_timeout(ssl, &tv, &infinite)) return 0;
+#ifdef _WIN32
+    SOCKET socket_fd = (SOCKET)fd;
+#else
+    if (fd >= FD_SETSIZE) return 0;
+    int socket_fd = fd;
+#endif
+    fd_set read_set, write_set;
+    FD_ZERO(&read_set);
+    FD_ZERO(&write_set);
+    FD_SET(socket_fd, &read_set);
+    if (SSL_net_write_desired(ssl)) FD_SET(socket_fd, &write_set);
+    return select(fd + 1, &read_set, &write_set, NULL, infinite ? NULL : &tv) >= 0;
 }
 
 /* Retrieving a packet advances the native flight cursor. A blocked write
@@ -66,25 +83,39 @@ static int flush_packets(struct quic_transport *q, BIO *output) {
     }
 }
 
-int quic_events(struct quic_transport *q, BIO *input, BIO *output) {
-    if (!q->conn) return 1;
+int quic_update_stream(struct quic_transport *q) {
+    int64_t open = bhash_compat_quic_stream(q->conn, (uintptr_t)q->local_id, (uintptr_t)&q->available);
+    if (open < 0) return 0;
+    q->stream_open = (int)open;
+    return 1;
+}
+
+int quic_tick(struct quic_transport *q, BIO *output) {
     int64_t now;
     if (bhash_compat_quic_timer(q->conn, (uintptr_t)&now) < 0) return 0;
     if (!q->pending && bhash_quic_timeout(q->conn, now - q->last) < 0) return 0;
     q->last = now;
-    if (!flush_packets(q, output)) return 0;
-    if (q->pending) return 1;
+    return flush_packets(q, output);
+}
+
+int quic_receive(struct quic_transport *q, BIO *output, const void *packet, size_t size) {
+    int64_t result = bhash_quic_receive(q->conn, (uintptr_t)packet, size);
+    if (result <= 0) return (int)result;
+    return flush_packets(q, output) && quic_update_stream(q) ? 1 : -1;
+}
+
+int quic_events(struct quic_transport *q, BIO *input, BIO *output) {
+    if (!q->conn) return 1;
+    if (!quic_tick(q, output)) return 0;
     /* A busy socket must leave time for the caller's other connections. */
-    for (int i = 0; i < 32 && bhash_quic_status(q->conn) < 2; i++) {
+    for (int i = 0; i < 32 && !q->pending && bhash_quic_status(q->conn) < 2; i++) {
         unsigned char packet[2049];
         BIO_MSG msg = {.data = packet, .data_len = sizeof(packet), .peer = q->source};
         size_t received;
         if (!BIO_recvmmsg(input, &msg, sizeof(msg), 1, 0, &received)) return 0;
         if (!received) break;
         if (input->kind == DGRAM_BIO && !datagram_address_equal(q->peer, q->source)) continue;
-        if (bhash_quic_receive(q->conn, (uintptr_t)packet, msg.data_len) < 0) return 0;
-        if (!flush_packets(q, output)) return 0;
-        if (q->pending) break;
+        if (quic_receive(q, output, packet, msg.data_len) < 0) return 0;
     }
     return 1;
 }

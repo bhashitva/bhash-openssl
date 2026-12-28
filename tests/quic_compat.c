@@ -21,6 +21,13 @@ typedef int udp_socket;
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32) && defined(BHASH_REFERENCE)
+extern long SSL_CTX_ctrl(SSL_CTX *, int, long, void *);
+extern long SSL_ctrl(SSL *, int, long, void *);
+#define SSL_CTX_set1_groups_list(ctx, names) SSL_CTX_ctrl(ctx, 92, 0, (void *)(names))
+#define SSL_set_tlsext_host_name(ssl, name) SSL_ctrl(ssl, 55, 0, (void *)(name))
+#endif
+
 static BIO_ADDR *loopback(unsigned short port) {
     const unsigned char ip[] = {127, 0, 0, 1};
     BIO_ADDR *addr = BIO_ADDR_new();
@@ -73,12 +80,162 @@ static void idle_tls(void) {
     SSL_CTX_free(ctx);
 }
 
-#ifndef BHASH_REFERENCE
 static udp_socket udp(void) {
     udp_socket fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     assert(fd != INVALID_SOCKET);
     return fd;
 }
+
+static void round_trip(SSL *ssl, const char *text, int server) {
+    char data[32];
+    size_t length = strlen(text);
+    assert(length <= sizeof(data));
+    if (!server) assert(SSL_write(ssl, text, (int)length) == (int)length);
+    size_t used = 0;
+    while (used < length) {
+        int n = SSL_read(ssl, data + used, (int)(length - used));
+        if (n <= 0) {
+            fprintf(stderr, "QUIC %s read failed with error %d\n", server ? "server" : "client", SSL_get_error(ssl, n));
+            abort();
+        }
+        used += (size_t)n;
+    }
+    assert(!memcmp(text, data, length));
+    if (server) assert(SSL_write(ssl, data, (int)length) == (int)length);
+}
+
+#ifdef BHASH_REFERENCE
+static SSL *reference_client(udp_socket fd, const char *host, const char *group, unsigned short port) {
+    static const unsigned char alpn[] = "\x0a" "bhash-test";
+    SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_client_method());
+    assert(ctx && SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    assert(SSL_CTX_set1_groups_list(ctx, group));
+    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256"));
+    assert(!SSL_CTX_set_alpn_protos(ctx, alpn, sizeof(alpn) - 1));
+    SSL *ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    assert(ssl && SSL_set_fd(ssl, (int)fd) && SSL_set_blocking_mode(ssl, 1));
+    BIO_ADDR *target = loopback(port);
+    assert(SSL_set1_initial_peer_addr(ssl, target));
+    BIO_ADDR_free(target);
+    assert(SSL_set1_host(ssl, host) && SSL_set_tlsext_host_name(ssl, host));
+    int r = SSL_connect(ssl);
+    if (r != 1) {
+        fprintf(stderr, "OpenSSL %s connect failed with error %d\n", group, SSL_get_error(ssl, r));
+        abort();
+    }
+    assert(SSL_get_verify_result(ssl) == X509_V_OK);
+    const unsigned char *selected;
+    unsigned int size;
+    SSL_get0_alpn_selected(ssl, &selected, &size);
+    assert(size == 10 && !memcmp(selected, "bhash-test", size));
+    return ssl;
+}
+
+static void reference_pair(unsigned short port, const char *profile, const char *group) {
+    const char *host = !strcmp(profile, "rsa") ? "other.example.test" : "server.example.test";
+    udp_socket first = udp(), second = udp();
+    SSL *a = reference_client(first, host, group, port);
+    SSL *b = reference_client(second, host, group, port);
+    round_trip(a, "first", 0);
+    round_trip(b, "second", 0);
+    assert(SSL_stream_conclude(a, 0));
+    char end;
+    assert(SSL_read(a, &end, 1) == 0);
+    SSL_free(a);
+    closesocket(first);
+    round_trip(b, "still connected", 0);
+    assert(SSL_stream_conclude(b, 0));
+    assert(SSL_read(b, &end, 1) == 0);
+    SSL_free(b);
+    closesocket(second);
+    puts("OpenSSL clients verified the hostname, ALPN and independent streams");
+}
+#else
+static int protocol(SSL *ssl, const unsigned char **out, unsigned char *length,
+                    const unsigned char *in, unsigned int size, void *arg) {
+    assert(SSL_is_connection(ssl) && SSL_get0_listener(ssl));
+    int *calls = arg;
+    (*calls)++;
+    if (size != 11 || in[0] != 10 || memcmp(in + 1, "bhash-test", 10))
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    *out = in + 1;
+    *length = 10;
+    return SSL_TLSEXT_ERR_OK;
+}
+
+static SSL *accept_peer(SSL *listener, const char *group) {
+    SSL *conn = SSL_accept_connection(listener, 0);
+    assert(conn && SSL_is_connection(conn) && SSL_get0_listener(conn) == listener);
+    assert(SSL_accept(conn) == 1 && SSL_is_init_finished(conn));
+    assert(SSL_set_default_stream_mode(conn, SSL_DEFAULT_STREAM_MODE_NONE));
+    const char *selected = SSL_get0_group_name(conn);
+    assert(selected && !strcmp(selected, group));
+    const unsigned char *name;
+    unsigned int size;
+    SSL_get0_alpn_selected(conn, &name, &size);
+    assert(size == 10 && !memcmp(name, "bhash-test", size));
+    return conn;
+}
+
+static SSL *accept_stream(SSL *conn) {
+    SSL *stream = SSL_accept_stream(conn, 0);
+    assert(stream && SSL_get0_connection(stream) == conn && SSL_get_stream_id(stream) == 0);
+    assert(!SSL_get_accept_stream_queue_len(conn) && !SSL_accept_stream(conn, SSL_ACCEPT_STREAM_NO_BLOCK));
+    return stream;
+}
+
+static void finish_peer(SSL *conn, SSL *stream) {
+    char end;
+    assert(SSL_read(stream, &end, 1) == 0 && SSL_get_error(stream, 0) == SSL_ERROR_ZERO_RETURN);
+    assert(SSL_stream_conclude(stream, 0));
+    SSL_free(stream);
+    assert(SSL_shutdown(conn) == 1);
+    SSL_free(conn);
+}
+
+static void serve(const char *profile, const char *group) {
+    int rsa = !strcmp(profile, "rsa"), calls = 0;
+    SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_server_method());
+    assert(ctx && SSL_CTX_set1_groups_list(ctx, group));
+    assert(SSL_CTX_use_certificate_chain_file(ctx, rsa ? "compat-site.pem" : "compat-chain.pem"));
+    assert(SSL_CTX_use_PrivateKey_file(ctx, rsa ? "compat-site.key" : "compat-key.pem", SSL_FILETYPE_PEM));
+    SSL_CTX_set_alpn_select_cb(ctx, protocol, &calls);
+    assert(!SSL_new_listener(ctx, 1));
+    SSL *listener = SSL_new_listener(ctx, 0);
+    SSL_CTX_free(ctx);
+    assert(listener && SSL_is_listener(listener) && SSL_get0_listener(listener) == listener);
+    udp_socket fd = udp();
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(!bind(fd, (struct sockaddr *)&address, sizeof(address)));
+    socklen_t length = sizeof(address);
+    assert(!getsockname(fd, (struct sockaddr *)&address, &length));
+    assert(SSL_set_fd(listener, (int)fd) && SSL_listen(listener) && SSL_listen(listener));
+    assert(!SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK));
+    assert(SSL_get_error(listener, 0) == SSL_ERROR_WANT_READ && !SSL_get_accept_connection_queue_len(listener));
+    printf("%d\n", (int)ntohs(address.sin_port));
+    fflush(stdout);
+    SSL *a = accept_peer(listener, group);
+    SSL *b = accept_peer(listener, group);
+    assert(a != b && calls == 2 && !SSL_get_accept_connection_queue_len(listener));
+    SSL *sa = accept_stream(a);
+    round_trip(sa, "first", 1);
+    SSL *sb = accept_stream(b);
+    round_trip(sb, "second", 1);
+    finish_peer(a, sa);
+    SSL_free(listener);
+    round_trip(sb, "still connected", 1);
+    finish_peer(b, sb);
+    assert(!getsockname(fd, (struct sockaddr *)&address, &length));
+    closesocket(fd);
+    printf("English QUIC listener %s %s passed two concurrent OpenSSL connections\n", profile, group);
+}
+#endif
+
+#ifndef BHASH_REFERENCE
 
 static void sockets(void) {
     udp_socket fd = udp(), sender = udp();
@@ -243,12 +400,12 @@ int main(int argc, char **argv) {
         puts("English BIO_ADDR, datagram boundaries and TLS idle timeout passed");
 #endif
     } else {
-#ifdef BHASH_REFERENCE
-        (void)argv;
-        return 1;
-#else
         assert(argc == 4);
-        exchange((unsigned short)atoi(argv[1]), argv[2], argv[3], !strcmp(argv[3], "X25519"));
+#ifdef BHASH_REFERENCE
+        reference_pair((unsigned short)atoi(argv[1]), argv[2], argv[3]);
+#else
+        if (!strcmp(argv[1], "server")) serve(argv[2], argv[3]);
+        else exchange((unsigned short)atoi(argv[1]), argv[2], argv[3], !strcmp(argv[3], "X25519"));
 #endif
     }
 #ifdef _WIN32

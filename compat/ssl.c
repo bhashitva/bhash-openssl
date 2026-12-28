@@ -2,8 +2,9 @@
 
 struct ssl_method_st { enum role role; int quic; };
 static const SSL_METHOD any = {UNSET, 0}, client = {CLIENT, 0}, server = {SERVER, 0};
-static const SSL_METHOD quic_client = {CLIENT, 1};
+static const SSL_METHOD quic_client = {CLIENT, 1}, quic_server = {SERVER, 1};
 const SSL_METHOD *OSSL_QUIC_client_method(void) { return &quic_client; }
+const SSL_METHOD *OSSL_QUIC_server_method(void) { return &quic_server; }
 const SSL_METHOD *TLS_method(void) { return &any; }
 const SSL_METHOD *TLS_client_method(void) { return &client; }
 const SSL_METHOD *TLS_server_method(void) { return &server; }
@@ -98,6 +99,9 @@ struct peer_identity {
 enum post_auth_state { PHA_IDLE, PHA_SCHEDULED, PHA_QUEUED, PHA_WAITING };
 
 struct ssl_st {
+    atomic_uint refs;
+    SSL *parent, *connections, *next;
+    int listener, listening, pumping, blocking, stream, accepted;
     SSL_SESSION *session, *issued, *lookup;
     uint32_t early_limit, early_sent;
     int early_write, early_read, early_finished, reused;
@@ -756,7 +760,7 @@ static int64_t select_alpn(uintptr_t context, const unsigned char *input, int64_
     return size;
 }
 
-SSL *SSL_new(SSL_CTX *ctx) {
+static SSL *new_ssl(SSL_CTX *ctx, SSL *stream_parent) {
     if (!ctx) {
         compat_error(BAD_ARGUMENT);
         return NULL;
@@ -766,7 +770,13 @@ SSL *SSL_new(SSL_CTX *ctx) {
         compat_error(NO_MEMORY);
         return NULL;
     }
-    if (ctx->method->quic) {
+    atomic_init(&ssl->refs, 1);
+    if (stream_parent) {
+        ssl->quic = stream_parent->quic;
+        ssl->parent = stream_parent;
+        ssl->stream = 1;
+        SSL_up_ref(stream_parent);
+    } else if (ctx->method->quic) {
         ssl->quic = calloc(1, sizeof(*ssl->quic));
         if (!ssl->quic) {
             free(ssl);
@@ -786,6 +796,44 @@ SSL *SSL_new(SSL_CTX *ctx) {
     ssl->early_limit = ctx->early_limit;
     ssl->alpn = ctx->alpn;
     return ssl;
+}
+
+SSL *SSL_new(SSL_CTX *ctx) { return new_ssl(ctx, NULL); }
+
+int SSL_up_ref(SSL *ssl) {
+    if (!ssl) return 0;
+    atomic_fetch_add(&ssl->refs, 1);
+    return 1;
+}
+
+SSL *SSL_new_listener(SSL_CTX *ctx, uint64_t flags) {
+    if (!ctx || ctx->method != &quic_server || flags) {
+        compat_error(BAD_ARGUMENT);
+        return NULL;
+    }
+    SSL *ssl = SSL_new(ctx);
+    if (ssl) {
+        ssl->listener = 1;
+        ssl->blocking = 1;
+    }
+    return ssl;
+}
+
+int SSL_is_listener(SSL *ssl) { return ssl && ssl->listener; }
+int SSL_is_connection(SSL *ssl) { return ssl && ssl->quic && !ssl->listener && !ssl->stream; }
+SSL *SSL_get0_connection(SSL *ssl) {
+    if (ssl && ssl->stream) return ssl->parent;
+    return SSL_is_connection(ssl) ? ssl : NULL;
+}
+
+SSL *SSL_get0_listener(SSL *ssl) {
+    if (SSL_is_listener(ssl)) return ssl;
+    SSL *conn = SSL_get0_connection(ssl);
+    return conn ? conn->parent : NULL;
+}
+
+static int bio_locked(const SSL *ssl) {
+    return ssl->tls || ssl->listening || (ssl->quic && ssl->quic->conn);
 }
 
 SSL_CTX *SSL_get_SSL_CTX(const SSL *ssl) { return ssl ? ssl->ctx : NULL; }
@@ -821,10 +869,25 @@ static void clear_identity(struct peer_identity *identity) {
 }
 
 void SSL_free(SSL *ssl) {
-    if (!ssl) return;
+    if (!ssl || atomic_fetch_sub(&ssl->refs, 1) != 1) return;
+    // The listener owns queued connections. Once accepted, the connection
+    // retains the listener and removes its own weak list entry on release.
+    SSL *parent = ssl->parent;
+    if (ssl->listener) {
+        while (ssl->connections) {
+            SSL *child = ssl->connections;
+            ssl->connections = child->next;
+            child->parent = NULL;
+            SSL_free(child);
+        }
+    } else if (parent && !ssl->stream) {
+        SSL **link = &parent->connections;
+        while (*link && *link != ssl) link = &(*link)->next;
+        if (*link) *link = ssl->next;
+    }
     if (ssl->version == TLS1_2_VERSION) bhash_tls12_free(ssl->tls);
     else if (ssl->tls) bhash_tls13_free(ssl->tls);
-    quic_free(ssl->quic);
+    if (!ssl->stream) quic_free(ssl->quic);
     release_bios(ssl);
     SSL_SESSION_free(ssl->session);
     SSL_SESSION_free(ssl->issued);
@@ -836,28 +899,31 @@ void SSL_free(SSL *ssl) {
     OPENSSL_free(ssl->response);
     free(ssl->sni);
     free(ssl);
+    SSL_free(parent);
 }
 
 void SSL_set0_rbio(SSL *ssl, BIO *input) {
-    if (!ssl || ssl->tls || (ssl->quic && ssl->quic->conn)) {
+    if (!ssl || bio_locked(ssl)) {
         compat_error(BAD_CONFIGURATION);
         return;
     }
     BIO_free(ssl->input);
     ssl->input = input;
+    if (ssl->listener && input && input->kind == DGRAM_PAIR_BIO) ssl->blocking = 0;
 }
 
 void SSL_set0_wbio(SSL *ssl, BIO *output) {
-    if (!ssl || ssl->tls || (ssl->quic && ssl->quic->conn)) {
+    if (!ssl || bio_locked(ssl)) {
         compat_error(BAD_CONFIGURATION);
         return;
     }
     BIO_free(ssl->output);
     ssl->output = output;
+    if (ssl->listener && output && output->kind == DGRAM_PAIR_BIO) ssl->blocking = 0;
 }
 
 void SSL_set_bio(SSL *ssl, BIO *input, BIO *output) {
-    if (!ssl || ssl->tls || (ssl->quic && ssl->quic->conn)) {
+    if (!ssl || bio_locked(ssl)) {
         compat_error(BAD_CONFIGURATION);
         return;
     }
@@ -878,7 +944,7 @@ BIO *SSL_get_rbio(const SSL *ssl) { return ssl ? ssl->input : NULL; }
 BIO *SSL_get_wbio(const SSL *ssl) { return ssl ? ssl->output : NULL; }
 
 int SSL_set_fd(SSL *ssl, int fd) {
-    if (!ssl || ssl->tls || (ssl->quic && ssl->quic->conn)) return compat_error(BAD_CONFIGURATION);
+    if (!ssl || bio_locked(ssl)) return compat_error(BAD_CONFIGURATION);
     BIO *bio = ssl->quic ? BIO_new_dgram(fd, BIO_NOCLOSE) : BIO_new_socket(fd, BIO_NOCLOSE);
     if (!bio) return 0;
     SSL_set_bio(ssl, bio, bio);
@@ -1724,7 +1790,7 @@ int SSL_read_early_data(SSL *ssl, void *buf, size_t length, size_t *readbytes) {
 int SSL_is_quic(const SSL *ssl) { return ssl && ssl->quic; }
 
 int SSL_set1_initial_peer_addr(SSL *ssl, const BIO_ADDR *addr) {
-    if (!SSL_is_quic(ssl) || ssl->quic->conn || !datagram_ip(addr) || !BIO_ADDR_rawport(addr))
+    if (!SSL_is_quic(ssl) || ssl->role != CLIENT || ssl->quic->conn || !datagram_ip(addr) || !BIO_ADDR_rawport(addr))
         return compat_error(BAD_ARGUMENT);
     BIO_ADDR *copy = BIO_ADDR_dup(addr);
     if (!copy) return 0;
@@ -1733,34 +1799,290 @@ int SSL_set1_initial_peer_addr(SSL *ssl, const BIO_ADDR *addr) {
     return 1;
 }
 
-int SSL_set_blocking_mode(SSL *ssl, int blocking) { return SSL_is_quic(ssl) && !blocking; }
-int SSL_get_blocking_mode(SSL *ssl) { return SSL_is_quic(ssl) ? 0 : -1; }
-int SSL_net_read_desired(SSL *ssl) {
-    return SSL_is_quic(ssl) && ssl->quic->conn && !ssl->failed && !ssl->sent && !ssl->quic->pending;
+static int quic_ready(SSL *ssl) {
+    if (ssl->cipher || bhash_quic_status(ssl->quic->conn) != 1) return 1;
+    int64_t size = bhash_tls13_get_alpn(ssl->quic->conn, (uintptr_t)ssl->selected, sizeof(ssl->selected));
+    if (size <= 0) return 0;
+    ssl->selected_size = (unsigned int)size;
+    ssl->version = TLS1_3_VERSION;
+    ssl->cipher = &suites[0];
+    return 1;
 }
+
+static int quic_group(const SSL_CTX *ctx) {
+    return ctx->group_count ? ctx->groups[0] : BHASH_TLS13_X25519;
+}
+
+int SSL_listen(SSL *ssl) {
+    if (!SSL_is_listener(ssl) || ssl->failed) return compat_error(BAD_CONFIGURATION);
+    if (ssl->listening) return 1;
+    SSL_CTX *ctx = ssl->ctx;
+    int group = quic_group(ctx);
+    if (ctx->maximum == TLS1_2_VERSION || ctx->group_count > 1 ||
+        (group != BHASH_TLS13_X25519 && group != BHASH_TLS13_X25519MLKEM768 &&
+         group != BHASH_TLS13_SECP256R1MLKEM768 && group != BHASH_TLS13_SECP384R1MLKEM1024) ||
+        (ctx->cipher && ctx->cipher != suites[0].id) || ssl->verify.mode || ctx->servername ||
+        ctx->staples.count || ctx->offline.count || ctx->status_cb ||
+        (!ctx->select && !ssl->alpn.length) || !SSL_CTX_check_private_key(ctx) ||
+        !ssl->input || !ssl->output || ssl->input->kind != DGRAM_BIO || ssl->output->kind != DGRAM_BIO ||
+        ssl->input->connected || ssl->output->connected || !datagram_prepare(ssl->input) ||
+        (ssl->output != ssl->input && !datagram_prepare(ssl->output)))
+        return compat_error(BAD_CONFIGURATION);
+    ssl->quic->source = BIO_ADDR_new();
+    if (!ssl->quic->source) return 0;
+    ssl->listening = 1;
+    return 1;
+}
+
+static SSL *new_peer(SSL *listener, const unsigned char *id, size_t length) {
+    SSL_CTX *ctx = listener->ctx;
+    SSL *ssl = SSL_new(ctx);
+    if (!ssl) return NULL;
+    struct quic_transport *q = ssl->quic;
+    q->peer = BIO_ADDR_dup(listener->quic->source);
+    memcpy(q->initial_id, id, length);
+    q->initial_size = length;
+    ssl->alpn = listener->alpn;
+    ssl->blocking = listener->blocking;
+    ssl->input = listener->input;
+    ssl->output = listener->output;
+    BIO_up_ref(ssl->input);
+    BIO_up_ref(ssl->output);
+    bhash_tls13_der_certificate chain[32];
+    certificate_chain(ctx, chain);
+    if (q->peer) {
+        q->conn = bhash_compat_quic_server((uintptr_t)chain, ctx->count, (uintptr_t)ctx->key->der,
+            ctx->key->der_length, ssl->alpn.length ? (uintptr_t)ssl->alpn.list : 0, ssl->alpn.length,
+            quic_group(ctx), ctx->select ? (uintptr_t)select_alpn : 0, (uintptr_t)ssl);
+    }
+    if (!q->conn || bhash_compat_quic_timer(q->conn, (uintptr_t)&q->last) < 0 || !quic_update_stream(q)) {
+        SSL_free(ssl);
+        return NULL;
+    }
+    ssl->parent = listener;
+    return ssl;
+}
+
+static int peer_packet(SSL *listener, const unsigned char *packet, size_t length) {
+    // QUIC v1 uses a length-prefixed destination ID in long headers.
+    // Short headers carry the server's fixed eight-byte ID.
+    if (length < 21 || length > 2048 || !(packet[0] & 0x40)) return 1;
+    int long_header = packet[0] & 0x80;
+    int initial = long_header && !(packet[0] & 0x30);
+    const unsigned char *id = packet + (long_header ? 6 : 1);
+    size_t size = long_header ? packet[5] : 8;
+    if (size > 20 || size > length - (long_header ? 6u : 1u) ||
+        (long_header && memcmp(packet + 1, "\0\0\0\1", 4))) return 1;
+    SSL **link = &listener->connections;
+    unsigned count = 0;
+    for (; *link; link = &(*link)->next) {
+        struct quic_transport *q = (*link)->quic;
+        count++;
+        if (!datagram_address_equal(q->peer, listener->quic->source)) continue;
+        if (size == 8 && !memcmp(id, q->local_id, 8)) break;
+        if (initial && size == q->initial_size && !memcmp(id, q->initial_id, size)) break;
+    }
+    int fresh = !*link;
+    if (fresh) {
+        if (!initial || length < 1200 || size < 8 || count >= 32) return 1;
+        *link = new_peer(listener, id, size);
+        if (!*link) return 0;
+    }
+    SSL *ssl = *link;
+    if (ssl->failed || ssl->sent) return 1;
+    int result = quic_receive(ssl->quic, ssl->output, packet, length);
+    if (result > 0 && quic_ready(ssl)) return 1;
+    if (!result && !fresh) return 1;
+    if (ssl->accepted) {
+        ssl->failed = 1;
+        ssl->error = SSL_ERROR_SSL;
+    } else {
+        *link = ssl->next;
+        ssl->parent = NULL;
+        SSL_free(ssl);
+    }
+    return 1;
+}
+
+static int listener_events(SSL *listener) {
+    if (!listener->listening) return 1;
+    if (listener->pumping) return 0;
+    listener->pumping = 1;
+    SSL **link = &listener->connections;
+    while (*link) {
+        SSL *ssl = *link;
+        if (!ssl->failed && !quic_tick(ssl->quic, ssl->output)) {
+            ssl->failed = 1;
+            ssl->error = SSL_ERROR_SSL;
+        }
+        if (!ssl->accepted && (ssl->failed || bhash_quic_status(ssl->quic->conn) == 2)) {
+            *link = ssl->next;
+            ssl->parent = NULL;
+            SSL_free(ssl);
+        } else link = &ssl->next;
+    }
+    int ok = 1;
+    for (int i = 0; i < 32; i++) {
+        unsigned char packet[2049];
+        BIO_MSG msg = {.data = packet, .data_len = sizeof(packet), .peer = listener->quic->source};
+        size_t count;
+        ok = BIO_recvmmsg(listener->input, &msg, sizeof(msg), 1, 0, &count);
+        if (!ok || !count) break;
+        if (!peer_packet(listener, packet, msg.data_len)) {
+            ok = 0;
+            break;
+        }
+    }
+    listener->pumping = 0;
+    return ok;
+}
+
+static int queued(const SSL *ssl) {
+    return !ssl->accepted && ssl->cipher && !ssl->failed && bhash_quic_status(ssl->quic->conn) == 1;
+}
+
+size_t SSL_get_accept_connection_queue_len(SSL *ssl) {
+    size_t count = 0;
+    if (SSL_is_listener(ssl))
+        for (SSL *peer = ssl->connections; peer; peer = peer->next) count += queued(peer);
+    return count;
+}
+
+SSL *SSL_accept_connection(SSL *ssl, uint64_t flags) {
+    if ((flags & ~SSL_ACCEPT_CONNECTION_NO_BLOCK) || !SSL_listen(ssl)) return NULL;
+    for (;;) {
+        if (!SSL_handle_events(ssl)) return NULL;
+        for (SSL *peer = ssl->connections; peer; peer = peer->next) {
+            if (!queued(peer)) continue;
+            peer->accepted = 1;
+            SSL_up_ref(ssl);
+            ssl->error = SSL_ERROR_NONE;
+            return peer;
+        }
+        if (!ssl->blocking || (flags & SSL_ACCEPT_CONNECTION_NO_BLOCK)) {
+            ssl->error = SSL_ERROR_WANT_READ;
+            return NULL;
+        }
+        if (!quic_wait(ssl)) {
+            fail(ssl, BAD_BIO);
+            return NULL;
+        }
+    }
+}
+
+int SSL_set_blocking_mode(SSL *ssl, int blocking) {
+    if (!SSL_is_quic(ssl) || (blocking && (!ssl->input || !ssl->output ||
+        ssl->input->kind != DGRAM_BIO || ssl->output->kind != DGRAM_BIO))) return 0;
+    ssl->blocking = blocking != 0;
+    return 1;
+}
+
+int SSL_get_blocking_mode(SSL *ssl) { return SSL_is_quic(ssl) ? ssl->blocking : -1; }
+
+int SSL_net_read_desired(SSL *ssl) {
+    if (!SSL_is_quic(ssl) || ssl->failed) return 0;
+    if (ssl->listener) return ssl->listening;
+    SSL *conn = SSL_get0_connection(ssl);
+    return conn->quic->conn && !conn->sent && !conn->failed && !conn->quic->pending;
+}
+
 int SSL_net_write_desired(SSL *ssl) {
-    return SSL_is_quic(ssl) && !ssl->failed && ssl->quic->pending != 0;
+    if (!SSL_is_quic(ssl) || ssl->failed) return 0;
+    if (!ssl->listener) return ssl->quic->pending != 0;
+    for (SSL *peer = ssl->connections; peer; peer = peer->next)
+        if (!peer->failed && peer->quic->pending) return 1;
+    return 0;
 }
 
 int SSL_get_event_timeout(SSL *ssl, struct timeval *tv, int *infinite) {
-    return ssl && !ssl->failed && quic_deadline(ssl->quic, tv, infinite);
+    if (!ssl || ssl->failed) return 0;
+    int64_t delay = quic_delay(ssl->quic);
+    if (ssl->listener) {
+        for (SSL *peer = ssl->connections; peer; peer = peer->next) {
+            if (peer->failed) continue;
+            int64_t next = quic_delay(peer->quic);
+            if (next >= 0 && next < delay) delay = next;
+        }
+    }
+    return quic_timeout(delay, tv, infinite);
 }
 
 int SSL_handle_events(SSL *ssl) {
     if (!ssl || ssl->failed) return 0;
-    struct quic_transport *q = ssl->quic;
-    if (!q || !q->conn) return 1;
-    if (!quic_events(q, ssl->input, ssl->output)) {
+    if (!ssl->quic) return 1;
+    SSL *listener = SSL_get0_listener(ssl);
+    if (listener) {
+        if (!listener_events(listener)) {
+            fail(listener, BAD_BIO);
+            return 0;
+        }
+        if (ssl->stream && ssl->parent->failed) ssl->failed = 1;
+        return !ssl->failed;
+    }
+    if (!ssl->quic->conn) return 1;
+    if (!quic_events(ssl->quic, ssl->input, ssl->output) || !quic_ready(ssl)) {
         fail(ssl, BAD_HANDSHAKE);
         return 0;
     }
-    if (!ssl->cipher && bhash_quic_status(q->conn) == 1) {
-        ssl->version = TLS1_3_VERSION;
-        ssl->cipher = &suites[0];
-        ssl->selected_size = ssl->alpn.list[0];
-        memcpy(ssl->selected, ssl->alpn.list + 1, ssl->selected_size);
-    }
     return 1;
+}
+
+int SSL_set_default_stream_mode(SSL *ssl, uint32_t mode) {
+    if (!SSL_is_connection(ssl) || ssl->quic->stream_taken) return 0;
+    return mode == (ssl->role == SERVER ? SSL_DEFAULT_STREAM_MODE_NONE : SSL_DEFAULT_STREAM_MODE_AUTO_BIDI);
+}
+
+size_t SSL_get_accept_stream_queue_len(SSL *ssl) {
+    return SSL_is_connection(ssl) && ssl->role == SERVER && ssl->accepted && !ssl->failed &&
+        !ssl->sent && ssl->quic->stream_open && !ssl->quic->stream_taken &&
+        bhash_quic_status(ssl->quic->conn) == 1;
+}
+
+SSL *SSL_accept_stream(SSL *ssl, uint64_t flags) {
+    if (!SSL_is_connection(ssl) || ssl->role != SERVER || !ssl->accepted ||
+        (flags & ~SSL_ACCEPT_STREAM_NO_BLOCK) || ssl->quic->stream_taken) return NULL;
+    for (;;) {
+        if (!SSL_handle_events(ssl)) return NULL;
+        if (SSL_get_accept_stream_queue_len(ssl)) break;
+        if (ssl->sent || bhash_quic_status(ssl->quic->conn) == 2) {
+            ssl->error = SSL_ERROR_ZERO_RETURN;
+            return NULL;
+        }
+        if (!ssl->blocking || (flags & SSL_ACCEPT_STREAM_NO_BLOCK)) {
+            ssl->error = SSL_ERROR_WANT_READ;
+            return NULL;
+        }
+        if (!quic_wait(ssl->parent)) {
+            fail(ssl, BAD_BIO);
+            return NULL;
+        }
+    }
+    SSL *stream = new_ssl(ssl->ctx, ssl);
+    if (!stream) return NULL;
+    stream->input = ssl->input;
+    stream->output = ssl->output;
+    BIO_up_ref(stream->input);
+    BIO_up_ref(stream->output);
+    stream->blocking = ssl->blocking;
+    stream->cipher = ssl->cipher;
+    stream->version = ssl->version;
+    stream->selected_size = ssl->selected_size;
+    memcpy(stream->selected, ssl->selected, ssl->selected_size);
+    ssl->quic->stream_taken = 1;
+    ssl->error = SSL_ERROR_NONE;
+    return stream;
+}
+
+uint64_t SSL_get_stream_id(SSL *ssl) {
+    return ssl && ssl->quic && (ssl->stream || (ssl->role == CLIENT && ssl->quic->stream_taken))
+        ? 0 : UINT64_MAX;
+}
+
+int SSL_stream_conclude(SSL *ssl, uint64_t flags) {
+    if (flags || SSL_get_stream_id(ssl) != 0 || ssl->failed) return 0;
+    if (!ssl->quic->concluded && bhash_quic_finish(ssl->quic->conn) != 1) return 0;
+    ssl->quic->concluded = 1;
+    return SSL_handle_events(ssl);
 }
 
 static int quic_handshake(SSL *ssl) {
@@ -1775,15 +2097,20 @@ static int quic_handshake(SSL *ssl) {
             !ssl->alpn.list[0] || ssl->alpn.length != 1u + ssl->alpn.list[0])
             return fail(ssl, BAD_CONFIGURATION);
         ssl->param.locked = 1;
-        uint16_t group = ctx->group_count ? ctx->groups[0] : BHASH_TLS13_X25519;
+        uint16_t group = (uint16_t)quic_group(ctx);
         if (!quic_start(ssl->quic, ssl->input, ssl->output, &ctx->store, ssl->param.host, ssl->alpn.list, group))
             return fail(ssl, BAD_CONFIGURATION);
     }
-    if (!SSL_handle_events(ssl)) return -1;
-    if (ssl->quic->pending) return retry(ssl, BHASH_TLS13_WANT_WRITE, BAD_RECORD);
-    if (!ssl->cipher) return retry(ssl, BHASH_TLS13_WANT_READ, BAD_HANDSHAKE);
-    ssl->error = SSL_ERROR_NONE;
-    return 1;
+    do {
+        if (!SSL_handle_events(ssl)) return -1;
+        if (!ssl->quic->pending && ssl->cipher) {
+            ssl->error = SSL_ERROR_NONE;
+            return 1;
+        }
+        if (!ssl->blocking) return retry(ssl, ssl->quic->pending ? BHASH_TLS13_WANT_WRITE :
+                                        BHASH_TLS13_WANT_READ, BAD_HANDSHAKE);
+    } while (quic_wait(ssl));
+    return fail(ssl, BAD_BIO);
 }
 
 int SSL_do_handshake(SSL *ssl) {
@@ -1827,10 +2154,18 @@ static int read_data(SSL *ssl, void *buf, int length, int peek) {
     if (SSL_do_handshake(ssl) != 1) return -1;
     int64_t n;
     if (ssl->quic) {
-        if (peek) return fail(ssl, BAD_CONFIGURATION);
-        n = bhash_quic_read(ssl->quic->conn, (uintptr_t)buf, length);
-        if (n == -2) return retry(ssl, BHASH_TLS13_CLOSED, BAD_RECORD);
-        return n > 0 ? (int)n : retry(ssl, n, BAD_RECORD);
+        if (peek || (ssl->role == SERVER && !ssl->stream)) return fail(ssl, BAD_CONFIGURATION);
+        for (;;) {
+            n = bhash_quic_read(ssl->quic->conn, (uintptr_t)buf, length);
+            if (n > 0) {
+                ssl->quic->available -= (uint64_t)n;
+                return (int)n;
+            }
+            if (n == -2 || (!n && bhash_quic_status(ssl->quic->conn) == 2))
+                return retry(ssl, BHASH_TLS13_CLOSED, BAD_RECORD);
+            if (n < 0 || !ssl->blocking) return retry(ssl, n, BAD_RECORD);
+            if (!quic_wait(ssl) || !SSL_handle_events(ssl)) return fail(ssl, BAD_BIO);
+        }
     }
     if (peek) n = bhash_compat_peek(ssl->tls, (uintptr_t)buf, length, ssl->version);
     else if (ssl->version == TLS1_2_VERSION) n = bhash_tls12_read(ssl->tls, (uintptr_t)buf, length);
@@ -1848,8 +2183,11 @@ int SSL_write(SSL *ssl, const void *buf, int length) {
         return fail(ssl, BAD_ARGUMENT);
     if (SSL_do_handshake(ssl) != 1) return -1;
     if (ssl->quic) {
+        if ((ssl->role == SERVER && !ssl->stream) || ssl->quic->concluded)
+            return fail(ssl, BAD_CONFIGURATION);
         int64_t n = bhash_quic_write(ssl->quic->conn, (uintptr_t)buf, length);
         if (n <= 0) return retry(ssl, n, BAD_RECORD);
+        ssl->quic->stream_taken = 1;
         return SSL_handle_events(ssl) ? (int)n : -1;
     }
     ssl->write_data = buf;
@@ -1895,13 +2233,19 @@ int SSL_write_ex(SSL *ssl, const void *buf, size_t length, size_t *written) {
 }
 
 int SSL_pending(const SSL *ssl) {
+    if (ssl && ssl->quic && !ssl->failed && (ssl->stream || ssl->role == CLIENT))
+        return (int)ssl->quic->available;
     uint64_t info[3];
     return ssl && ssl->tls && ssl->cipher && !ssl->failed && bhash_compat_tls_info(ssl->tls, (uintptr_t)info)
         ? (int)info[1] : 0;
 }
 
 int SSL_get_shutdown(const SSL *ssl) {
-    if (ssl && ssl->quic) return ssl->sent ? SSL_SENT_SHUTDOWN : 0;
+    if (ssl && ssl->quic) {
+        if (ssl->stream) ssl = ssl->parent;
+        if (ssl->sent) return SSL_SENT_SHUTDOWN;
+        return ssl->quic->conn && bhash_quic_status(ssl->quic->conn) == 2 ? SSL_RECEIVED_SHUTDOWN : 0;
+    }
     uint64_t info[3];
     if (!ssl || !ssl->cipher || ssl->failed || !bhash_compat_tls_info(ssl->tls, (uintptr_t)info)) return 0;
     return (info[2] & 1 ? SSL_RECEIVED_SHUTDOWN : 0) | (info[2] & 2 ? SSL_SENT_SHUTDOWN : 0);
@@ -1911,6 +2255,7 @@ int SSL_shutdown(SSL *ssl) {
     if (!ssl || ssl->failed) return -1;
     if (!ssl->cipher || ssl->write_data) return fail(ssl, BAD_CONFIGURATION);
     if (ssl->quic) {
+        if (ssl->stream) return SSL_stream_conclude(ssl, 0) ? 1 : -1;
         if (!ssl->sent && bhash_quic_close(ssl->quic->conn) != 1) return fail(ssl, BAD_RECORD);
         ssl->sent = 1;
         if (!SSL_handle_events(ssl)) return -1;

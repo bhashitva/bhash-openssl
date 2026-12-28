@@ -71,6 +71,24 @@ typedef int (*SSL_CTX_alpn_select_cb_func)(SSL *ssl, const unsigned char **out,
 
 const SSL_METHOD *TLS_method(void);
 const SSL_METHOD *OSSL_QUIC_client_method(void);
+const SSL_METHOD *OSSL_QUIC_server_method(void);
+#define SSL_ACCEPT_CONNECTION_NO_BLOCK (1UL << 0)
+#define SSL_ACCEPT_STREAM_NO_BLOCK (1U << 0)
+#define SSL_DEFAULT_STREAM_MODE_NONE 0
+#define SSL_DEFAULT_STREAM_MODE_AUTO_BIDI 1
+SSL *SSL_new_listener(SSL_CTX *ctx, uint64_t flags);
+int SSL_is_listener(SSL *ssl);
+SSL *SSL_get0_listener(SSL *ssl);
+int SSL_listen(SSL *ssl);
+SSL *SSL_accept_connection(SSL *ssl, uint64_t flags);
+size_t SSL_get_accept_connection_queue_len(SSL *ssl);
+int SSL_is_connection(SSL *ssl);
+SSL *SSL_get0_connection(SSL *ssl);
+int SSL_set_default_stream_mode(SSL *ssl, uint32_t mode);
+SSL *SSL_accept_stream(SSL *ssl, uint64_t flags);
+size_t SSL_get_accept_stream_queue_len(SSL *ssl);
+uint64_t SSL_get_stream_id(SSL *ssl);
+int SSL_stream_conclude(SSL *ssl, uint64_t flags);
 int SSL_is_quic(const SSL *ssl);
 int SSL_set1_initial_peer_addr(SSL *ssl, const BIO_ADDR *addr);
 int SSL_set_blocking_mode(SSL *ssl, int blocking);
@@ -166,6 +184,7 @@ int SSL_select_next_proto(unsigned char **out, unsigned char *outlen,
     const unsigned char *server, unsigned int serverlen, const unsigned char *client, unsigned int clientlen);
 
 SSL *SSL_new(SSL_CTX *ctx);
+int SSL_up_ref(SSL *ssl);
 void SSL_free(SSL *ssl);
 SSL_CTX *SSL_get_SSL_CTX(const SSL *ssl);
 SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx);
