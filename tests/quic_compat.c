@@ -352,6 +352,17 @@ static void pair_clients(unsigned short port, const char *profile, const char *g
     closesocket(first);
     assert(SSL_stream_conclude(b, 0));
     assert(SSL_read(b, &end, 1) == 0);
+    // FIN closes the stream. Keep the UDP socket open until the peer
+    // closes the connection, even if those frames arrive separately.
+    for (int turn = 0; turn < 20 && !(SSL_get_shutdown(b) & SSL_RECEIVED_SHUTDOWN); turn++) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(second, &readable);
+        struct timeval timeout = {0, 50000};
+        assert(select((int)second + 1, &readable, NULL, NULL, &timeout) >= 0);
+        assert(SSL_handle_events(b));
+    }
+    assert(SSL_get_shutdown(b) & SSL_RECEIVED_SHUTDOWN);
     SSL_free(b);
     closesocket(second);
     if (expected) printf("QUIC key updates and negotiation passed for %s %s\n", expected, suite);

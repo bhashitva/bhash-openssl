@@ -80,7 +80,7 @@ Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
 $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
     'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites','SSL_CTX_ctrl',
     'SSL_new_listener','SSL_set_fd','SSL_listen','SSL_accept_connection','SSL_read','SSL_write',
-    'SSL_stream_conclude','SSL_shutdown','SSL_free','TLS_server_method','TLS_client_method',
+    'SSL_stream_conclude','SSL_shutdown','SSL_get_shutdown','SSL_free','TLS_server_method','TLS_client_method',
     'SSL_CTX_load_verify_locations','SSL_CTX_set_verify','SSL_set1_host','SSL_new','SSL_accept','SSL_connect',
     'SSL_version','SSL_get_error','SSL_do_handshake','SSL_key_update','SSL_get_key_update_type',
     'SSL_export_keying_material','SSL_export_keying_material_early','SSL_CTX_set_max_early_data',
