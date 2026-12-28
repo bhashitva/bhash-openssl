@@ -308,7 +308,10 @@ static void check_negotiation(SSL *conn, const char *group, const char *suite) {
 
 static void update_keys(SSL *conn, SSL *stream, int server) {
     assert(!SSL_key_update(stream, SSL_KEY_UPDATE_REQUESTED));
-    assert(SSL_key_update(conn, server ? SSL_KEY_UPDATE_REQUESTED : SSL_KEY_UPDATE_NOT_REQUESTED));
+    if (!SSL_key_update(conn, server ? SSL_KEY_UPDATE_REQUESTED : SSL_KEY_UPDATE_NOT_REQUESTED)) {
+        fprintf(stderr, "QUIC %s key update failed\n", server ? "server" : "client");
+        abort();
+    }
     assert(SSL_get_key_update_type(conn) == SSL_KEY_UPDATE_NONE);
 }
 
@@ -443,7 +446,7 @@ static void serve(const char *profile, const char *group, const char *suite, con
     assert(!getsockname(fd, (struct sockaddr *)&address, &length));
     closesocket(fd);
     if (expected) printf("QUIC key updates and negotiation passed for %s %s\n", expected, suite);
-    printf("QUIC listener %s %s passed two concurrent connections and bidirectional streams\n", profile, group);
+    else printf("QUIC listener %s %s passed two concurrent connections and bidirectional streams\n", profile, group);
 }
 
 #ifndef BHASH_REFERENCE
@@ -539,7 +542,11 @@ static SSL *connect_loopback(SSL *listener, udp_socket fd, unsigned short port, 
         assert(SSL_handle_events(c));
         s = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
     }
-    assert(s && SSL_is_init_finished(c));
+    if (!s || !SSL_is_init_finished(c)) {
+        fprintf(stderr, "QUIC loopback client finished %d, accepted %d, listener error %d\n",
+                SSL_is_init_finished(c), s != NULL, SSL_get_error(listener, 0));
+        abort();
+    }
     assert(SSL_handle_events(c) && SSL_handle_events(listener));
     *client_ssl = c;
     return s;

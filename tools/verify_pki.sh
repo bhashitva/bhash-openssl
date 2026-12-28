@@ -734,6 +734,7 @@ trap 'rm -rf -- "$stage"' EXIT
             X25519:MLKEM1024,MLKEM1024,TLS_CHACHA20_POLY1305_SHA256,MLKEM1024 \
             X25519:SecP256r1MLKEM768,SecP256r1MLKEM768,TLS_AES_128_GCM_SHA256,SecP256r1MLKEM768; do
             IFS=, read -r client_groups server_groups suite expected <<< "$case"
+            echo "QUIC negotiation $profile $case"
             for server_driver in "$quic_compat" "$quic_compat-reference"; do
                 client_driver="$quic_compat-reference"
                 if [[ $server_driver == "$quic_compat-reference" ]]; then client_driver="$quic_compat"; fi

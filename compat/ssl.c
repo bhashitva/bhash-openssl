@@ -157,6 +157,9 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) {
     atomic_init(&ctx->cache_lock, 0);
     atomic_init(&ctx->cached, 0);
     ctx->method = method;
+    // Preserve the original QUIC client profile unless the caller opts
+    // into a different suite or the TLS 1.3 suite list.
+    if (method == &quic_client) ctx->cipher = suites[0].id;
     ctx->store.ctx = ctx;
     ctx->verify.depth = -1;
     return ctx;

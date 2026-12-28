@@ -1607,6 +1607,7 @@ try {
             'X25519:SecP256r1MLKEM768,SecP256r1MLKEM768,TLS_AES_128_GCM_SHA256,SecP256r1MLKEM768'
         )) {
             $clientGroups, $serverGroups, $suite, $expected = $case.Split(',')
+            Write-Host "QUIC negotiation $profile $case"
             foreach ($serverDriver in $quicCompat,$quicCompatReference) {
                 $clientDriver = if ($serverDriver -eq $quicCompat) { $quicCompatReference } else { $quicCompat }
                 $portPath = Join-Path $stage "quic-negotiation-$profile-$(Split-Path $serverDriver -Leaf)"
