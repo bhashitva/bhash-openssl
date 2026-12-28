@@ -43,7 +43,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 
 | Headers | Supported operations |
 | --- | --- |
-| `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
+| `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
 | `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256 and Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA |
@@ -346,7 +346,7 @@ the client advertises both versions and accepts a TLS 1.2-only ClientHello
 with the TLS 1.2 profile below. `SSL_version` and `SSL_get_version` report
 the negotiated version after the handshake. The TLS 1.2 ServerHello includes
 the RFC 8446 downgrade marker on this listener. TLS 1.3-only policies,
-including client authentication, keep their TLS 1.3 requirement.
+including post-handshake authentication, keep their TLS 1.3 requirement.
 
 Set both bounds to TLS 1.2 for a TLS 1.2-only server or client. The English
 client uses the configured maximum for its outgoing handshake.
@@ -362,8 +362,30 @@ The TLS 1.2 profile requires X25519, extended master secrets and secure
 renegotiation signaling. It uses AES-128-GCM with SHA-256 and authenticates
 the server with a P-256 or RSA-2048 certificate. The client verifies the
 chain and DNS or IP SAN. SNI and ALPN use the same callbacks as TLS 1.3.
-Mutual authentication, OCSP, resumption, renegotiation and the CLI remain
-outside this profile.
+For mutual authentication, load the server's trusted client CAs and set
+the verification policy before creating the connection. The same policy
+applies to both protocols on a version-range listener.
+
+```c
+if (!SSL_CTX_load_verify_locations(server_ctx, "client-ca.pem", NULL))
+    return 0;
+SSL_CTX_set_verify(server_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+
+if (!SSL_CTX_use_certificate_chain_file(client_ctx, "client-chain.pem") ||
+    !SSL_CTX_use_PrivateKey_file(client_ctx, "client.key", SSL_FILETYPE_PEM) ||
+    !SSL_CTX_check_private_key(client_ctx))
+    return 0;
+```
+
+With `SSL_VERIFY_PEER` alone the server accepts an empty client certificate
+list. A supplied certificate must pass chain validation, the client-auth
+usage check and proof of private key possession. The client sends its
+identity only when the server requests a compatible certificate. TLS 1.2
+supports P-256 with ECDSA and RSA-2048 with RSA-PSS or PKCS#1 v1.5, all
+using SHA-256. The client's key type is independent of the server's suite.
+After success, use `SSL_get0_peer_certificate`, `SSL_get_peer_cert_chain`
+and `SSL_get0_verified_chain` to inspect the peer. TLS 1.2 OCSP, resumption,
+renegotiation and CLI modes remain outside this profile.
 
 Native applications can use `bhash_tls12_client_new` with a CA file or
 directory and a host name, or `bhash_tls12_server_new` with a leaf-first

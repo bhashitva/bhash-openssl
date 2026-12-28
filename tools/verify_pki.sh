@@ -619,6 +619,14 @@ trap 'rm -rf -- "$stage"' EXIT
         grep -q 'OpenSSL compatibility' $profile_name-reply
         cat $profile_name-port
     done
+    "$reference" req -new -newkey rsa:2048 -noenc -subj /CN=TLS12-RSA-Client \
+        -keyout compat-rsa-client.key -out compat-rsa-client.csr
+    "$reference" x509 -req -in compat-rsa-client.csr -CA compat-issuer.pem -CAkey compat-issuer.key \
+        -days 1 -sha256 -extfile cli.ext -out compat-rsa-client-leaf.pem
+    cat compat-rsa-client-leaf.pem compat-issuer.pem >compat-rsa-client.pem
+    "$reference" x509 -in compat-rsa-client-leaf.pem -outform DER -out compat-rsa-client.der
+    "$reference" dgst -sha256 -binary -out compat-rsa-client.sha256 compat-rsa-client.der
+
     timeout 30 "$compat" 0 range >tls-range-port &
     listener=$!
     for ((i=0; i<100; i++)); do
@@ -645,7 +653,21 @@ trap 'rm -rf -- "$stage"' EXIT
     wait "$listener"
     cat tls-range-port
 
-    for profile in ec rsa; do
+    for profile in ec rsa mtls-ec mtls-rsa; do
+        driver=tls12
+        key_profile=$profile
+        request=()
+        client_identity=()
+        if [[ $profile == mtls-* ]]; then
+            driver=tls12-mtls
+            key_profile=${profile#mtls-}
+            request=(-Verify 2 -verify_return_error -CAfile compat-ca.pem)
+            client_identity=(-cert compat-client-leaf.pem -cert_chain compat-issuer.pem -key compat-client.key)
+            if [[ $key_profile == rsa ]]; then
+                request+=(-client_sigalgs rsa_pkcs1_sha256)
+                client_identity=(-cert compat-rsa-client-leaf.pem -cert_chain compat-issuer.pem -key compat-rsa-client.key)
+            fi
+        fi
         suite=ECDHE-ECDSA-AES128-GCM-SHA256
         site=server.example.test
         identity=(-cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key)
@@ -657,16 +679,16 @@ trap 'rm -rf -- "$stage"' EXIT
         options=(-tls1_2 -cipher "$suite" -groups X25519:P-256 -alpn http/1.1)
         port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 \
-            "${options[@]}" "${identity[@]}" >tls12-server.log 2>&1 &
+            "${options[@]}" "${identity[@]}" "${request[@]}" >tls12-server.log 2>&1 &
         listener=$!
         for ((i=0; i<100; i++)); do
             if grep -q ACCEPT tls12-server.log; then break; fi
             sleep .05
         done
-        timeout 20 "$compat" "$port" tls12 "$profile"
+        timeout 20 "$compat" "$port" "$driver" "$key_profile"
         wait "$listener"
         port_file="tls12-$profile-port"
-        timeout 20 "$compat" 0 tls12 "$profile" >"$port_file" &
+        timeout 20 "$compat" 0 "$driver" "$key_profile" >"$port_file" &
         listener=$!
         for ((i=0; i<100; i++)); do
             if [[ -s "$port_file" ]]; then break; fi
@@ -675,10 +697,11 @@ trap 'rm -rf -- "$stage"' EXIT
         port=$(head -1 "$port_file")
         timeout 20 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" \
             -verify_return_error -CAfile compat-ca.pem -servername "$site" -verify_hostname "$site" \
-            -quiet <cli-request >tls12-response
+            "${client_identity[@]}" -quiet <cli-request >tls12-response
         grep -q 'OpenSSL compatibility' tls12-response
         wait "$listener"
         cat "$port_file"
+        if [[ $driver == tls12-mtls ]]; then continue; fi
         options=(-dtls1_2 -cipher "$suite" -groups X25519:P-256 -quiet -ign_eof -mtu 1200)
         port=$(python3 -c 'import socket; s=socket.socket(type=socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         printf 'openssl-dtls\n' >&9

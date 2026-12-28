@@ -270,7 +270,6 @@ static void negotiated(SSL *ssl, const char *fingerprint, const char *expected_p
     if (SSL_version(ssl) == TLS1_2_VERSION) {
         int rsa = !strcmp(SSL_get_cipher_name(ssl), suites12[1]);
         CHECK(!strcmp(SSL_get_version(ssl), "TLSv1.2") && !strcmp(SSL_get_cipher_name(ssl), suites12[rsa]));
-        if (fingerprint) fingerprint = rsa ? "compat-site.sha256" : "compat.sha256";
     } else {
         CHECK(SSL_version(ssl) == TLS1_3_VERSION);
         CHECK(!strcmp(SSL_get_version(ssl), "TLSv1.3") && !strcmp(SSL_get_cipher_name(ssl), cipher));
@@ -1054,6 +1053,7 @@ static void post_auth_test(int offer, int has_cert, int required, int reject) {
             CHECK(result <= 0 && SSL_get_error(server, result) == SSL_ERROR_SSL && ERR_peek_error());
             CHECK(!SSL_get0_peer_certificate(server));
             if (reject >= 0) CHECK(SSL_get_verify_result(server) == X509_V_ERR_APPLICATION_VERIFICATION);
+        if (untrusted) CHECK(SSL_get_verify_result(server) == X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY);
             ERR_clear_error();
         } else {
             CHECK(wants_io(server, result));
@@ -1211,7 +1211,8 @@ static void network12(int port, int rsa) {
     int listener = open_loopback(port);
     int fd = port ? listener : accept_loopback(listener);
     SSL *ssl = endpoint12(!port, rsa, rsa ? alternate : host);
-    exchange(ssl, fd, !port, "http/1.1", port ? "compat.sha256" : NULL);
+    const char *fingerprint = rsa ? "compat-site.sha256" : "compat.sha256";
+    exchange(ssl, fd, !port, "http/1.1", port ? fingerprint : NULL);
     CHECK(SSL_version(ssl) == TLS1_2_VERSION && !strcmp(SSL_get_cipher_name(ssl), suites12[rsa]));
     SSL_free(ssl);
     close_loopback(fd);
@@ -1220,6 +1221,118 @@ static void network12(int port, int rsa) {
 }
 
 #ifdef BHASH_OPENSSL_SSL_H
+static SSL *mtls12_endpoint(int server, enum authentication auth, int rsa, int range) {
+    SSL_CTX *ctx = make_context(server, auth, "compat-ca.pem");
+    CHECK(SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION));
+    CHECK(SSL_CTX_set_max_proto_version(ctx, range ? TLS1_3_VERSION : TLS1_2_VERSION));
+    CHECK(SSL_CTX_set_cipher_list(ctx, suites12[0]));
+    if (!server && rsa) {
+        CHECK(SSL_CTX_use_certificate_chain_file(ctx, "compat-rsa-client.pem"));
+        CHECK(SSL_CTX_use_PrivateKey_file(ctx, "compat-rsa-client.key", SSL_FILETYPE_PEM));
+        CHECK(SSL_CTX_check_private_key(ctx));
+    }
+    SSL *ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    CHECK(ssl);
+    if (!server) {
+        CHECK(SSL_set1_host(ssl, host) && SSL_set_tlsext_host_name(ssl, host));
+    } else if (auth == REQUIRED) {
+        SSL_set_verify(ssl, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    }
+    return ssl;
+}
+
+static void mtls12_network(int port, const char *profile) {
+    int rsa = !strcmp(profile, "rsa");
+    CHECK(rsa || !strcmp(profile, "ec"));
+    SSL *ssl = mtls12_endpoint(!port, REQUIRED, rsa, 0);
+    watch_chain(ssl, -1);
+    int listener = open_loopback(port);
+    int fd = port ? listener : accept_loopback(listener);
+    const char *fingerprint = port ? "compat.sha256" : rsa ? "compat-rsa-client.sha256" : "compat-client.sha256";
+    exchange(ssl, fd, !port, "http/1.1", fingerprint);
+    CHECK(SSL_version(ssl) == TLS1_2_VERSION);
+#ifdef _WIN32
+    check_chain(ssl, !port, port != 0);
+#else
+    check_chain(ssl, !port, 0);
+#endif
+    SSL_free(ssl);
+    close_loopback(fd);
+    if (!port) close_loopback(listener);
+    printf("TLS 1.2 mTLS %s with OpenSSL and %s client certificate passed\n", port ? "client" : "server", profile);
+}
+
+static void mtls12_memory(enum authentication auth, int identity, int range, int reject, int untrusted) {
+    SSL *client = mtls12_endpoint(0, identity ? REQUIRED : SERVER_ONLY, 0, 0);
+    SSL *server = mtls12_endpoint(1, auth, 0, range);
+    if (untrusted) CHECK(SSL_CTX_load_verify_locations(SSL_get_SSL_CTX(server), "compat-other.pem", NULL));
+    if (auth != SERVER_ONLY) watch_chain(server, reject);
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    CHECK(wants_io(client, SSL_connect(client)));
+    copy_wire(client, server);
+    CHECK(wants_io(server, SSL_accept(server)));
+    copy_wire(server, client);
+    CHECK(wants_io(client, SSL_connect(client)));
+    copy_wire(client, server);
+    int result = SSL_accept(server);
+    if ((auth == REQUIRED && !identity) || reject >= 0 || untrusted) {
+        CHECK(result < 0 && SSL_get_error(server, result) == SSL_ERROR_SSL);
+        CHECK(!SSL_is_init_finished(server) && !SSL_get0_peer_certificate(server));
+        CHECK(!SSL_get0_verified_chain(server) && ERR_get_error());
+        if (reject >= 0) CHECK(SSL_get_verify_result(server) == X509_V_ERR_APPLICATION_VERIFICATION);
+        ERR_clear_error();
+    } else {
+        CHECK(result == 1);
+        copy_wire(server, client);
+        CHECK(SSL_connect(client) == 1);
+        CHECK(SSL_version(server) == TLS1_2_VERSION && SSL_version(client) == TLS1_2_VERSION);
+        int authenticated = identity && auth != SERVER_ONLY;
+        negotiated(server, authenticated ? "compat-client.sha256" : NULL, "http/1.1");
+        if (authenticated) check_chain(server, 1, 0);
+        else CHECK(!SSL_get_peer_cert_chain(server) && !SSL_get0_verified_chain(server));
+    }
+    SSL_free(client);
+    SSL_free(server);
+}
+
+static void mtls12_proof(int omit) {
+    SSL *client = mtls12_endpoint(0, REQUIRED, 0, 0);
+    SSL *server = mtls12_endpoint(1, REQUIRED, 0, 0);
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    CHECK(wants_io(client, SSL_connect(client)));
+    copy_wire(client, server);
+    CHECK(wants_io(server, SSL_accept(server)));
+    copy_wire(server, client);
+    CHECK(wants_io(client, SSL_connect(client)));
+    unsigned char record[4096];
+    BIO *output = SSL_get_wbio(client), *input = SSL_get_rbio(server);
+    int found = 0;
+    while (BIO_ctrl_pending(output)) {
+        CHECK(BIO_read(output, record, 5) == 5);
+        int size = 256 * record[3] + record[4];
+        CHECK(size > 0 && size <= (int)sizeof(record) - 5);
+        CHECK(BIO_read(output, record + 5, size) == size);
+        if (record[0] == 22 && record[5] == 15) {
+            found++;
+            if (omit) continue;
+            record[4 + size] ^= 1;
+        }
+        CHECK(BIO_write(input, record, size + 5) == size + 5);
+    }
+    CHECK(found == 1);
+    int result = SSL_accept(server);
+    CHECK(result < 0 && SSL_get_error(server, result) == SSL_ERROR_SSL);
+    CHECK(!SSL_get0_peer_certificate(server) && !SSL_is_init_finished(server));
+    CHECK(BIO_read(SSL_get_wbio(server), record, 7) == 7);
+    CHECK(record[0] == 21 && record[5] == 2 && record[6] == (omit ? 10 : 51));
+    ERR_clear_error();
+    SSL_free(client);
+    SSL_free(server);
+}
+
 static SSL_CTX *range_context(void) {
     SSL_CTX *ctx = make_context(1, SERVER_ONLY, NULL);
     CHECK(SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION));
@@ -1353,7 +1466,7 @@ static void memory12(int rsa, int wrong_host) {
     }
     CHECK(!wrong_host && SSL_version(client) == TLS1_2_VERSION && SSL_version(server) == TLS1_2_VERSION);
     if (!rsa) check_chain(client, 0, 0);
-    negotiated(client, "compat.sha256", "http/1.1");
+    negotiated(client, rsa ? "compat-site.sha256" : "compat.sha256", "http/1.1");
     negotiated(server, NULL, "http/1.1");
     CHECK(SSL_write(client, "hello", 5) == 5);
     copy_wire(client, server);
@@ -1926,6 +2039,17 @@ int main(int argc, char **argv) {
         void kem_native_test(void);
         void mldsa_native_test(void);
         tls12_native_test();
+        mtls12_memory(REQUIRED, 1, 0, -1, 0);
+        mtls12_memory(REQUIRED, 1, 1, -1, 0);
+        mtls12_memory(OPTIONAL, 1, 0, -1, 0);
+        mtls12_memory(OPTIONAL, 0, 0, -1, 0);
+        mtls12_memory(REQUIRED, 0, 1, -1, 0);
+        mtls12_memory(SERVER_ONLY, 1, 0, -1, 0);
+        mtls12_memory(REQUIRED, 1, 0, 0, 0);
+        mtls12_memory(OPTIONAL, 1, 0, -1, 1);
+        mtls12_proof(0);
+        mtls12_proof(1);
+        puts("TLS 1.2 mTLS policy, callbacks, shared listener and CertificateVerify checks passed");
         fragmented_hello(TLS1_2_VERSION);
         fragmented_hello(TLS1_3_VERSION);
         range_rejections();
@@ -1968,6 +2092,8 @@ int main(int argc, char **argv) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
 #ifdef BHASH_OPENSSL_SSL_H
+    } else if (argc == 4 && !strcmp(argv[2], "tls12-mtls")) {
+        mtls12_network(atoi(argv[1]), argv[3]);
     } else if (argc == 3 && !strcmp(argv[2], "range")) {
         range_network();
     } else if ((argc == 4 || argc == 5) && !strncmp(argv[2], "ssl-early-", 10)) {

@@ -1484,6 +1484,15 @@ try {
             if (!$native.Process.HasExited) { $native.Process.Kill() }
         }
     }
+    Invoke-Checked $OpenSsl @('req','-new','-newkey','rsa:2048','-noenc','-subj','/CN=TLS12-RSA-Client',
+        '-keyout','compat-rsa-client.key','-out','compat-rsa-client.csr')
+    Invoke-Checked $OpenSsl @('x509','-req','-in','compat-rsa-client.csr','-CA','cms-sign-issuer.pem',
+        '-CAkey','cms-sign-issuer.key','-set_serial','31','-days','1','-sha256','-extfile','client.ext',
+        '-out','compat-rsa-client-leaf.pem')
+    Get-Content compat-rsa-client-leaf.pem,cms-sign-issuer.pem | Set-Content -Encoding ascii compat-rsa-client.pem
+    Invoke-Checked $OpenSsl @('x509','-in','compat-rsa-client-leaf.pem','-outform','DER','-out','compat-rsa-client.der')
+    Invoke-Checked $OpenSsl @('dgst','-sha256','-binary','-out','compat-rsa-client.sha256','compat-rsa-client.der')
+
     $portPath = Join-Path $stage 'tls-range-port'
     $native = Start-BhashListener $compat $stage $portPath 'range'
     try {
@@ -1509,7 +1518,21 @@ try {
     } finally {
         if (!$native.Process.HasExited) { $native.Process.Kill() }
     }
-    foreach ($profile in 'ec','rsa') {
+    foreach ($profile in 'ec','rsa','mtls-ec','mtls-rsa') {
+        $driver = 'tls12'
+        $keyProfile = $profile
+        $request = @()
+        $clientIdentity = @()
+        if ($profile -like 'mtls-*') {
+            $driver = 'tls12-mtls'
+            $keyProfile = $profile.Substring(5)
+            $request = @('-Verify','2','-verify_return_error','-CAfile','compat-ca.pem')
+            $clientIdentity = @('-cert','tls-client.pem','-cert_chain','cms-sign-issuer.pem','-key','compat-client.key')
+            if ($keyProfile -eq 'rsa') {
+                $request += @('-client_sigalgs','rsa_pkcs1_sha256')
+                $clientIdentity = @('-cert','compat-rsa-client-leaf.pem','-cert_chain','cms-sign-issuer.pem','-key','compat-rsa-client.key')
+            }
+        }
         $suite = 'ECDHE-ECDSA-AES128-GCM-SHA256'
         $site = 'server.example.test'
         $identity = @('-cert','tls-server.pem','-key','server.key')
@@ -1520,19 +1543,19 @@ try {
         }
         $options = @('-tls1_2','-cipher',$suite,'-groups','X25519:P-256','-alpn','http/1.1')
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert_chain','tls-chain.pem') +
-            $options + $identity
+            $options + $identity + $request
         $referenceServer = Start-Process @launch
         try {
             Wait-OpenSslListener $referenceServer $port
-            Invoke-Checked $compat @("$port",'tls12',$profile)
+            Invoke-Checked $compat @("$port",$driver,$keyProfile)
         } finally {
             if (!$referenceServer.HasExited) { $referenceServer.Kill() }
             $referenceServer.WaitForExit()
         }
         $portPath = Join-Path $stage "tls12-$profile-port"
-        $native = Start-BhashListener $compat $stage $portPath "tls12 $profile"
+        $native = Start-BhashListener $compat $stage $portPath "$driver $keyProfile"
         try {
-            $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options `
+            $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options @clientIdentity `
                 -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site -quiet 2>tls12.err
             Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'OpenSSL compatibility') `
                 "TLS 1.2 $profile server failed. $(Get-Content tls12.err)"
