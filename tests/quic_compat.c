@@ -136,7 +136,8 @@ static SSL *one_way(SSL *conn, int incoming, uint64_t id) {
     SSL *stream = incoming ? SSL_accept_stream(conn, 0) : SSL_new_stream(conn, SSL_STREAM_FLAG_UNI);
     assert(stream && SSL_get0_connection(stream) == conn && SSL_get_stream_id(stream) == id);
     assert(SSL_is_stream_local(stream) == !incoming);
-    assert(SSL_get_stream_type(stream) == (incoming ? SSL_STREAM_TYPE_READ : SSL_STREAM_TYPE_WRITE));
+    int expected_type = incoming ? SSL_STREAM_TYPE_READ : SSL_STREAM_TYPE_WRITE;
+    assert(SSL_get_stream_type(stream) == expected_type);
     assert(SSL_get_stream_read_state(stream) == (incoming ? SSL_STREAM_STATE_OK : SSL_STREAM_STATE_WRONG_DIR));
     assert(SSL_get_stream_write_state(stream) == (incoming ? SSL_STREAM_STATE_WRONG_DIR : SSL_STREAM_STATE_OK));
 #ifndef BHASH_REFERENCE
