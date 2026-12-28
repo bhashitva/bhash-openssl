@@ -91,7 +91,12 @@ $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_
     'SSL_CTX_sess_set_remove_cb','SSL_CTX_sess_get_remove_cb','SSL_CTX_add_session','SSL_CTX_remove_session',
     'SSL_SESSION_get_max_early_data','SSL_get_event_timeout','SSL_handle_events',
     'OSSL_QUIC_client_method','SSL_set_blocking_mode','SSL_set1_initial_peer_addr','SSL_ctrl',
-    'SSL_CTX_set_alpn_protos','SSL_get0_alpn_selected')
+    'SSL_CTX_set_alpn_protos','SSL_get0_alpn_selected','SSL_get0_group_name','SSL_is_connection',
+    'SSL_is_listener','SSL_get0_listener','SSL_get0_connection','SSL_is_init_finished','SSL_pending',
+    'SSL_set_default_stream_mode','SSL_set_incoming_stream_policy','SSL_new_stream','SSL_accept_stream',
+    'SSL_get_accept_stream_queue_len','SSL_get_accept_connection_queue_len','SSL_get_stream_type',
+    'SSL_get_stream_id','SSL_is_stream_local','SSL_stream_reset','SSL_get_stream_write_state',
+    'SSL_get_stream_read_state','SSL_get_stream_read_error_code')
 $definition = Join-Path $output 'ssl-reference.def'
 @("LIBRARY $($sslDll.Name)",'EXPORTS') + $sslImports | Set-Content -Encoding ascii $definition
 $importLibrary = Join-Path $output 'ssl-reference.lib'
@@ -1567,19 +1572,22 @@ try {
             } finally {
                 if (!$native.Process.HasExited) { $native.Process.Kill() }
             }
-            $portPath = Join-Path $stage "quic-compat-$profile-$group"
-            $native = Start-BhashListener $quicCompat $stage $portPath $profile $group
-            try {
-                $nativeClient = Start-Process -FilePath $quicCompatReference -WorkingDirectory $stage -WindowStyle Hidden `
-                    -ArgumentList @("$($native.Port)",$profile,$group) -PassThru `
-                    -RedirectStandardError (Join-Path $stage 'quic-pair.err')
-                Assert-Condition ($nativeClient.WaitForExit(20000) -and $nativeClient.ExitCode -eq 0) `
-                    "OpenSSL QUIC clients failed. $(Get-Content quic-pair.err)"
-                Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'English QUIC listener failed'
-                Get-Content $portPath
-            } finally {
-                if ($nativeClient -and !$nativeClient.HasExited) { $nativeClient.Kill() }
-                if (!$native.Process.HasExited) { $native.Process.Kill() }
+            foreach ($serverDriver in $quicCompat,$quicCompatReference) {
+                $clientDriver = if ($serverDriver -eq $quicCompat) { $quicCompatReference } else { $quicCompat }
+                $portPath = Join-Path $stage "quic-compat-$profile-$group-$(Split-Path $serverDriver -Leaf)"
+                $native = Start-BhashListener $serverDriver $stage $portPath $profile $group
+                try {
+                    $nativeClient = Start-Process -FilePath $clientDriver -WorkingDirectory $stage -WindowStyle Hidden `
+                        -ArgumentList @("pair","$($native.Port)",$profile,$group) -PassThru `
+                        -RedirectStandardError (Join-Path $stage 'quic-pair.err')
+                    Assert-Condition ($nativeClient.WaitForExit(20000) -and $nativeClient.ExitCode -eq 0) `
+                        "QUIC clients failed. $(Get-Content quic-pair.err)"
+                    Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'QUIC listener failed'
+                    Get-Content $portPath
+                } finally {
+                    if ($nativeClient -and !$nativeClient.HasExited) { $nativeClient.Kill() }
+                    if (!$native.Process.HasExited) { $native.Process.Kill() }
+                }
             }
         }
     }
