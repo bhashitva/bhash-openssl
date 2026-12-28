@@ -719,41 +719,44 @@ trap 'rm -rf -- "$stage"' EXIT
         cat "$port_file"
         if [[ $driver == tls12-mtls ]]; then continue; fi
 
-        # Force stateful session IDs and reuse the same session twice.
-        port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-        timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 3 -no_ticket \
-            "${options[@]}" "${identity[@]}" >"tls12-cache-$profile.log" 2>&1 &
-        listener=$!
-        for ((i=0; i<100; i++)); do
-            if grep -q ACCEPT "tls12-cache-$profile.log"; then break; fi
-            sleep .05
-        done
-        timeout 20 "$compat" "$port" tls12-session "$profile"
-        wait "$listener"
+        for resumption in session ticket; do
+            ticket_options=()
+            if [[ $resumption == session ]]; then ticket_options=(-no_ticket); fi
+            port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+            timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 3 "${ticket_options[@]}" \
+                "${options[@]}" "${identity[@]}" >"tls12-$resumption-$profile.log" 2>&1 &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if grep -q ACCEPT "tls12-$resumption-$profile.log"; then break; fi
+                sleep .05
+            done
+            timeout 20 "$compat" "$port" "tls12-$resumption" "$profile"
+            wait "$listener"
 
-        port_file="tls12-cache-$profile-port"
-        timeout 30 "$compat" 0 tls12-session "$profile" >"$port_file" &
-        listener=$!
-        for ((i=0; i<100; i++)); do
-            if [[ -s "$port_file" ]]; then break; fi
-            sleep .05
+            port_file="tls12-$resumption-$profile-port"
+            timeout 30 "$compat" 0 "tls12-$resumption" "$profile" >"$port_file" &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if [[ -s "$port_file" ]]; then break; fi
+                sleep .05
+            done
+            port=$(head -1 "$port_file")
+            for round in 0 1 2; do
+                session_args=(-sess_out "tls12-$resumption-$profile.session")
+                expected=New
+                if (( round > 0 )); then
+                    session_args=(-sess_in "tls12-$resumption-$profile.session")
+                    expected=Reused
+                fi
+                timeout 10 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" "${ticket_options[@]}" \
+                    -verify_return_error -CAfile compat-ca.pem -servername "$site" -verify_hostname "$site" \
+                    -ign_eof "${session_args[@]}" <cli-request >tls12-$resumption-response
+                grep -q "$expected, TLSv1.2" tls12-$resumption-response
+                grep -q 'OpenSSL compatibility' tls12-$resumption-response
+            done
+            wait "$listener"
+            cat "$port_file"
         done
-        port=$(head -1 "$port_file")
-        for round in 0 1 2; do
-            session_args=(-sess_out "tls12-$profile.session")
-            expected=New
-            if (( round > 0 )); then
-                session_args=(-sess_in "tls12-$profile.session")
-                expected=Reused
-            fi
-            timeout 10 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" -no_ticket \
-                -verify_return_error -CAfile compat-ca.pem -servername "$site" -verify_hostname "$site" \
-                -ign_eof "${session_args[@]}" <cli-request >tls12-cache-response
-            grep -q "$expected, TLSv1.2" tls12-cache-response
-            grep -q 'OpenSSL compatibility' tls12-cache-response
-        done
-        wait "$listener"
-        cat "$port_file"
 
         options=(-dtls1_2 -cipher "$suite" -groups X25519:P-256 -quiet -ign_eof -mtu 1200)
         port=$(python3 -c 'import socket; s=socket.socket(type=socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')

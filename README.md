@@ -386,23 +386,32 @@ using SHA-256. The client's key type is independent of the server's suite.
 After success, use `SSL_get0_peer_certificate`, `SSL_get_peer_cert_chain`
 and `SSL_get0_verified_chain` to inspect the peer.
 
-#### TLS 1.2 session IDs
+#### TLS 1.2 session resumption
 
-The English API supports stateful session IDs with the existing server
-cache and session callbacks. Keep the server context alive across accepts.
+The English API supports RFC 5077 session tickets and stateful session IDs.
+Keep the server context alive across accepts. Each context protects its own
+tickets with a private key. The server can accept a ticket after flushing
+its session cache. A changed identity invalidates the previous tickets.
 On the client, take a reference with `SSL_get1_session` after the first
 handshake and call `SSL_set_session` on a fresh connection using the same
 context, hostname, SNI and ALPN. Release the reference with
 `SSL_SESSION_free` when finished. `SSL_session_reused` distinguishes an
 abbreviated handshake from a full handshake after a cache miss.
 
-TLS 1.2 IDs can be reused until eviction or expiry, at most five minutes
-and bounded by certificate validity. The server checks the selected cipher,
+TLS 1.2 tickets and IDs can be reused for up to five minutes, bounded by
+certificate validity and the peer's ticket lifetime hint. Cached IDs also
+expire on eviction. The server checks the selected cipher,
 identity, SNI and ALPN. Mutual authentication, explicit revocation checks,
 verification callbacks and IP verification use full handshakes. TLS 1.2
-uses session IDs with extended master secrets and fresh traffic keys for
-each connection. For OpenSSL interoperability use `-tls1_2 -no_ticket`.
-TLS 1.2 tickets, renegotiation and CLI modes remain outside this profile.
+uses extended master secrets and fresh traffic keys for each connection.
+
+Use `SSL_SESSION_has_ticket` to check whether a session carries a ticket.
+`SSL_SESSION_get0_ticket` returns borrowed bytes valid for the session's
+lifetime. `SSL_SESSION_get_ticket_lifetime_hint` returns the peer's hint
+in seconds. To use IDs only, set `SSL_OP_NO_TICKET` with
+`SSL_CTX_set_options` or `SSL_set_options` before the TLS 1.2 handshake.
+OpenSSL's corresponding command-line option is `-no_ticket`. TLS 1.2
+renegotiation and CLI modes remain outside this profile.
 
 Native applications can use `bhash_tls12_client_new` with a CA file or
 directory and a host name, or `bhash_tls12_server_new` with a leaf-first

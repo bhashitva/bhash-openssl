@@ -59,6 +59,7 @@ src/openssl_bridge.bhash
 src/tls12_record.bhash
 src/tls12_keys.bhash
 src/tls12_session.bhash
+src/tls12_ticket.bhash
 src/tls12_hello.bhash
 src/tls12_handshake.bhash
 src/tls_versions.bhash
