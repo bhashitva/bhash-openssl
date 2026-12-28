@@ -1795,6 +1795,61 @@ static SSL_CTX *mldsa_context(int server, const char *profile) {
     return ctx;
 }
 
+#ifdef BHASH_OPENSSL_SSL_H
+static SSL_CTX *curve_context(int server, int version, int mixed) {
+    SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+    CHECK(ctx && SSL_CTX_set_min_proto_version(ctx, version) && SSL_CTX_set_max_proto_version(ctx, version));
+    if (version == TLS1_2_VERSION) CHECK(SSL_CTX_set_cipher_list(ctx, suites12[0]));
+    else CHECK(SSL_CTX_set_ciphersuites(ctx, cipher));
+    CHECK(SSL_CTX_load_verify_locations(ctx, "root.pem", NULL));
+    const char *chain = server ? (mixed ? "mixed-chain.pem" : "p384-server-chain.pem") : "p384-client-chain.pem";
+    const char *key = server ? (mixed ? "server.key" : "p384-server.key") : "p384-client.key";
+    CHECK(SSL_CTX_use_certificate_chain_file(ctx, chain));
+    CHECK(SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM));
+    CHECK(SSL_CTX_check_private_key(ctx));
+    if (server) {
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+        SSL_CTX_set_alpn_select_cb(ctx, select_protocol, NULL);
+    } else {
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+        CHECK(!SSL_CTX_set_alpn_protos(ctx, offers, sizeof(offers)-1));
+    }
+    return ctx;
+}
+
+static void curve_network(int port, int version, int mixed) {
+    SSL_CTX *ctx = curve_context(!port, version, mixed);
+    SSL *ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    CHECK(ssl);
+    if (port) CHECK(SSL_set_tlsext_host_name(ssl, host) && SSL_set1_host(ssl, host));
+    int listener = open_loopback(port);
+    int fd = port ? listener : accept_loopback(listener);
+    const char *fingerprint = port ? (mixed ? "mixed.sha256" : "p384-server.sha256") : "p384-client.sha256";
+    exchange(ssl, fd, !port, "http/1.1", fingerprint);
+    CHECK(SSL_version(ssl) == version && SSL_get0_verified_chain(ssl));
+    CHECK(SSL_get0_group_name(ssl) && !strcmp(SSL_get0_group_name(ssl), "X25519"));
+    SSL_free(ssl);
+    close_loopback(fd);
+    if (!port) close_loopback(listener);
+    printf("TLS 1.%d %s mutual authentication as %s with OpenSSL passed\n", version == TLS1_2_VERSION ? 2 : 3,
+           mixed ? "P-256 leaf with P-384 issuer and P-384 client" : "P-384/SHA-384", port ? "client" : "server");
+}
+
+static void curve_checks(void) {
+    SSL_CTX *ctx = curve_context(1, TLS1_3_VERSION, 0);
+    CHECK(!SSL_CTX_use_PrivateKey_file(ctx, "p384-client.key", SSL_FILETYPE_PEM) || !SSL_CTX_check_private_key(ctx));
+    ERR_clear_error();
+    SSL_CTX_free(ctx);
+    ctx = curve_context(0, TLS1_2_VERSION, 0);
+    CHECK(!SSL_CTX_use_PrivateKey_file(ctx, "server.key", SSL_FILETYPE_PEM) || !SSL_CTX_check_private_key(ctx));
+    ERR_clear_error();
+    SSL_CTX_free(ctx);
+    puts("P-384 wrong-key and wrong-curve checks passed");
+}
+
+#endif
+
 static void mldsa_network(int port, const char *profile) {
     SSL_CTX *ctx = mldsa_context(!port, profile);
     SSL *ssl = SSL_new(ctx);
@@ -2582,6 +2637,14 @@ int main(int argc, char **argv) {
         kem_network(atoi(argv[1]), "SecP256r1MLKEM768", SINGLE_GROUP);
     } else if (argc == 3 && !strcmp(argv[2], "p384hybrid")) {
         kem_network(atoi(argv[1]), "SecP384r1MLKEM1024", SINGLE_GROUP);
+#ifdef BHASH_OPENSSL_SSL_H
+    } else if (argc == 3 && !strcmp(argv[2], "p384-check")) {
+        curve_checks();
+    } else if (argc == 4 && (!strcmp(argv[2], "p384") || !strcmp(argv[2], "mixed"))) {
+        CHECK(!strcmp(argv[3], "12") || !strcmp(argv[3], "13"));
+        curve_network(atoi(argv[1]), !strcmp(argv[3], "12") ? TLS1_2_VERSION : TLS1_3_VERSION,
+                      !strcmp(argv[2], "mixed"));
+#endif
     } else if (argc == 3 && (!strcmp(argv[2], "mldsa44") || !strcmp(argv[2], "mldsa65") || !strcmp(argv[2], "mldsa87"))) {
         mldsa_network(atoi(argv[1]), argv[2]);
     } else if (argc == 3 && !strcmp(argv[2], "san")) {
