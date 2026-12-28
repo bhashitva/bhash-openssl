@@ -59,7 +59,7 @@ int64_t bhash_compat_verify_chain(bhash_tls13 tls, uintptr_t file, uintptr_t dir
 int64_t bhash_compat_verify_cert(uintptr_t request, uintptr_t callback, uintptr_t context);
 int64_t bhash_compat_status_requested(bhash_tls13 tls);
 int64_t bhash_compat_staple(bhash_tls13 tls, uintptr_t file, uintptr_t directory, uintptr_t paths,
-    int64_t count, uintptr_t response, int64_t length);
+    int64_t count, uintptr_t response, int64_t length, int64_t leaf_only);
 int64_t bhash_compat_crls(bhash_tls13 tls, uintptr_t file, uintptr_t paths, int64_t count,
     uintptr_t lists, int64_t list_count, int64_t leaf_only);
 int64_t bhash_compat_hash(uintptr_t work, int64_t size, uintptr_t source, int64_t count,

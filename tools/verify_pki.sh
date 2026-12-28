@@ -373,37 +373,45 @@ trap 'rm -rf -- "$stage"' EXIT
     # can signal EOF before OpenSSL reads the peer's application record.
     mkfifo dtls-input
     exec 9<>dtls-input
-    timeout 20 "$compat" 0 >compat-port &
-    listener=$!
-    for ((i=0; i<100; i++)); do
-        if [[ -s compat-port ]]; then break; fi
-        sleep .05
-    done
-    port=$(head -1 compat-port)
-    compat_client=(-connect "127.0.0.1:$port" -tls1_3 -ign_eof -verify_return_error -CAfile compat-ca.pem \
-        -alpn h2,http/1.1 -cert compat-client-leaf.pem -key compat-client.key -cert_chain compat-issuer.pem \
-        -ciphersuites TLS_AES_128_GCM_SHA256)
-    for site in server.example.test other.example.test none; do
-        name=(-servername "$site" -verify_hostname "$site")
-        status=(-status)
-        if [[ $site == none ]]; then name=(-noservername -verify_hostname server.example.test); fi
-        if [[ $site == none ]]; then status=(); fi
-        timeout 20 "$reference" s_client "${compat_client[@]}" "${name[@]}" "${status[@]}" <cli-request >compat-response
-        grep -q 'OpenSSL compatibility' compat-response
-        if [[ $site != none ]]; then
-            grep -q 'Cert Status: good' compat-response
-            cert=compat-server.pem
-            if [[ $site == other.example.test ]]; then cert=compat-site.pem; fi
-            serial=$("$reference" x509 -in "$cert" -noout -serial)
-            grep -qi "Serial Number: ${serial#*=}" compat-response
+    for protocol in tls1_3 tls1_2; do
+        server_mode=()
+        suite_options=(-ciphersuites TLS_AES_128_GCM_SHA256)
+        if [[ $protocol == tls1_2 ]]; then
+            server_mode=(ocsp12)
+            suite_options=(-cipher ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256 -groups X25519:P-256)
         fi
+        timeout 20 "$compat" 0 "${server_mode[@]}" >compat-port &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if [[ -s compat-port ]]; then break; fi
+            sleep .05
+        done
+        port=$(head -1 compat-port)
+        compat_client=(-connect "127.0.0.1:$port" "-$protocol" -ign_eof -verify_return_error -CAfile compat-ca.pem \
+            -alpn h2,http/1.1 -cert compat-client-leaf.pem -key compat-client.key -cert_chain compat-issuer.pem \
+            "${suite_options[@]}")
+        for site in server.example.test other.example.test none; do
+            name=(-servername "$site" -verify_hostname "$site")
+            status=(-status)
+            if [[ $site == none ]]; then name=(-noservername -verify_hostname server.example.test); fi
+            if [[ $site == none ]]; then status=(); fi
+            timeout 20 "$reference" s_client "${compat_client[@]}" "${name[@]}" "${status[@]}" <cli-request >compat-response
+            grep -q 'OpenSSL compatibility' compat-response
+            if [[ $site != none ]]; then
+                grep -q 'Cert Status: good' compat-response
+                cert=compat-server.pem
+                if [[ $site == other.example.test ]]; then cert=compat-site.pem; fi
+                serial=$("$reference" x509 -in "$cert" -noout -serial)
+                grep -qi "Serial Number: ${serial#*=}" compat-response
+            fi
+        done
+        if timeout 20 "$reference" s_client "${compat_client[@]}" -servername unknown.example.test \
+            <cli-request >compat-rejected 2>compat-alert; then exit 1; fi
+        grep -qi 'unrecognized name' compat-alert
+        if grep -q 'OpenSSL compatibility' compat-rejected; then exit 1; fi
+        wait "$listener"
+        cat compat-port
     done
-    if timeout 20 "$reference" s_client "${compat_client[@]}" -servername unknown.example.test \
-        <cli-request >compat-rejected 2>compat-alert; then exit 1; fi
-    grep -qi 'unrecognized name' compat-alert
-    if grep -q 'OpenSSL compatibility' compat-rejected; then exit 1; fi
-    wait "$listener"
-    cat compat-port
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 1 \
         -Verify 2 -verify_return_error -CAfile compat-ca.pem \
@@ -416,24 +424,32 @@ trap 'rm -rf -- "$stage"' EXIT
     done
     timeout 20 "$compat" "$port"
     wait "$listener"
-    for mode in good absent revoked wrong; do
-        status=()
-        case $mode in
-            good) status=(-status_file compat-server.der.ocsp) ;;
-            revoked) status=(-status_file compat-server-revoked.der.ocsp) ;;
-            wrong) status=(-status_file compat-site.der.ocsp) ;;
-        esac
-        port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-        timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 1 \
-            -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key -alpn http/1.1 \
-            -ciphersuites TLS_AES_128_GCM_SHA256 "${status[@]}" >compat-ocsp.log 2>&1 &
-        listener=$!
-        for ((i=0; i<100; i++)); do
-            if grep -q ACCEPT compat-ocsp.log; then break; fi
-            sleep .05
+    for protocol in tls1_3 tls1_2; do
+        client_mode=ocsp
+        suite_options=(-ciphersuites TLS_AES_128_GCM_SHA256)
+        if [[ $protocol == tls1_2 ]]; then
+            client_mode=ocsp12
+            suite_options=(-cipher ECDHE-ECDSA-AES128-GCM-SHA256 -groups X25519:P-256)
+        fi
+        for mode in good absent revoked wrong; do
+            status=()
+            case $mode in
+                good) status=(-status_file compat-server.der.ocsp) ;;
+                revoked) status=(-status_file compat-server-revoked.der.ocsp) ;;
+                wrong) status=(-status_file compat-site.der.ocsp) ;;
+            esac
+            port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+            timeout 20 "$reference" s_server -accept "127.0.0.1:$port" "-$protocol" -www -naccept 1 \
+                -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key -alpn http/1.1 \
+                "${suite_options[@]}" "${status[@]}" >compat-ocsp.log 2>&1 &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if grep -q ACCEPT compat-ocsp.log; then break; fi
+                sleep .05
+            done
+            timeout 20 "$compat" "$port" "$client_mode" "$mode"
+            wait "$listener"
         done
-        timeout 20 "$compat" "$port" ocsp "$mode"
-        wait "$listener"
     done
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     timeout 45 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www \

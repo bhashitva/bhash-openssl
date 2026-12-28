@@ -582,7 +582,7 @@ static void exchange(SSL *ssl, int fd, int server, const char *protocol, const c
     CHECK(result >= 0);
 }
 
-static void network_test(int port) {
+static void network_test(int port, int tls12) {
     // Both Windows peers use tls-chain.pem. Linux sends compat-issuer.pem.
 #ifdef _WIN32
     const int includes_root = 1;
@@ -600,6 +600,10 @@ static void network_test(int port) {
         puts("OpenSSL compatibility mTLS client passed");
     } else {
         SSL_CTX *listener = make_context(1, REQUIRED, "compat-ca.pem");
+        if (tls12) {
+            CHECK(SSL_CTX_set_min_proto_version(listener, TLS1_2_VERSION));
+            CHECK(SSL_CTX_set_max_proto_version(listener, TLS1_3_VERSION));
+        }
         SSL_CTX_set_verify(listener, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
         SSL_CTX *site = site_context(listener);
         CHECK(SSL_CTX_load_verify_locations(site, "compat-ca.pem", NULL));
@@ -613,7 +617,10 @@ static void network_test(int port) {
             CHECK(server);
             if (protocols[i]) watch_chain(server, -1);
             exchange(server, socket, 1, protocols[i], "compat-client.sha256");
-            if (protocols[i]) check_chain(server, 1, includes_root);
+            if (protocols[i]) {
+                CHECK(SSL_version(server) == (tls12 ? TLS1_2_VERSION : TLS1_3_VERSION));
+                check_chain(server, 1, includes_root);
+            }
             const char *name = SSL_get_servername(server, TLSEXT_NAMETYPE_host_name);
             CHECK(names[i] ? name && !strcmp(name, names[i]) : !name);
             CHECK(SSL_get_SSL_CTX(server) == (i == 1 ? site : listener));
@@ -623,7 +630,7 @@ static void network_test(int port) {
         }
         SSL_CTX_free(site);
         SSL_CTX_free(listener);
-        puts("OpenSSL compatibility mTLS server passed per-site OCSP, absent and rejected SNI on one listener");
+        printf("TLS 1.%d OCSP server with OpenSSL passed per-site stapling, absent and rejected SNI\n", tls12 ? 2 : 3);
     }
     close_loopback(fd);
 }
@@ -752,9 +759,19 @@ static void revocation_pair(SSL_CTX *client_ctx, SSL_CTX *server_ctx, int reject
     SSL_free(server);
 }
 
-static void revocation_tests(void) {
-    SSL_CTX *client = make_context(0, REQUIRED, "compat-ca.pem");
-    SSL_CTX *server = make_context(1, REQUIRED, "compat-ca.pem");
+static SSL_CTX *revocation_context(int server, enum authentication auth, int tls12) {
+    SSL_CTX *ctx = make_context(server, auth, "compat-ca.pem");
+    if (tls12) {
+        CHECK(SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION));
+        CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION));
+        CHECK(SSL_CTX_set_cipher_list(ctx, suites12[0]));
+    }
+    return ctx;
+}
+
+static void revocation_tests(int tls12) {
+    SSL_CTX *client = revocation_context(0, REQUIRED, tls12);
+    SSL_CTX *server = revocation_context(1, REQUIRED, tls12);
     SSL_CTX_set_verify(server, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
     X509_STORE *store = SSL_CTX_get_cert_store(server);
     CHECK(store && X509_STORE_load_file(store, "compat-issuer.crl"));
@@ -773,7 +790,7 @@ static void revocation_tests(void) {
     BIO_free(view);
     revocation_pair(client, server, 1, X509_V_ERR_CERT_REVOKED);
     SSL_CTX_free(server);
-    server = make_context(1, SERVER_ONLY, NULL);
+    server = revocation_context(1, SERVER_ONLY, tls12);
     CHECK(SSL_CTX_load_verify_locations(server, "compat-ca.pem", NULL));
     CHECK(SSL_CTX_set_tlsext_status_type(client, TLSEXT_STATUSTYPE_ocsp));
     set_status_callback(client, receive_status, "compat-server.der.ocsp");
@@ -784,17 +801,83 @@ static void revocation_tests(void) {
     revocation_pair(client, server, 0, X509_V_ERR_CERT_REVOKED);
     SSL_CTX_free(client);
     SSL_CTX_free(server);
-    puts("OpenSSL compatibility CRL and OCSP checks passed for both TLS roles");
+    printf("TLS 1.%d CRL and OCSP checks passed for both TLS roles\n", tls12 ? 2 : 3);
 }
 
 #ifdef BHASH_OPENSSL_SSL_H
-static void strict_status_tests(void) {
-    SSL_CTX *client = make_context(0, REQUIRED, "compat-ca.pem");
-    SSL_CTX *server = make_context(1, REQUIRED, "compat-ca.pem");
+// The original TLS 1.2 wire messages must remain in the Finished transcript.
+static void status12_wire(int omit, int corrupt) {
+    SSL_CTX *clients = revocation_context(0, SERVER_ONLY, 1);
+    SSL_CTX *servers = revocation_context(1, SERVER_ONLY, 1);
+    CHECK(SSL_CTX_load_verify_locations(servers, "compat-ca.pem", NULL));
+    set_status_callback(servers, send_status, "compat-server.der.ocsp");
+    set_status_callback(clients, receive_status, "compat-server.der.ocsp");
+    SSL *client = SSL_new(clients), *server = SSL_new(servers);
+    SSL_CTX_free(clients);
+    SSL_CTX_free(servers);
+    CHECK(client && server && SSL_set1_host(client, host));
+    CHECK(SSL_set_tlsext_status_type(client, TLSEXT_STATUSTYPE_ocsp));
+    SSL_set_bio(client, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    SSL_set_bio(server, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    CHECK(wants_io(client, SSL_connect(client)));
+    copy_wire(client, server);
+    CHECK(wants_io(server, SSL_accept(server)));
+    BIO *output = SSL_get_wbio(server), *input = SSL_get_rbio(client);
+    unsigned char record[16389];
+    int found = 0;
+    while (BIO_ctrl_pending(output)) {
+        CHECK(BIO_read(output, record, 5) == 5);
+        int size = 256 * record[3] + record[4];
+        CHECK(size > 0 && size <= (int)sizeof(record) - 5);
+        CHECK(BIO_read(output, record + 5, size) == size);
+        if (record[0] == 22 && record[5] == 22) {
+            CHECK(size > 8 && record[9] == TLSEXT_STATUSTYPE_ocsp);
+            found++;
+            if (omit) continue;
+            if (corrupt) record[12] ^= 1;
+            // Pause halfway through the handshake header, between records.
+            record[3] = 0;
+            record[4] = 2;
+            CHECK(BIO_write(input, record, 7) == 7);
+            CHECK(wants_io(client, SSL_connect(client)) && !BIO_ctrl_pending(SSL_get_wbio(client)));
+            record[3] = (unsigned char)((size - 2) >> 8);
+            record[4] = (unsigned char)(size - 2);
+            CHECK(BIO_write(input, record, 5) == 5);
+            CHECK(BIO_write(input, record + 7, size - 2) == size - 2);
+        } else {
+            CHECK(BIO_write(input, record, size + 5) == size + 5);
+        }
+    }
+    CHECK(found == 1);
+    int result = SSL_connect(client);
+    if (omit || corrupt) {
+        CHECK(result < 0 && SSL_get_error(client, result) == SSL_ERROR_SSL);
+        CHECK(SSL_get_verify_result(client) == X509_V_ERR_OCSP_VERIFY_FAILED && ERR_get_error());
+        CHECK(!SSL_is_init_finished(client) && !SSL_get0_peer_certificate(client));
+        ERR_clear_error();
+    } else {
+        CHECK(wants_io(client, result));
+        copy_wire(client, server);
+        CHECK(SSL_accept(server) == 1);
+        copy_wire(server, client);
+        CHECK(SSL_connect(client) == 1 && SSL_version(client) == TLS1_2_VERSION);
+        CHECK(receive_status(client, "compat-server.der.ocsp"));
+    }
+    SSL_free(client);
+    SSL_free(server);
+}
+
+static void strict_status_tests(int tls12) {
+    SSL_CTX *client = revocation_context(0, REQUIRED, tls12);
+    SSL_CTX *server = revocation_context(1, REQUIRED, tls12);
     SSL_CTX_set_verify(server, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
     CHECK(bhash_SSL_CTX_require_ocsp_staple(client, 1));
     revocation_pair(client, server, 0, X509_V_ERR_OCSP_VERIFY_NEEDED);
     const char *staples[] = {"compat-server.der.ocsp", "compat-issuer.der.ocsp"};
+    if (tls12) {
+        CHECK(bhash_SSL_CTX_set_ocsp_staple_files(server, staples, 1));
+        revocation_pair(client, server, 0, X509_V_OK);
+    }
     CHECK(bhash_SSL_CTX_set_ocsp_staple_files(server, staples, 2));
     const char *files[] = {"compat-client.der.ocsp", "compat-issuer.der.ocsp"};
     CHECK(bhash_SSL_CTX_set_peer_ocsp_files(server, files, 2));
@@ -802,14 +885,22 @@ static void strict_status_tests(void) {
     files[0] = "compat-client-revoked.der.ocsp";
     CHECK(bhash_SSL_CTX_set_peer_ocsp_files(server, files, 2));
     revocation_pair(client, server, 1, X509_V_ERR_CERT_REVOKED);
+    if (tls12) {
+        CHECK(bhash_SSL_CTX_set_peer_ocsp_files(server, NULL, 0));
+        CHECK(bhash_SSL_CTX_set_peer_ocsp_files(client, staples, 2));
+        revocation_pair(client, server, 0, X509_V_OK);
+        staples[0] = "compat-server-revoked.der.ocsp";
+        CHECK(bhash_SSL_CTX_set_peer_ocsp_files(client, staples, 2));
+        revocation_pair(client, server, 0, X509_V_ERR_CERT_REVOKED);
+    }
     SSL_CTX_free(client);
     SSL_CTX_free(server);
-    puts("OpenSSL compatibility required full-chain staples and offline OCSP passed");
+    printf("TLS 1.%d required staples and offline OCSP passed\n", tls12 ? 2 : 3);
 }
 #endif
 
-static void status_client(int port, const char *mode) {
-    SSL_CTX *ctx = make_context(0, SERVER_ONLY, "compat-ca.pem");
+static void status_client(int port, const char *mode, int tls12) {
+    SSL_CTX *ctx = revocation_context(0, SERVER_ONLY, tls12);
     CHECK(SSL_CTX_get_tlsext_status_type(ctx) == -1);
     CHECK(SSL_CTX_set_tlsext_status_type(ctx, TLSEXT_STATUSTYPE_ocsp));
     CHECK(SSL_CTX_get_tlsext_status_type(ctx) == TLSEXT_STATUSTYPE_ocsp);
@@ -822,7 +913,7 @@ static void status_client(int port, const char *mode) {
     int result;
     do { result = SSL_connect(ssl); } while (result < 0 && wants_io(ssl, result));
     if (!strcmp(mode, "good") || !strcmp(mode, "absent")) {
-        CHECK(result == 1);
+        CHECK(result == 1 && SSL_version(ssl) == (tls12 ? TLS1_2_VERSION : TLS1_3_VERSION));
         negotiated(ssl, "compat.sha256", "http/1.1");
         CHECK(receive_status(ssl, !strcmp(mode, "absent") ? NULL : "compat-server.der.ocsp"));
         do { result = SSL_shutdown(ssl); } while (result < 0 && wants_io(ssl, result));
@@ -836,7 +927,7 @@ static void status_client(int port, const char *mode) {
     }
     SSL_free(ssl);
     close_loopback(fd);
-    printf("OpenSSL compatibility OCSP client passed %s\n", mode);
+    printf("TLS 1.%d OCSP client with OpenSSL passed %s\n", tls12 ? 2 : 3, mode);
 }
 
 static SSL *endpoint12(int server, int rsa, const char *name) {
@@ -2069,9 +2160,15 @@ int main(int argc, char **argv) {
         offline_test(1, 0);
         offline_test(0, 1);
         puts("Peer chains, verification callbacks and offline X509_STORE_CTX checks passed");
-        revocation_tests();
+        revocation_tests(0);
 #ifdef BHASH_OPENSSL_SSL_H
-        strict_status_tests();
+        strict_status_tests(0);
+        revocation_tests(1);
+        strict_status_tests(1);
+        status12_wire(0, 0);
+        status12_wire(1, 0);
+        status12_wire(0, 1);
+        puts("TLS 1.2 OCSP fragmented, omitted and malformed CertificateStatus checks passed");
         group_list_checks();
 #endif
         mismatched_key();
@@ -2130,11 +2227,13 @@ int main(int argc, char **argv) {
         mldsa_network(atoi(argv[1]), argv[2]);
     } else if (argc == 3 && !strcmp(argv[2], "san")) {
         san_client(atoi(argv[1]));
-    } else if (argc == 4 && !strcmp(argv[2], "ocsp")) {
-        status_client(atoi(argv[1]), argv[3]);
+    } else if (argc == 3 && !strcmp(argv[2], "ocsp12")) {
+        network_test(0, 1);
+    } else if (argc == 4 && (!strcmp(argv[2], "ocsp") || !strcmp(argv[2], "ocsp12"))) {
+        status_client(atoi(argv[1]), argv[3], !strcmp(argv[2], "ocsp12"));
     } else {
         CHECK(argc == 2);
-        network_test(atoi(argv[1]));
+        network_test(atoi(argv[1]), 0);
     }
     return 0;
 }
