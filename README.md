@@ -456,10 +456,36 @@ The BIO closes the descriptor only with `BIO_CLOSE`.
 
 `BIO_new_bio_dgram_pair` supplies a bounded in-memory transport for event
 loops. Each read consumes one datagram. Enable `BIO_dgram_set_no_trunc`
-to preserve a packet when the read buffer is too small. The English QUIC
-profile currently supports a single client connection, one fixed peer
-and one stream. The [event loop test](tests/quic_compat.c) demonstrates
-backpressure, timer expiry and first-flight loss against OpenSSL.
+to preserve a packet when the read buffer is too small. The [event loop
+test](tests/quic_compat.c) demonstrates backpressure, timer expiry and
+first-flight loss against OpenSSL.
+
+### QUIC listeners with the English API
+
+Use `OSSL_QUIC_server_method()` to create an `SSL_CTX`. Load the certificate
+chain and matching key, choose one supported group and configure ALPN with
+`SSL_CTX_set_alpn_select_cb` or a protocol list. Create the listener with
+`SSL_new_listener(ctx, 0)` and attach a bound, unconnected UDP socket using
+`SSL_set_fd`. Call `SSL_listen` explicitly or let the first
+`SSL_accept_connection` start the listener.
+
+The listener accepts up to 32 simultaneous connections, including handshakes
+in progress. Each has a fixed peer and a single client-initiated bidirectional
+stream, with 32 KiB per direction. Use `SSL_accept_stream(conn, 0)` to get
+the stream and perform `SSL_read` and `SSL_write` on that object. Call
+`SSL_stream_conclude(stream, 0)` to send FIN and `SSL_shutdown(conn)` to
+close the connection. Release each object with `SSL_free`. Accepted
+connections retain the listener and streams retain their connection.
+
+A socket listener defaults to blocking mode. Use `SSL_set_blocking_mode`
+with 0 before accepting connections for an event loop. The flags
+`SSL_ACCEPT_CONNECTION_NO_BLOCK` and `SSL_ACCEPT_STREAM_NO_BLOCK` override
+blocking for one call. A pending accept returns NULL with
+`SSL_ERROR_WANT_READ`. Poll the listener's UDP socket and earliest timeout
+with `SSL_get_event_timeout`, then call `SSL_handle_events` on the listener
+to advance all connections. The [interoperability test](tests/quic_compat.c)
+keeps two OpenSSL clients on the same listener and verifies that the second
+can continue exchanging data after the first closes.
 
 ### DNS and IP SAN verification with the English API
 

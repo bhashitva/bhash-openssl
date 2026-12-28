@@ -89,7 +89,9 @@ $sslImports = @('OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_
     'SSL_get_peer_cert_chain','SSL_get0_verified_chain','SSL_SESSION_get_id','SSL_get_session',
     'SSL_CTX_sess_set_new_cb','SSL_CTX_sess_get_new_cb','SSL_CTX_sess_set_get_cb','SSL_CTX_sess_get_get_cb',
     'SSL_CTX_sess_set_remove_cb','SSL_CTX_sess_get_remove_cb','SSL_CTX_add_session','SSL_CTX_remove_session',
-    'SSL_SESSION_get_max_early_data','SSL_get_event_timeout','SSL_handle_events')
+    'SSL_SESSION_get_max_early_data','SSL_get_event_timeout','SSL_handle_events',
+    'OSSL_QUIC_client_method','SSL_set_blocking_mode','SSL_set1_initial_peer_addr','SSL_ctrl',
+    'SSL_CTX_set_alpn_protos','SSL_get0_alpn_selected')
 $definition = Join-Path $output 'ssl-reference.def'
 @("LIBRARY $($sslDll.Name)",'EXPORTS') + $sslImports | Set-Content -Encoding ascii $definition
 $importLibrary = Join-Path $output 'ssl-reference.lib'
@@ -1563,6 +1565,20 @@ try {
                 Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'QUIC server failure'
                 Get-Content $portPath
             } finally {
+                if (!$native.Process.HasExited) { $native.Process.Kill() }
+            }
+            $portPath = Join-Path $stage "quic-compat-$profile-$group"
+            $native = Start-BhashListener $quicCompat $stage $portPath $profile $group
+            try {
+                $nativeClient = Start-Process -FilePath $quicCompatReference -WorkingDirectory $stage -WindowStyle Hidden `
+                    -ArgumentList @("$($native.Port)",$profile,$group) -PassThru `
+                    -RedirectStandardError (Join-Path $stage 'quic-pair.err')
+                Assert-Condition ($nativeClient.WaitForExit(20000) -and $nativeClient.ExitCode -eq 0) `
+                    "OpenSSL QUIC clients failed. $(Get-Content quic-pair.err)"
+                Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'English QUIC listener failed'
+                Get-Content $portPath
+            } finally {
+                if ($nativeClient -and !$nativeClient.HasExited) { $nativeClient.Kill() }
                 if (!$native.Process.HasExited) { $native.Process.Kill() }
             }
         }

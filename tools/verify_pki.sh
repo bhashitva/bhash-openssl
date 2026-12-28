@@ -709,6 +709,16 @@ trap 'rm -rf -- "$stage"' EXIT
             wait "$listener"
             grep -q 'bhash-quic' quic-reply
             cat "$port_file"
+            port_file="quic-compat-$profile-$group"
+            timeout 20 "$quic_compat" server "$profile" "$group" >"$port_file" &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if [[ -s "$port_file" ]]; then break; fi
+                sleep .05
+            done
+            timeout 20 "$quic_compat-reference" "$(head -1 "$port_file")" "$profile" "$group"
+            wait "$listener"
+            cat "$port_file"
         done
     done
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
