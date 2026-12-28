@@ -11,7 +11,10 @@ void compat_clear(void *ptr, size_t length) {
 
 struct bio_method_st { enum bio_kind kind; };
 static const BIO_METHOD memory = {MEMORY_BIO}, socket_method = {SOCKET_BIO},
-                        file_method = {FILE_BIO}, pair_method = {PAIR_BIO};
+                        file_method = {FILE_BIO}, pair_method = {PAIR_BIO},
+                        datagram = {DGRAM_BIO}, datagram_pair = {DGRAM_PAIR_BIO};
+const BIO_METHOD *BIO_s_datagram(void) { return &datagram; }
+const BIO_METHOD *BIO_s_dgram_pair(void) { return &datagram_pair; }
 const BIO_METHOD *BIO_s_mem(void) { return &memory; }
 const BIO_METHOD *BIO_s_socket(void) { return &socket_method; }
 const BIO_METHOD *BIO_s_file(void) { return &file_method; }
@@ -32,6 +35,7 @@ static BIO *wrap(enum bio_kind kind, bhash_bio native) {
     bio->kind = kind;
     bio->native = native;
     bio->fd = -1;
+    if (kind == DGRAM_PAIR_BIO) bio->capacity = 17 * 1024;
     if (kind == PAIR_BIO && !pair_init(bio)) {
         free(bio);
         compat_error(NO_MEMORY);
@@ -121,6 +125,7 @@ long BIO_tell(BIO *bio) { return bio && bio->stream ? ftell(bio->stream) : -1; }
 
 int BIO_eof(BIO *bio) {
     if (!bio) return 0;
+    if (bio->kind == DGRAM_PAIR_BIO) return !bio->peer;
     if (bio->kind == PAIR_BIO) return !bio->peer || (bio->peer->write_closed && !bio->peer->used);
     if (bio->kind == FILE_BIO) return bio->stream && feof(bio->stream);
     return bio->kind == MEMORY_BIO && !BIO_ctrl_pending(bio);
@@ -138,7 +143,10 @@ int BIO_free(BIO *bio) {
         if (bio->peer) BIO_destroy_bio_pair(bio);
         if (bio->native) bhash_bio_free(bio->native);
         if (bio->close_flag && bio->stream) fclose(bio->stream);
-        if (bio->close_flag && bio->fd >= 0) bhash_tcp_close(bio->fd);
+        if (bio->kind == DGRAM_BIO) datagram_close(bio);
+        else if (bio->close_flag && bio->fd >= 0) bhash_tcp_close(bio->fd);
+        BIO_ADDR_free(bio->remote);
+        BIO_ADDR_free(bio->local);
         free(bio);
     }
     return 1;
@@ -162,6 +170,8 @@ int BIO_read(BIO *bio, void *buf, int len) {
         size_t n = fread(buf, 1, (size_t)len, bio->stream);
         return result(bio, !n && ferror(bio->stream) ? -1 : (int64_t)n, 1);
     }
+    if (bio->kind == DGRAM_BIO || bio->kind == DGRAM_PAIR_BIO)
+        return datagram_io(bio, (void *)buf, (size_t)len, 1, NULL, 0);
     return result(bio, bhash_bio_read(bio->native, (uintptr_t)buf, len), 1);
 }
 
@@ -172,6 +182,8 @@ int BIO_write(BIO *bio, const void *buf, int len) {
         size_t n = fwrite(buf, 1, (size_t)len, bio->stream);
         return result(bio, !n && ferror(bio->stream) ? -1 : (int64_t)n, 0);
     }
+    if (bio->kind == DGRAM_BIO || bio->kind == DGRAM_PAIR_BIO)
+        return datagram_io(bio, (void *)buf, (size_t)len, 0, NULL, 0);
     return result(bio, bhash_bio_write(bio->native, (uintptr_t)buf, len), 0);
 }
 
@@ -233,11 +245,14 @@ int BIO_write_ex(BIO *bio, const void *buf, size_t len, size_t *written) {
 }
 
 size_t BIO_ctrl_pending(BIO *bio) {
+    if (bio && (bio->kind == DGRAM_BIO || bio->kind == DGRAM_PAIR_BIO)) return datagram_pending(bio);
     int64_t n = bio && bio->native ? bhash_bio_pending(bio->native) : 0;
     return n > 0 ? (size_t)n : 0;
 }
 
-size_t BIO_ctrl_wpending(BIO *bio) { return bio && bio->kind == PAIR_BIO ? bio->used : 0; }
+size_t BIO_ctrl_wpending(BIO *bio) {
+    return bio && (bio->kind == PAIR_BIO || bio->kind == DGRAM_PAIR_BIO) ? bio->used : 0;
+}
 long BIO_pending(BIO *bio) { return (long)BIO_ctrl_pending(bio); }
 long BIO_wpending(BIO *bio) { return (long)BIO_ctrl_wpending(bio); }
 
@@ -261,7 +276,8 @@ int BIO_reset(BIO *bio) {
     if (!bio) return 0;
     BIO_clear_retry_flags(bio);
     if (bio->kind == FILE_BIO) return BIO_seek(bio, 0);
-    if (bio->kind == PAIR_BIO) {
+    if (bio->kind == DGRAM_BIO) return 0;
+    if (bio->kind == PAIR_BIO || bio->kind == DGRAM_PAIR_BIO) {
         bio->offset = bio->used = 0;
         return 0;
     }
@@ -270,6 +286,7 @@ int BIO_reset(BIO *bio) {
 
 int BIO_flush(BIO *bio) {
     if (!bio) return 0;
+    if (bio->kind == DGRAM_BIO || bio->kind == DGRAM_PAIR_BIO) return 1;
     if (bio->kind == FILE_BIO) return bio->stream && !fflush(bio->stream);
     return result(bio, bhash_bio_flush(bio->native), 0);
 }

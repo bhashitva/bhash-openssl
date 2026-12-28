@@ -13,6 +13,7 @@ typedef struct ssl_session_st SSL_SESSION;
 typedef struct ssl_method_st SSL_METHOD;
 typedef struct ssl_cipher_st SSL_CIPHER;
 typedef struct bio_st BIO;
+typedef union bio_addr_st BIO_ADDR;
 typedef struct bio_method_st BIO_METHOD;
 typedef struct x509_st X509;
 typedef struct X509_crl_st X509_CRL;

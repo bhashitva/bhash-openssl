@@ -72,7 +72,9 @@ enum compat_error {
 int compat_error_at(enum compat_error code, const char *file, int line, const char *function);
 #define compat_error(code) compat_error_at((code), __FILE__, __LINE__, __func__)
 void compat_clear(void *ptr, size_t length);
-enum bio_kind { MEMORY_BIO, SOCKET_BIO, FILE_BIO, PAIR_BIO };
+int64_t bhash_compat_quic_timer(bhash_quic conn, uintptr_t now);
+
+enum bio_kind { MEMORY_BIO, SOCKET_BIO, FILE_BIO, PAIR_BIO, DGRAM_BIO, DGRAM_PAIR_BIO };
 struct bio_st {
     bhash_bio native;
     atomic_uint refs;
@@ -83,10 +85,34 @@ struct bio_st {
     unsigned char *buffer;
     size_t capacity, offset, used, requested;
     int write_closed;
+    BIO_ADDR *remote, *local;
+    int connected, no_trunc;
+    unsigned int mtu;
 };
 int64_t pair_read(BIO *bio, void *buf, size_t length);
 int64_t pair_write(BIO *bio, const void *buf, size_t length);
 int pair_init(BIO *bio);
+void pair_copy(const BIO *source, void *buf, size_t length);
+int datagram_io(BIO *bio, void *data, size_t length, int reading, BIO_ADDR *peer, int batch);
+size_t datagram_pending(BIO *bio);
+size_t datagram_space(BIO *bio);
+void datagram_close(BIO *bio);
+int datagram_address_equal(const BIO_ADDR *a, const BIO_ADDR *b);
+int datagram_ip(const BIO_ADDR *addr);
+
+struct quic_transport {
+    bhash_quic conn;
+    BIO_ADDR *peer, *source;
+    int64_t last;
+    unsigned char packet[1200];
+    size_t pending;
+};
+int quic_start(struct quic_transport *q, BIO *input, BIO *output, X509_STORE *trust,
+               const char *host, const unsigned char *alpn, uint16_t group);
+int quic_events(struct quic_transport *q, BIO *input, BIO *output);
+int quic_deadline(struct quic_transport *q, struct timeval *tv, int *infinite);
+void quic_free(struct quic_transport *q);
+int datagram_prepare(BIO *bio);
 bhash_pem compat_read_pem(BIO *bio);
 
 struct X509_name_st {

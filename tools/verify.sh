@@ -6,6 +6,10 @@ cd "$(dirname "$0")/.."
 bash tools/build.sh
 cc -std=c17 -Wall -Wextra -Werror -Iinclude tests/dtls12.c build/libbhashopenssl.a -o build/dtls12
 cc -std=c17 -Wall -Wextra -Werror -Iinclude tests/quic.c build/libbhashopenssl.a -o build/quic
+cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/quic_compat.c \
+    build/libbhashopenssl_compat.a -o build/quic-compat
+cc -std=c17 -Wall -Wextra -Werror -DBHASH_REFERENCE -I"$OPENSSL_REFERENCE/include" tests/quic_compat.c \
+    "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o build/quic-compat-reference
 cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" tests/quic_reference.c \
     "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o build/quic-reference
 cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/openssl_compat.c tests/openssl_compat_tcp.c \
