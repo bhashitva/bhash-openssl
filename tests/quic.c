@@ -475,7 +475,12 @@ static void network_test(int port, int rsa, const struct quic_group *selected) {
         if (status == 1) {
             assert(bhash_quic_get_group(peer) == group);
         }
+        struct packet packet;
         if (status == 1 && !sent && (port || received)) {
+            // Drain the remaining handshake and connection-ID frames before
+            // deliberately dropping the first packet with stream data.
+            while (next(peer, &packet))
+                assert(send(fd, (const char *)packet.bytes, (int)packet.size, 0) == packet.size);
             before_probes = recovery(peer).probes_sent;
             assert(bhash_quic_write(peer, (uintptr_t)"bhash-quic\n", 11) == 11);
             assert(bhash_quic_finish(peer) == 1);
@@ -489,7 +494,6 @@ static void network_test(int port, int rsa, const struct quic_group *selected) {
             assert(bhash_quic_close(peer) == 1);
             status = 2;
         }
-        struct packet packet;
         while (next(peer, &packet)) {
             // Drop the first application datagram after queuing the message.
             // The reference peer must receive the bytes on a fresh packet number.

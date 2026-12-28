@@ -1279,13 +1279,18 @@ try {
     Invoke-Checked $quicCompat @()
     Invoke-Checked $quicTlsReference @()
     $portPath = Join-Path $stage 'quic-relay-port'
+    $relayClient = $null
     $relay = Start-BhashListener $quicCompat $stage $portPath 'relay' @('X25519')
     try {
-        Invoke-Checked $quicCompatReference @('rebind',"$($relay.Port)")
+        $relayClient = Start-Process -FilePath $quicCompatReference -WorkingDirectory $stage -WindowStyle Hidden `
+            -ArgumentList @('rebind',"$($relay.Port)") -PassThru -RedirectStandardError (Join-Path $stage 'rebind.err')
+        Assert-Condition ($relayClient.WaitForExit(20000) -and $relayClient.ExitCode -eq 0) `
+            "OpenSSL rebinding client failed. $(Get-Content rebind.err) $(Get-Content "$portPath.err")"
         Assert-Condition ($relay.Process.WaitForExit(10000) -and $relay.Process.ExitCode -eq 0) `
             "QUIC rebinding failed. $(Get-Content "$portPath.err")"
         Get-Content $portPath
     } finally {
+        if ($relayClient -and !$relayClient.HasExited) { $relayClient.Kill() }
         if (!$relay.Process.HasExited) { $relay.Process.Kill() }
     }
     [IO.File]::WriteAllText((Join-Path $stage 'dtls-input'), "openssl-dtls`n")
