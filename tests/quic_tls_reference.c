@@ -11,6 +11,7 @@
 typedef struct { int function_id; void (*function)(void); } OSSL_DISPATCH;
 extern int SSL_set_quic_tls_cbs(SSL *, const OSSL_DISPATCH *, void *);
 extern int SSL_set_quic_tls_transport_params(SSL *, const unsigned char *, size_t);
+extern void SSL_set_shutdown(SSL *, int);
 extern long SSL_CTX_ctrl(SSL_CTX *, int, long, void *);
 extern long SSL_ctrl(SSL *, int, long, void *);
 #define SSL_CTX_set1_groups_list(ctx, names) SSL_CTX_ctrl(ctx, 92, 0, (void *)(names))
@@ -168,7 +169,10 @@ static void exchange(int openssl_server) {
             SSL_set_connect_state(ssl);
             assert(SSL_set1_host(ssl, "server.example.test"));
             assert(SSL_set_tlsext_host_name(ssl, "server.example.test"));
-            if (reference_ticket) assert(SSL_set_session(ssl, reference_ticket));
+            if (reference_ticket) {
+                assert(SSL_SESSION_is_resumable(reference_ticket));
+                assert(SSL_set_session(ssl, reference_ticket));
+            }
             b.peer = server_new(0, BHASH_TLS13_X25519);
             assert(b.peer && bhash_tls13_server_enable_resumption(b.peer, cache));
         }
@@ -191,6 +195,9 @@ static void exchange(int openssl_server) {
         }
         assert(SSL_is_init_finished(ssl) && bhash_quic_status(b.peer) == 1);
         assert(b.params_seen && b.level[0] == 2 && b.level[1] == 2);
+        fprintf(stderr, "OpenSSL %s, round %d, resumed OpenSSL=%d Bhash=%lld\n",
+                openssl_server ? "server" : "client", round, SSL_session_reused(ssl),
+                (long long)bhash_compat_reused(b.peer));
         assert(SSL_session_reused(ssl) == (round == 1));
         assert(bhash_compat_reused(b.peer) == (round == 1));
         if (openssl_server) {
@@ -203,6 +210,9 @@ static void exchange(int openssl_server) {
             reference_ticket = SSL_get1_session(ssl);
             assert(reference_ticket && SSL_SESSION_is_resumable(reference_ticket));
         }
+        // The QUIC transport owns shutdown. Preserve the client's cached
+        // ticket when the TLS object is released after a clean close.
+        SSL_set_shutdown(ssl, SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN);
         SSL_free(ssl);
         bhash_quic_free(b.peer);
     }
