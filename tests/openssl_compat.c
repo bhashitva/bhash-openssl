@@ -1804,6 +1804,125 @@ static SSL_SESSION *unexpected_lookup(SSL *ssl, const unsigned char *id, int len
     return NULL;
 }
 
+static SSL_CTX *session12_context(int server, int rsa, int range) {
+    SSL_CTX *ctx = revocation_context(server, SERVER_ONLY, 1);
+    if (range) CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    CHECK(SSL_CTX_set_cipher_list(ctx, suites12[rsa]));
+    if (server && rsa) {
+        CHECK(SSL_CTX_use_certificate_chain_file(ctx, "compat-site.pem"));
+        CHECK(SSL_CTX_use_PrivateKey_file(ctx, "compat-site.key", SSL_FILETYPE_PEM));
+        CHECK(SSL_CTX_check_private_key(ctx));
+    }
+    return ctx;
+}
+
+static SSL *session12_client(SSL_CTX *ctx, SSL_SESSION *session, const char *name) {
+    SSL *ssl = SSL_new(ctx);
+    CHECK(ssl && SSL_set1_host(ssl, name) && SSL_set_tlsext_host_name(ssl, name));
+    if (session) CHECK(SSL_set_session(ssl, session));
+    return ssl;
+}
+
+static void check_session12(SSL *ssl, int resumed) {
+    CHECK(SSL_version(ssl) == TLS1_2_VERSION && SSL_session_reused(ssl) == resumed);
+    SSL_SESSION *session = SSL_get_session(ssl);
+    CHECK(session && SSL_SESSION_is_resumable(session));
+    CHECK(SSL_SESSION_get_protocol_version(session) == TLS1_2_VERSION);
+    CHECK(!SSL_SESSION_get_max_early_data(session));
+    unsigned int size = 0;
+    CHECK(SSL_SESSION_get_id(session, &size) && size > 0 && size <= 32);
+    const unsigned char *protocol;
+    size_t length;
+    SSL_SESSION_get0_alpn_selected(session, &protocol, &length);
+    CHECK(length == 8 && !memcmp(protocol, "http/1.1", length));
+}
+
+static void session12_network(int port, int rsa) {
+    int server = !port;
+    SSL_CTX *ctx = session12_context(server, rsa, server && rsa);
+    int listener = server ? open_loopback(0) : -1;
+    SSL_SESSION *session = NULL;
+    for (int round = 0; round < 3; ++round) {
+        int fd = server ? accept_loopback(listener) : open_loopback(port);
+        SSL *ssl = server ? SSL_new(ctx) : session12_client(ctx, session, rsa ? alternate : host);
+        CHECK(ssl);
+        const char *fingerprint = rsa ? "compat-site.sha256" : "compat.sha256";
+        exchange(ssl, fd, server, "http/1.1", server ? NULL : fingerprint);
+        check_session12(ssl, round != 0);
+        if (!server && !round) session = SSL_get1_session(ssl);
+        if (session) CHECK(SSL_get0_peer_certificate(ssl) == SSL_SESSION_get0_peer(session));
+        SSL_free(ssl);
+        close_loopback(fd);
+    }
+    SSL_SESSION_free(session);
+    if (server) close_loopback(listener);
+    SSL_CTX_free(ctx);
+    printf("TLS 1.2 session %s with OpenSSL passed full and two resumed %s handshakes\n",
+           server ? "server" : "client", rsa ? "RSA" : "P-256");
+}
+
+static int session12_events;
+static int session12_new(SSL *ssl, SSL_SESSION *session) {
+    CHECK(SSL_get_session(ssl) == session && !SSL_session_reused(ssl));
+    CHECK(SSL_SESSION_get_protocol_version(session) == TLS1_2_VERSION);
+    ++session12_events;
+    return 0;
+}
+
+static void session12_memory(void) {
+    SSL_CTX *clients = session12_context(0, 0, 0);
+    SSL_CTX *servers = session12_context(1, 0, 1);
+    SSL_CTX_set_session_cache_mode(clients, SSL_SESS_CACHE_CLIENT);
+    SSL_CTX_sess_set_new_cb(clients, session12_new);
+    SSL_CTX_sess_set_new_cb(servers, session12_new);
+    SSL_SESSION *session = NULL;
+    for (int round = 0; round < 4; ++round) {
+        if (round == 2) SSL_CTX_flush_sessions(servers, 0);
+        SSL *client = session12_client(clients, session, host);
+        SSL *server = SSL_new(servers);
+        BIO *a = NULL, *b = NULL;
+        CHECK(server && BIO_new_bio_pair(&a, 4096, &b, 4096));
+        SSL_set_bio(client, a, a);
+        SSL_set_bio(server, b, b);
+        connect_endpoints(client, server);
+        int resumed = round & 1;
+        check_session12(client, resumed);
+        check_session12(server, resumed);
+        CHECK(session12_events == (round < 2 ? 2 : 4));
+        CHECK(SSL_CTX_sess_number(servers) == 1);
+        unsigned int n, m;
+        const unsigned char *id = SSL_SESSION_get_id(SSL_get_session(client), &n);
+        const unsigned char *other = SSL_SESSION_get_id(SSL_get_session(server), &m);
+        CHECK(n == 32 && n == m && !memcmp(id, other, n));
+        if (!resumed) {
+            if (session) {
+                const unsigned char *old = SSL_SESSION_get_id(session, &m);
+                CHECK(memcmp(id, old, n));
+            }
+            SSL_SESSION_free(session);
+            session = SSL_get1_session(client);
+        }
+        CHECK(SSL_get0_peer_certificate(client) == SSL_SESSION_get0_peer(session));
+        char byte;
+        CHECK(SSL_write(client, "a", 1) == 1 && SSL_read(server, &byte, 1) == 1 && byte == 'a');
+        CHECK(SSL_write(server, "b", 1) == 1 && SSL_read(client, &byte, 1) == 1 && byte == 'b');
+        SSL_free(client);
+        SSL_free(server);
+    }
+    SSL *wrong = session12_client(clients, session, alternate);
+    SSL_set_bio(wrong, BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+    int result = SSL_connect(wrong);
+    CHECK(result < 0 && SSL_get_error(wrong, result) == SSL_ERROR_SSL);
+    CHECK(!BIO_ctrl_pending(SSL_get_wbio(wrong)));
+    ERR_clear_error();
+    SSL_free(wrong);
+    CHECK(SSL_CTX_remove_session(clients, session) && !SSL_SESSION_is_resumable(session));
+    SSL_SESSION_free(session);
+    SSL_CTX_free(clients);
+    SSL_CTX_free(servers);
+    puts("TLS 1.2 session callbacks, cache miss fallback, scope and application data passed");
+}
+
 static void session_callback_test(void) {
     SSL_CTX *clients = ticket_context(0, "MLKEM768", cipher);
     SSL_CTX *servers = ticket_context(1, "MLKEM768", cipher);
@@ -2147,6 +2266,7 @@ int main(int argc, char **argv) {
         puts("TLS version range fragmented ClientHello, downgrade marker and rejection checks passed");
         kem_native_test();
         session_callback_test();
+        session12_memory();
         for (size_t i = 0; i < sizeof(ticket_suites) / sizeof(ticket_suites[0]); i++)
             for (int alpn = 0; alpn <= 1; ++alpn)
                 session_memory_test(ticket_suites[i], alpn);
@@ -2189,6 +2309,9 @@ int main(int argc, char **argv) {
         CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
         network12(atoi(argv[1]), !strcmp(argv[3], "rsa"));
 #ifdef BHASH_OPENSSL_SSL_H
+    } else if (argc == 4 && !strcmp(argv[2], "tls12-session")) {
+        CHECK(!strcmp(argv[3], "rsa") || !strcmp(argv[3], "ec"));
+        session12_network(atoi(argv[1]), !strcmp(argv[3], "rsa"));
     } else if (argc == 4 && !strcmp(argv[2], "tls12-mtls")) {
         mtls12_network(atoi(argv[1]), argv[3]);
     } else if (argc == 3 && !strcmp(argv[2], "range")) {

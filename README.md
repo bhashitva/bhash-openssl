@@ -384,8 +384,25 @@ identity only when the server requests a compatible certificate. TLS 1.2
 supports P-256 with ECDSA and RSA-2048 with RSA-PSS or PKCS#1 v1.5, all
 using SHA-256. The client's key type is independent of the server's suite.
 After success, use `SSL_get0_peer_certificate`, `SSL_get_peer_cert_chain`
-and `SSL_get0_verified_chain` to inspect the peer. TLS 1.2 resumption,
-renegotiation and CLI modes remain outside this profile.
+and `SSL_get0_verified_chain` to inspect the peer.
+
+#### TLS 1.2 session IDs
+
+The English API supports stateful session IDs with the existing server
+cache and session callbacks. Keep the server context alive across accepts.
+On the client, take a reference with `SSL_get1_session` after the first
+handshake and call `SSL_set_session` on a fresh connection using the same
+context, hostname, SNI and ALPN. Release the reference with
+`SSL_SESSION_free` when finished. `SSL_session_reused` distinguishes an
+abbreviated handshake from a full handshake after a cache miss.
+
+TLS 1.2 IDs can be reused until eviction or expiry, at most five minutes
+and bounded by certificate validity. The server checks the selected cipher,
+identity, SNI and ALPN. Mutual authentication, explicit revocation checks,
+verification callbacks and IP verification use full handshakes. TLS 1.2
+uses session IDs with extended master secrets and fresh traffic keys for
+each connection. For OpenSSL interoperability use `-tls1_2 -no_ticket`.
+TLS 1.2 tickets, renegotiation and CLI modes remain outside this profile.
 
 Native applications can use `bhash_tls12_client_new` with a CA file or
 directory and a host name, or `bhash_tls12_server_new` with a leaf-first
