@@ -26,7 +26,8 @@ static const unsigned char offers[] = "\x02h2\x08http/1.1";
 static const char cipher[] = "TLS_AES_128_GCM_SHA256";
 static const char *const suites12[] = {
     "ECDHE-ECDSA-AES128-GCM-SHA256", "ECDHE-RSA-AES128-GCM-SHA256",
-    "ECDHE-ECDSA-AES256-GCM-SHA384", "ECDHE-RSA-AES256-GCM-SHA384"
+    "ECDHE-ECDSA-AES256-GCM-SHA384", "ECDHE-RSA-AES256-GCM-SHA384",
+    "ECDHE-ECDSA-CHACHA20-POLY1305", "ECDHE-RSA-CHACHA20-POLY1305"
 };
 
 static size_t load(const char *path, unsigned char *data, size_t capacity) {
@@ -270,8 +271,10 @@ static int tls12_profile(const char *profile) {
     if (!strcmp(profile, "ec")) return 0;
     if (!strcmp(profile, "rsa")) return 1;
     if (!strcmp(profile, "ec256")) return 2;
-    CHECK(!strcmp(profile, "rsa256"));
-    return 3;
+    if (!strcmp(profile, "rsa256")) return 3;
+    if (!strcmp(profile, "ecchacha")) return 4;
+    CHECK(!strcmp(profile, "rsachacha"));
+    return 5;
 }
 
 static void negotiated(SSL *ssl, const char *fingerprint, const char *expected_protocol) {
@@ -1327,12 +1330,43 @@ static void network12(int port, int suite) {
 }
 
 #ifdef BHASH_OPENSSL_SSL_H
+// A TLS 1.2 ChaCha20 record has a five-byte header and a 16-byte tag.
+static void chacha12_records(int replay) {
+    SSL *client = endpoint12(0, 4, host);
+    SSL *server = endpoint12(1, 4, NULL);
+    BIO *a = NULL, *b = NULL;
+    CHECK(BIO_new_bio_pair(&a, 32768, &b, 32768));
+    SSL_set_bio(client, a, a);
+    SSL_set_bio(server, b, b);
+    connect_endpoints(client, server);
+
+    unsigned char data[16384], record[5 + sizeof(data) + 16], received[sizeof(data)];
+    memset(data, 0x5a, sizeof(data));
+    CHECK(SSL_write(client, data, sizeof(data)) == (int)sizeof(data));
+    CHECK(BIO_pending(b) == (int)sizeof(record));
+    CHECK(BIO_read(b, record, sizeof(record)) == (int)sizeof(record));
+    CHECK(!memcmp(record, "\x17\x03\x03\x40\x10", 5));
+    if (replay) {
+        CHECK(BIO_write(a, record, sizeof(record)) == (int)sizeof(record));
+        CHECK(SSL_read(server, received, sizeof(received)) == (int)sizeof(received));
+        CHECK(!memcmp(data, received, sizeof(data)));
+    } else {
+        record[sizeof(record) - 1] ^= 1;
+    }
+    CHECK(BIO_write(a, record, sizeof(record)) == (int)sizeof(record));
+    int result = SSL_read(server, received, sizeof(received));
+    CHECK(result < 0 && SSL_get_error(server, result) == SSL_ERROR_SSL && !SSL_pending(server));
+    ERR_clear_error();
+    SSL_free(client);
+    SSL_free(server);
+}
+
 static SSL *mtls12_endpoint(int server, enum authentication auth, int suite, int range) {
     int rsa = suite & 1;
     SSL_CTX *ctx = make_context(server, auth, "compat-ca.pem");
     CHECK(SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION));
     CHECK(SSL_CTX_set_max_proto_version(ctx, range ? TLS1_3_VERSION : TLS1_2_VERSION));
-    CHECK(SSL_CTX_set_cipher_list(ctx, suites12[suite & 2]));
+    CHECK(SSL_CTX_set_cipher_list(ctx, suites12[suite & ~1]));
     if (!server && rsa) {
         CHECK(SSL_CTX_use_certificate_chain_file(ctx, "compat-rsa-client.pem"));
         CHECK(SSL_CTX_use_PrivateKey_file(ctx, "compat-rsa-client.key", SSL_FILETYPE_PEM));
@@ -1358,7 +1392,7 @@ static void mtls12_network(int port, const char *profile) {
     int fd = port ? listener : accept_loopback(listener);
     const char *fingerprint = port ? "compat.sha256" : rsa ? "compat-rsa-client.sha256" : "compat-client.sha256";
     exchange(ssl, fd, !port, "http/1.1", fingerprint);
-    CHECK(SSL_version(ssl) == TLS1_2_VERSION && !strcmp(SSL_get_cipher_name(ssl), suites12[suite & 2]));
+    CHECK(SSL_version(ssl) == TLS1_2_VERSION && !strcmp(SSL_get_cipher_name(ssl), suites12[suite & ~1]));
 #ifdef _WIN32
     check_chain(ssl, !port, port != 0);
 #else
@@ -1368,7 +1402,7 @@ static void mtls12_network(int port, const char *profile) {
     close_loopback(fd);
     if (!port) close_loopback(listener);
     printf("TLS 1.2 mTLS %s with OpenSSL %s and %s client certificate passed\n",
-           port ? "client" : "server", suites12[suite & 2], rsa ? "RSA" : "P-256");
+           port ? "client" : "server", suites12[suite & ~1], rsa ? "RSA" : "P-256");
 }
 
 static void mtls12_memory(enum authentication auth, int identity, int range, int reject, int untrusted) {
@@ -1446,7 +1480,8 @@ static SSL_CTX *range_context(void) {
     SSL_CTX *ctx = make_context(1, SERVER_ONLY, NULL);
     CHECK(SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION));
     CHECK(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
-    CHECK(SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384"));
+    CHECK(SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:"
+                                       "ECDHE-ECDSA-CHACHA20-POLY1305"));
     CHECK(!SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-AES128-GCM-SHA256:TLS_AES_256_GCM_SHA384"));
     ERR_clear_error();
     return ctx;
@@ -1463,7 +1498,7 @@ static void range_network(void) {
         CHECK(ssl);
         exchange(ssl, fd, 1, versions[i] ? "http/1.1" : NULL, NULL);
         CHECK(SSL_version(ssl) == versions[i]);
-        if (versions[i] == TLS1_2_VERSION) CHECK(!strcmp(SSL_get_cipher_name(ssl), suites12[2]));
+        if (versions[i] == TLS1_2_VERSION) CHECK(!strcmp(SSL_get_cipher_name(ssl), suites12[4]));
         if (versions[i]) {
             const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
             CHECK(name && !strcmp(name, host));
@@ -1473,7 +1508,7 @@ static void range_network(void) {
     }
     close_loopback(listener);
     SSL_CTX_free(ctx);
-    puts("TLS version range on one listener passed with OpenSSL TLS 1.2 AES-256-GCM, incompatible, TLS 1.3 and dual-version clients");
+    puts("TLS version range on one listener passed with OpenSSL TLS 1.2 ChaCha20-Poly1305, incompatible, TLS 1.3 and dual-version clients");
 }
 
 static void fragmented_hello(int version) {
@@ -2356,7 +2391,7 @@ int main(int argc, char **argv) {
         socket_io_test(1);
         puts("TLS socket backpressure, partial reads, shutdown and truncation tests passed");
         puts("BIO pairs, file BIO, ownership and error queue tests passed");
-        for (int suite = -1; suite < 4; ++suite) {
+        for (int suite = -1; suite < (int)(sizeof(suites12) / sizeof(*suites12)); ++suite) {
             paired_io_test(suite, 0);
             paired_io_test(suite, 1);
         }
@@ -2372,6 +2407,9 @@ int main(int argc, char **argv) {
         void kem_native_test(void);
         void mldsa_native_test(void);
         tls12_native_test();
+        chacha12_records(0);
+        chacha12_records(1);
+        puts("TLS 1.2 ChaCha20-Poly1305 record size, tag and replay checks passed");
         mtls12_memory(REQUIRED, 1, 0, -1, 0);
         mtls12_memory(REQUIRED, 1, 1, -1, 0);
         mtls12_memory(OPTIONAL, 1, 0, -1, 0);

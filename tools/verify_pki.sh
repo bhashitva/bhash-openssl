@@ -660,7 +660,7 @@ trap 'rm -rf -- "$stage"' EXIT
         options=(-min_protocol TLSv1.2 -max_protocol TLSv1.3)
         if [[ $version != both ]]; then options=(-"$version"); fi
         timeout 10 "$reference" s_client -connect "127.0.0.1:$port" "${options[@]}" \
-            -cipher ECDHE-ECDSA-AES256-GCM-SHA384 -ciphersuites TLS_AES_128_GCM_SHA256 \
+            -cipher ECDHE-ECDSA-CHACHA20-POLY1305 -ciphersuites TLS_AES_128_GCM_SHA256 \
             -groups X25519:P-256 -alpn http/1.1 -servername server.example.test \
             -verify_hostname server.example.test -verify_return_error -CAfile compat-ca.pem \
             -quiet <cli-request >tls-range-response
@@ -669,7 +669,8 @@ trap 'rm -rf -- "$stage"' EXIT
     wait "$listener"
     cat tls-range-port
 
-    for profile in ec rsa ec256 rsa256 mtls-ec mtls-rsa mtls-ec256 mtls-rsa256; do
+    for profile in ec rsa ec256 rsa256 ecchacha rsachacha \
+        mtls-ec mtls-rsa mtls-ec256 mtls-rsa256 mtls-ecchacha mtls-rsachacha; do
         driver=tls12
         key_profile=$profile
         request=()
@@ -693,6 +694,7 @@ trap 'rm -rf -- "$stage"' EXIT
             identity=(-cert compat-site.pem -key compat-site.key)
         fi
         if [[ $profile == *256 ]]; then suite=${suite/AES128-GCM-SHA256/AES256-GCM-SHA384}; fi
+        if [[ $profile == *chacha ]]; then suite=${suite/AES128-GCM-SHA256/CHACHA20-POLY1305}; fi
         options=(-tls1_2 -cipher "$suite" -groups X25519:P-256 -alpn http/1.1)
         port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -www -naccept 1 \
@@ -759,7 +761,7 @@ trap 'rm -rf -- "$stage"' EXIT
             cat "$port_file"
         done
 
-        if [[ $profile == *256 ]]; then continue; fi
+        if [[ $profile == *256 || $profile == *chacha ]]; then continue; fi
         options=(-dtls1_2 -cipher "$suite" -groups X25519:P-256 -quiet -ign_eof -mtu 1200)
         port=$(python3 -c 'import socket; s=socket.socket(type=socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
         printf 'openssl-dtls\n' >&9
