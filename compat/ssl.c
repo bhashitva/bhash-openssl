@@ -44,6 +44,10 @@ struct ssl_ctx_st {
     SSL_SESSION *cache[CACHE_CAPACITY];
     unsigned next_slot;
     long cache_mode;
+    uint64_t options;
+    unsigned char ticket12_key[32];
+    unsigned int ticket12_generation;
+    int ticket12_key_ready;
     SSL_new_session_cb new_cb;
     SSL_remove_session_cb remove_cb;
     SSL_get_session_cb get_cb;
@@ -79,6 +83,9 @@ struct ssl_session_st {
     int version;
     uint64_t expires_ms;
     size_t record_size;
+    const unsigned char *wire_ticket;
+    size_t ticket_size;
+    unsigned long lifetime_hint;
     X509 *peer;
     X509_VERIFY_PARAM param;
     struct verification verify;
@@ -129,6 +136,7 @@ struct ssl_st {
     uintptr_t tls;
     struct quic_transport *quic;
     int version, negotiate, range_cipher12, tickets_enabled;
+    uint64_t options;
     struct peer_identity identity, candidate;
     int verifying, post_handshake_auth, client_requested;
     enum post_auth_state post_auth;
@@ -196,8 +204,29 @@ void SSL_CTX_free(SSL_CTX *ctx) {
     clear_store(&ctx->store);
     clear_files(&ctx->staples);
     clear_files(&ctx->offline);
+    compat_clear(ctx->ticket12_key, sizeof(ctx->ticket12_key));
     free(ctx);
 }
+
+uint64_t SSL_CTX_set_options(SSL_CTX *ctx, uint64_t options) {
+    return ctx ? (ctx->options |= options & SSL_OP_NO_TICKET) : 0;
+}
+
+uint64_t SSL_CTX_clear_options(SSL_CTX *ctx, uint64_t options) {
+    return ctx ? (ctx->options &= ~options) : 0;
+}
+
+uint64_t SSL_CTX_get_options(const SSL_CTX *ctx) { return ctx ? ctx->options : 0; }
+
+uint64_t SSL_set_options(SSL *ssl, uint64_t options) {
+    return ssl ? (ssl->options |= options & SSL_OP_NO_TICKET) : 0;
+}
+
+uint64_t SSL_clear_options(SSL *ssl, uint64_t options) {
+    return ssl ? (ssl->options &= ~options) : 0;
+}
+
+uint64_t SSL_get_options(const SSL *ssl) { return ssl ? ssl->options : 0; }
 
 static int supported_version(int version) {
     return !version || version == TLS1_2_VERSION || version == TLS1_3_VERSION;
@@ -806,6 +835,7 @@ static SSL *new_ssl(SSL_CTX *ctx, SSL *stream_parent) {
     SSL_CTX_up_ref(ctx);
     ssl->ctx = ctx;
     ssl->initial_ctx = ctx;
+    ssl->options = ctx->options;
     ssl->key_update = SSL_KEY_UPDATE_NONE;
     ssl->role = ctx->method->role;
     ssl->stream_id = UINT64_MAX;
@@ -1224,6 +1254,17 @@ int SSL_SESSION_is_resumable(const SSL_SESSION *session) {
     return now >= 0 && (uint64_t)now * 1000 < session->expires_ms;
 }
 
+int SSL_SESSION_has_ticket(const SSL_SESSION *session) { return session && session->ticket_size != 0; }
+
+void SSL_SESSION_get0_ticket(const SSL_SESSION *session, const unsigned char **ticket, size_t *length) {
+    if (ticket) *ticket = session ? session->wire_ticket : NULL;
+    if (length) *length = session ? session->ticket_size : 0;
+}
+
+unsigned long SSL_SESSION_get_ticket_lifetime_hint(const SSL_SESSION *session) {
+    return session ? session->lifetime_hint : 0;
+}
+
 uint32_t SSL_SESSION_get_max_early_data(const SSL_SESSION *session) {
     return session ? session->early_limit : 0;
 }
@@ -1295,7 +1336,10 @@ static void publish_session(SSL *ssl, SSL_SESSION *session) {
     long mode = ctx->cache_mode;
     if (!(mode & (ssl->role == CLIENT ? SSL_SESS_CACHE_CLIENT : SSL_SESS_CACHE_SERVER))) return;
     if (!(mode & SSL_SESS_CACHE_NO_AUTO_CLEAR)) SSL_CTX_flush_sessions_ex(ctx, time(NULL));
-    if (!(mode & SSL_SESS_CACHE_NO_INTERNAL_STORE)) SSL_CTX_add_session(ctx, session);
+    // A stateless server ticket needs no per-session cache entry.
+    int stateless = ssl->role == SERVER && session->version == TLS1_2_VERSION && session->ticket_size;
+    if (stateless && ssl->reused) return;
+    if (!stateless && !(mode & SSL_SESS_CACHE_NO_INTERNAL_STORE)) SSL_CTX_add_session(ctx, session);
     if (ctx->new_cb) {
         SSL_SESSION_up_ref(session);
         if (!ctx->new_cb(ssl, session)) SSL_SESSION_free(session);
@@ -1331,6 +1375,7 @@ static SSL_SESSION *lookup_session(SSL *ssl, const unsigned char *id) {
     }
     if (session && (session->scope != ctx->scope || !session->record_size ||
         session->version != version || session->id_size != sizeof(session->id) ||
+        (version == TLS1_2_VERSION && session->ticket_size) ||
         memcmp(session->id, id, sizeof(session->id)) || !SSL_SESSION_is_resumable(session))) {
         SSL_SESSION_free(session);
         return NULL;
@@ -1338,7 +1383,15 @@ static SSL_SESSION *lookup_session(SSL *ssl, const unsigned char *id) {
     return session;
 }
 
-enum session_event { CLIENT_TICKET = 1, SERVER_TICKET, LOOKUP_TICKET, CONSUME_TICKET, SESSION12 };
+enum session_event {
+    CLIENT_TICKET = 1, SERVER_TICKET, LOOKUP_TICKET, CONSUME_TICKET, SESSION12, TICKET12_KEY, TICKET12
+};
+enum { SESSION12_RECORD_SIZE = 96 };
+
+struct ticket_view {
+    uintptr_t data;
+    uint64_t size, lifetime;
+};
 static int same_protocol(const SSL *ssl, const SSL_SESSION *session) {
     return ssl->selected_size == session->selected_size &&
            !memcmp(ssl->selected, session->selected, session->selected_size);
@@ -1347,12 +1400,30 @@ static int same_protocol(const SSL *ssl, const SSL_SESSION *session) {
 struct session_info {
     uintptr_t id;
     uint64_t expires_ms;
-    union { uint64_t early_limit, id_size; };
-    uint64_t record_size;
+    union { uint64_t early_limit, id_size, lifetime; };
+    union { uint64_t record_size; uintptr_t ticket_view; };
 };
+
+// The native core supplies fresh entropy. One key is shared by all
+// connections on the context and replaced when the identity changes.
+static int ticket12_key(SSL *ssl, unsigned char *key) {
+    SSL_CTX *ctx = ssl->initial_ctx;
+    if (ssl->version != TLS1_2_VERSION || ssl->role != SERVER || ssl->ctx != ctx ||
+        (ssl->options & SSL_OP_NO_TICKET) || ssl->verify.mode || ssl->status_mode) return 0;
+    lock_cache(ctx);
+    if (!ctx->ticket12_key_ready || ctx->ticket12_generation != ctx->trust_generation) {
+        memcpy(ctx->ticket12_key, key, sizeof(ctx->ticket12_key));
+        ctx->ticket12_generation = ctx->trust_generation;
+        ctx->ticket12_key_ready = 1;
+    }
+    memcpy(key, ctx->ticket12_key, sizeof(ctx->ticket12_key));
+    unlock_cache(ctx);
+    return 1;
+}
 
 static int64_t on_session(uintptr_t context, const void *data, int64_t event, const void *metadata) {
     SSL *ssl = (SSL *)context;
+    if (event == TICKET12_KEY) return ticket12_key(ssl, (unsigned char *)data);
     if (event == LOOKUP_TICKET) {
         SSL_SESSION_free(ssl->lookup);
         ssl->lookup = lookup_session(ssl, data);
@@ -1373,7 +1444,12 @@ static int64_t on_session(uintptr_t context, const void *data, int64_t event, co
     const struct session_info *info = metadata;
     if (event == SESSION12 && (!info->id_size || info->id_size > SSL_MAX_SSL_SESSION_ID_LENGTH)) return 0;
     if (event == SESSION12 && ssl->ctx != ssl->initial_ctx) return 1;
-    SSL_SESSION *session = calloc(1, sizeof(*session) + info->record_size);
+    size_t record_size = event == CLIENT_TICKET ? 0 : info->record_size;
+    if (event == TICKET12) {
+        if (!record_size || record_size > 16384) return 0;
+        record_size += SESSION12_RECORD_SIZE;
+    }
+    SSL_SESSION *session = calloc(1, sizeof(*session) + record_size);
     if (!session) {
         if (event == CLIENT_TICKET) bhash_tls13_session_free((uintptr_t)data);
         return compat_error(NO_MEMORY);
@@ -1383,20 +1459,34 @@ static int64_t on_session(uintptr_t context, const void *data, int64_t event, co
     session->scope = ssl->initial_ctx->scope;
     atomic_fetch_add(&session->scope->refs, 1);
     session->trust_generation = ssl->initial_ctx->trust_generation;
-    session->version = event == SESSION12 ? TLS1_2_VERSION : TLS1_3_VERSION;
+    session->version = event == SESSION12 || event == TICKET12 ? TLS1_2_VERSION : TLS1_3_VERSION;
     session->id_size = event == SESSION12 ? (unsigned int)info->id_size : sizeof(session->id);
     memcpy(session->id, (const void *)info->id, session->id_size);
     session->expires_ms = info->expires_ms;
-    if (event != SESSION12) session->early_limit = (uint32_t)info->early_limit;
+    if (session->version == TLS1_3_VERSION) session->early_limit = (uint32_t)info->early_limit;
+    session->record_size = record_size;
     if (event == CLIENT_TICKET) {
+        const struct ticket_view *view = (const struct ticket_view *)info->ticket_view;
         session->ticket = (uintptr_t)data;
+        session->wire_ticket = (const unsigned char *)view->data;
+        session->ticket_size = view->size;
+        session->lifetime_hint = (unsigned long)view->lifetime;
         if (!ssl->quic) {
             publish_session(ssl, session);
             return 1;
         }
+    } else if (event == TICKET12) {
+        memcpy(session->record, (const void *)info->id, SESSION12_RECORD_SIZE);
+        memcpy(session->record + SESSION12_RECORD_SIZE, data, info->record_size);
+        session->wire_ticket = session->record + SESSION12_RECORD_SIZE;
+        session->ticket_size = info->record_size;
+        session->lifetime_hint = (unsigned long)info->lifetime;
     } else {
-        session->record_size = info->record_size;
-        memcpy(session->record, data, session->record_size);
+        memcpy(session->record, data, record_size);
+        if (event == SERVER_TICKET) {
+            session->wire_ticket = session->id;
+            session->ticket_size = session->id_size;
+        }
     }
     // Publish only after the handshake and policy checks are complete.
     SSL_SESSION_free(ssl->issued);
@@ -1426,7 +1516,8 @@ static int claim_session(SSL *ssl) {
         strcmp(session->param.host, ssl->param.host) || session->param.flags != ssl->param.flags ||
         strcmp(session->sni, ssl->sni ? ssl->sni : "") ||
         session->verify.mode != ssl->verify.mode || session->verify.depth != ssl->verify.depth) return 0;
-    if (ssl->version == TLS1_2_VERSION) return SSL_SESSION_is_resumable(session);
+    if (ssl->version == TLS1_2_VERSION)
+        return !(session->ticket_size && (ssl->options & SSL_OP_NO_TICKET)) && SSL_SESSION_is_resumable(session);
     int allowed = !ctx->group_count && session->group == BHASH_TLS13_X25519;
     for (int i = 0; i < ctx->group_count; i++)
         if (ctx->groups[i] == session->group) allowed = 1;
@@ -1533,7 +1624,11 @@ static int start(SSL *ssl) {
         };
         uintptr_t presentation[] = {
             ssl->sni ? (uintptr_t)ssl->sni : UINTPTR_MAX,
-            (uintptr_t)cipher, 0, ssl->session ? (uintptr_t)ssl->session->record : 0
+            (uintptr_t)cipher, 0, ssl->session ? (uintptr_t)ssl->session->record : 0,
+            ssl->session ? ssl->session->ticket_size : 0,
+            ssl->version == TLS1_2_VERSION && !(ssl->options & SSL_OP_NO_TICKET) &&
+                ticket_policy(ssl) && (!ssl->session || ssl->session->ticket_size),
+            ssl->session ? ssl->session->expires_ms : 0
         };
         ssl->tls = bhash_compat_client((uintptr_t)ctx->store.file, (uintptr_t)ctx->store.directory,
             (uintptr_t)reference, ssl->input->native, ssl->output->native,
@@ -1687,10 +1782,13 @@ static int finish(SSL *ssl) {
         ssl->reused = bhash_compat_reused(ssl->tls) != 0;
         if (ssl->reused) {
             if (ssl->role == SERVER) {
-                ssl->session = ssl->lookup;
-                ssl->lookup = NULL;
-            }
-            if (!ssl->session || !same_protocol(ssl, ssl->session)) return 0;
+                // Stateless tickets have no cache lookup. Their authenticated
+                // snapshot is published below once the connection is ready.
+                if (ssl->lookup) {
+                    ssl->session = ssl->lookup;
+                    ssl->lookup = NULL;
+                } else if (!ssl->issued || !ssl->issued->ticket_size) return 0;
+            } else if (!ssl->session || !same_protocol(ssl, ssl->session)) return 0;
         } else {
             // A cache miss is a full, independently verified handshake.
             SSL_SESSION_free(ssl->session);

@@ -49,6 +49,7 @@ extern "C" {
 #define SSL_SESS_CACHE_NO_INTERNAL_STORE 0x0200
 #define SSL_SESS_CACHE_NO_INTERNAL (SSL_SESS_CACHE_NO_INTERNAL_LOOKUP | SSL_SESS_CACHE_NO_INTERNAL_STORE)
 #define SSL_MAX_SSL_SESSION_ID_LENGTH 32
+#define SSL_OP_NO_TICKET UINT64_C(0x4000)
 
 #define SSL_SENT_SHUTDOWN 1
 #define SSL_RECEIVED_SHUTDOWN 2
@@ -138,6 +139,12 @@ const SSL_METHOD *TLS_server_method(void);
 SSL_CTX *SSL_CTX_new(const SSL_METHOD *method);
 void SSL_CTX_free(SSL_CTX *ctx);
 int SSL_CTX_up_ref(SSL_CTX *ctx);
+uint64_t SSL_CTX_set_options(SSL_CTX *ctx, uint64_t options);
+uint64_t SSL_CTX_clear_options(SSL_CTX *ctx, uint64_t options);
+uint64_t SSL_CTX_get_options(const SSL_CTX *ctx);
+uint64_t SSL_set_options(SSL *ssl, uint64_t options);
+uint64_t SSL_clear_options(SSL *ssl, uint64_t options);
+uint64_t SSL_get_options(const SSL *ssl);
 int SSL_CTX_set_min_proto_version(SSL_CTX *ctx, int version);
 int SSL_CTX_set_max_proto_version(SSL_CTX *ctx, int version);
 int SSL_CTX_get_min_proto_version(const SSL_CTX *ctx);
@@ -179,6 +186,9 @@ int SSL_session_reused(const SSL *ssl);
 int SSL_SESSION_up_ref(SSL_SESSION *session);
 void SSL_SESSION_free(SSL_SESSION *session);
 int SSL_SESSION_is_resumable(const SSL_SESSION *session);
+int SSL_SESSION_has_ticket(const SSL_SESSION *session);
+void SSL_SESSION_get0_ticket(const SSL_SESSION *session, const unsigned char **ticket, size_t *length);
+unsigned long SSL_SESSION_get_ticket_lifetime_hint(const SSL_SESSION *session);
 uint32_t SSL_SESSION_get_max_early_data(const SSL_SESSION *session);
 int SSL_SESSION_get_protocol_version(const SSL_SESSION *session);
 X509 *SSL_SESSION_get0_peer(SSL_SESSION *session);

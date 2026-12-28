@@ -1574,38 +1574,41 @@ try {
         }
         if ($driver -eq 'tls12-mtls') { continue }
 
-        # Force stateful session IDs and reuse the same session twice.
-        $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-no_ticket','-cert_chain','tls-chain.pem') +
-            $options + $identity
-        $referenceServer = Start-Process @launch
-        try {
-            Wait-OpenSslListener $referenceServer $port
-            Invoke-Checked $compat @("$port",'tls12-session',$profile)
-        } finally {
-            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-            $referenceServer.WaitForExit()
-        }
-        $portPath = Join-Path $stage "tls12-cache-$profile-port"
-        $native = Start-BhashListener $compat $stage $portPath "tls12-session $profile"
-        try {
-            foreach ($round in 0,1,2) {
-                $sessionArgs = @('-sess_out',"tls12-$profile.session")
-                $expected = 'New'
-                if ($round -gt 0) {
-                    $sessionArgs = @('-sess_in',"tls12-$profile.session")
-                    $expected = 'Reused'
-                }
-                $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options `
-                    -no_ticket -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site `
-                    -ign_eof @sessionArgs 2>tls12-cache.err
-                $page = $reply -join "`n"
-                Assert-Condition ($LASTEXITCODE -eq 0 -and $page -match "$expected, TLSv1.2" -and $page -match 'OpenSSL compatibility') `
-                    "TLS 1.2 $profile session round $round failed. $(Get-Content tls12-cache.err)"
+        foreach ($resumption in 'session','ticket') {
+            $ticketOptions = @()
+            if ($resumption -eq 'session') { $ticketOptions = @('-no_ticket') }
+            $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-cert_chain','tls-chain.pem') +
+                $options + $identity + $ticketOptions
+            $referenceServer = Start-Process @launch
+            try {
+                Wait-OpenSslListener $referenceServer $port
+                Invoke-Checked $compat @("$port","tls12-$resumption",$profile)
+            } finally {
+                if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+                $referenceServer.WaitForExit()
             }
-            Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'TLS 1.2 session server failed.'
-            Get-Content $portPath
-        } finally {
-            if (!$native.Process.HasExited) { $native.Process.Kill() }
+            $portPath = Join-Path $stage "tls12-$resumption-$profile-port"
+            $native = Start-BhashListener $compat $stage $portPath "tls12-$resumption $profile"
+            try {
+                foreach ($round in 0,1,2) {
+                    $sessionArgs = @('-sess_out',"tls12-$resumption-$profile.session")
+                    $expected = 'New'
+                    if ($round -gt 0) {
+                        $sessionArgs = @('-sess_in',"tls12-$resumption-$profile.session")
+                        $expected = 'Reused'
+                    }
+                    $reply = "GET / HTTP/1.0`r`n`r`n" | & $OpenSsl s_client -connect "127.0.0.1:$($native.Port)" @options `
+                        @ticketOptions -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site `
+                        -ign_eof @sessionArgs 2>tls12-cache.err
+                    $page = $reply -join "`n"
+                    Assert-Condition ($LASTEXITCODE -eq 0 -and $page -match "$expected, TLSv1.2" -and $page -match 'OpenSSL compatibility') `
+                        "TLS 1.2 $profile session round $round failed. $(Get-Content tls12-cache.err)"
+                }
+                Assert-Condition ($native.Process.WaitForExit(10000) -and $native.Process.ExitCode -eq 0) 'TLS 1.2 session server failed.'
+                Get-Content $portPath
+            } finally {
+                if (!$native.Process.HasExited) { $native.Process.Kill() }
+            }
         }
     }
     foreach ($profile in 'ec','rsa') {
