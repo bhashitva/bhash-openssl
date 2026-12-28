@@ -1721,7 +1721,7 @@ try {
             $serverMode = '0 ocsp12'
             $suiteOptions = @('-cipher','ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256','-groups','X25519:P-256')
         }
-        $compatPortPath = Join-Path $stage 'compat-port'
+        $compatPortPath = Join-Path $stage "compat-$protocol-port"
         $nativeServer = Start-Process -FilePath $compat -ArgumentList $serverMode -WorkingDirectory $stage -PassThru `
             -WindowStyle Hidden -RedirectStandardOutput $compatPortPath -RedirectStandardError (Join-Path $stage 'compat.err')
         $compatPort = 0

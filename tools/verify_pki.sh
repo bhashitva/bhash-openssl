@@ -380,13 +380,13 @@ trap 'rm -rf -- "$stage"' EXIT
             server_mode=(ocsp12)
             suite_options=(-cipher ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256 -groups X25519:P-256)
         fi
-        timeout 20 "$compat" 0 "${server_mode[@]}" >compat-port &
+        timeout 20 "$compat" 0 "${server_mode[@]}" >compat-$protocol-port &
         listener=$!
         for ((i=0; i<100; i++)); do
-            if [[ -s compat-port ]]; then break; fi
+            if [[ -s compat-$protocol-port ]]; then break; fi
             sleep .05
         done
-        port=$(head -1 compat-port)
+        port=$(head -1 compat-$protocol-port)
         compat_client=(-connect "127.0.0.1:$port" "-$protocol" -ign_eof -verify_return_error -CAfile compat-ca.pem \
             -alpn h2,http/1.1 -cert compat-client-leaf.pem -key compat-client.key -cert_chain compat-issuer.pem \
             "${suite_options[@]}")
@@ -410,7 +410,7 @@ trap 'rm -rf -- "$stage"' EXIT
         grep -qi 'unrecognized name' compat-alert
         if grep -q 'OpenSSL compatibility' compat-rejected; then exit 1; fi
         wait "$listener"
-        cat compat-port
+        cat compat-$protocol-port
     done
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     timeout 20 "$reference" s_server -accept "127.0.0.1:$port" -tls1_3 -www -naccept 1 \
@@ -441,10 +441,10 @@ trap 'rm -rf -- "$stage"' EXIT
             port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
             timeout 20 "$reference" s_server -accept "127.0.0.1:$port" "-$protocol" -www -naccept 1 \
                 -cert compat-server.pem -cert_chain compat-issuer.pem -key cli-server.key -alpn http/1.1 \
-                "${suite_options[@]}" "${status[@]}" >compat-ocsp.log 2>&1 &
+                "${suite_options[@]}" "${status[@]}" >compat-ocsp-$protocol-$mode.log 2>&1 &
             listener=$!
             for ((i=0; i<100; i++)); do
-                if grep -q ACCEPT compat-ocsp.log; then break; fi
+                if grep -q ACCEPT compat-ocsp-$protocol-$mode.log; then break; fi
                 sleep .05
             done
             timeout 20 "$compat" "$port" "$client_mode" "$mode"
