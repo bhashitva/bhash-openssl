@@ -1818,23 +1818,26 @@ static int quic_ready(SSL *ssl) {
     if (size <= 0) return 0;
     ssl->selected_size = (unsigned int)size;
     ssl->version = TLS1_3_VERSION;
-    ssl->cipher = &suites[0];
-    return 1;
+    int64_t cipher = bhash_compat_quic_cipher(ssl->quic->conn);
+    for (size_t i = 0; i < 3; i++) {
+        if (suites[i].id == cipher) {
+            ssl->cipher = &suites[i];
+            return 1;
+        }
+    }
+    return 0;
 }
 
-static int quic_group(const SSL_CTX *ctx) {
-    return ctx->group_count ? ctx->groups[0] : BHASH_TLS13_X25519;
+static struct quic_options quic_options(const SSL_CTX *ctx) {
+    int mask = ctx->method->role == SERVER ? ctx->tuple_ends : ctx->share_mask;
+    return (struct quic_options){(uintptr_t)ctx->groups, ctx->group_count, mask, ctx->cipher};
 }
 
 int SSL_listen(SSL *ssl) {
     if (!SSL_is_listener(ssl) || ssl->failed) return compat_error(BAD_CONFIGURATION);
     if (ssl->listening) return 1;
     SSL_CTX *ctx = ssl->ctx;
-    int group = quic_group(ctx);
-    if (ctx->maximum == TLS1_2_VERSION || ctx->group_count > 1 ||
-        (group != BHASH_TLS13_X25519 && group != BHASH_TLS13_X25519MLKEM768 &&
-         group != BHASH_TLS13_SECP256R1MLKEM768 && group != BHASH_TLS13_SECP384R1MLKEM1024) ||
-        (ctx->cipher && ctx->cipher != suites[0].id) || ssl->verify.mode || ctx->servername ||
+    if (ctx->maximum == TLS1_2_VERSION || ssl->verify.mode || ctx->servername ||
         ctx->staples.count || ctx->offline.count || ctx->status_cb ||
         (!ctx->select && !ssl->alpn.length) || !SSL_CTX_check_private_key(ctx) ||
         !ssl->input || !ssl->output || ssl->input->kind != DGRAM_BIO || ssl->output->kind != DGRAM_BIO ||
@@ -1864,9 +1867,10 @@ static SSL *new_peer(SSL *listener, const unsigned char *id, size_t length) {
     bhash_tls13_der_certificate chain[32];
     certificate_chain(ctx, chain);
     if (q->peer) {
-        q->conn = bhash_compat_quic_server((uintptr_t)chain, ctx->count, (uintptr_t)ctx->key->der,
+        struct quic_options options = quic_options(ctx);
+        q->conn = bhash_compat_quic_server_list((uintptr_t)chain, ctx->count, (uintptr_t)ctx->key->der,
             ctx->key->der_length, ssl->alpn.length ? (uintptr_t)ssl->alpn.list : 0, ssl->alpn.length,
-            quic_group(ctx), ctx->select ? (uintptr_t)select_alpn : 0, (uintptr_t)ssl);
+            (uintptr_t)&options, ctx->select ? (uintptr_t)select_alpn : 0, (uintptr_t)ssl);
     }
     if (!q->conn || bhash_compat_quic_timer(q->conn, (uintptr_t)&q->last) < 0 || !quic_route_id(q)) {
         SSL_free(ssl);
@@ -2219,8 +2223,7 @@ static int default_stream(SSL *ssl, int incoming) {
 static int quic_handshake(SSL *ssl) {
     SSL_CTX *ctx = ssl->ctx;
     if (!ssl->quic->conn) {
-        if (ssl->role != CLIENT || ctx->maximum == TLS1_2_VERSION || ctx->group_count > 1 ||
-            (ctx->cipher && ctx->cipher != suites[0].id) || !ssl->param.host[0] ||
+        if (ssl->role != CLIENT || ctx->maximum == TLS1_2_VERSION || !ssl->param.host[0] ||
             ssl->param.flags || ssl->param.verify_flags || ssl->param.ip_length ||
             ssl->verify.callback || ssl->verify.depth != -1 ||
             ssl->status_mode || ctx->offline.count || ctx->store.roots || ctx->store.file_count || ctx->store.list_count ||
@@ -2228,8 +2231,8 @@ static int quic_handshake(SSL *ssl) {
             !ssl->alpn.list[0] || ssl->alpn.length != 1u + ssl->alpn.list[0])
             return fail(ssl, BAD_CONFIGURATION);
         ssl->param.locked = 1;
-        uint16_t group = (uint16_t)quic_group(ctx);
-        if (!quic_start(ssl->quic, ssl->input, ssl->output, &ctx->store, ssl->param.host, ssl->alpn.list, group) ||
+        struct quic_options options = quic_options(ctx);
+        if (!quic_start(ssl->quic, ssl->input, ssl->output, &ctx->store, ssl->param.host, ssl->alpn.list, &options) ||
             !apply_stream_policy(ssl))
             return fail(ssl, BAD_CONFIGURATION);
     }

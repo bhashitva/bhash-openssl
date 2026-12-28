@@ -39,6 +39,9 @@ static const struct quic_group {
     const char *name;
 } groups[] = {
     {BHASH_TLS13_X25519, "X25519"},
+    {BHASH_TLS13_MLKEM512, "MLKEM512"},
+    {BHASH_TLS13_MLKEM768, "MLKEM768"},
+    {BHASH_TLS13_MLKEM1024, "MLKEM1024"},
     {BHASH_TLS13_X25519MLKEM768, "X25519MLKEM768"},
     {BHASH_TLS13_SECP256R1MLKEM768, "SecP256r1MLKEM768"},
     {BHASH_TLS13_SECP384R1MLKEM1024, "SecP384r1MLKEM1024"}
@@ -310,7 +313,8 @@ static void memory_test(const struct quic_group *selected) {
     assert(!bhash_quic_receive(server, (uintptr_t)packet.bytes, packet.size));
     assert(bhash_quic_timeout(client, 1000) == 1);
     assert(next(client, &packet));
-    if (group != BHASH_TLS13_X25519) {
+    int fragmented = group != BHASH_TLS13_X25519 && group != BHASH_TLS13_MLKEM512;
+    if (fragmented) {
         // The client and server key shares each span two padded Initials.
         assert(next(client, &second) && second.size == 1200);
         assert(feed(server, &second) == 1 && !bhash_quic_status(server));
@@ -318,7 +322,7 @@ static void memory_test(const struct quic_group *selected) {
     }
     assert(feed(server, &packet) == 1);
     assert(next(server, &packet) && packet.size == 1200);
-    if (group != BHASH_TLS13_X25519) {
+    if (fragmented) {
         assert(next(server, &second) && second.size == 1200);
         assert(feed(client, &second) == 1 && !bhash_quic_status(client));
     }
@@ -374,12 +378,9 @@ static void reject_wrong_host(int group) {
 
 static void reject_wrong_group(void) {
     const char *host = "server.example.test";
-    const int pure[] = {BHASH_TLS13_MLKEM512, BHASH_TLS13_MLKEM768, BHASH_TLS13_MLKEM1024};
-    for (size_t i = 0; i < sizeof(pure) / sizeof(pure[0]); ++i) {
-        assert(!bhash_quic_client_new_ex((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, strlen(host),
-                                        (uintptr_t)"bhash-test", 10, pure[i]));
-        assert(!server_new(0, pure[i]));
-    }
+    assert(!bhash_quic_client_new_ex((uintptr_t)"compat-ca.pem", 0, (uintptr_t)host, strlen(host),
+                                    (uintptr_t)"bhash-test", 10, 0xFFFF));
+    assert(!server_new(0, 0xFFFF));
     for (size_t i = 0; i < group_count; ++i) {
         for (size_t j = 0; j < group_count; ++j) {
             if (i == j) continue;

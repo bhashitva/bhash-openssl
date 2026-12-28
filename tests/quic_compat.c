@@ -233,13 +233,7 @@ static void multiplex(SSL *conn, int server) {
         if (server) assert(SSL_write(busy, reply, sizeof(reply)) == sizeof(reply));
     }
     fprintf(stderr, "Finishing bidirectional transfer\n");
-    // Each direction initiates a transport key update in a separate exchange.
-    if (!server) {
-        assert(!SSL_key_update(busy, SSL_KEY_UPDATE_REQUESTED));
-        assert(SSL_key_update(conn, SSL_KEY_UPDATE_NOT_REQUESTED));
-        assert(SSL_get_key_update_type(conn) == SSL_KEY_UPDATE_NONE);
-    }
-    round_trip(busy, "updated", server);
+
     finish_stream(busy, server);
     if (server) {
         assert(SSL_pending(slow) == 4);
@@ -270,10 +264,7 @@ static void multiplex(SSL *conn, int server) {
     }
     SSL_free(reverse);
     fprintf(stderr, "Starting unidirectional transfers\n");
-    if (server) {
-        assert(SSL_key_update(conn, SSL_KEY_UPDATE_REQUESTED));
-        assert(SSL_get_key_update_type(conn) == SSL_KEY_UPDATE_NONE);
-    }
+
     unidirectional(conn, slow, server);
     round_trip(slow, "alive", server);
     fprintf(stderr, "Closing first connection stream\n");
@@ -281,13 +272,13 @@ static void multiplex(SSL *conn, int server) {
     puts("QUIC concurrent bidirectional streams, 96 KiB transfer and independent reset passed");
 }
 
-static SSL *pair_client(udp_socket fd, const char *host, const char *group, unsigned short port) {
+static SSL *pair_client(udp_socket fd, const char *host, const char *group, unsigned short port, const char *suite) {
     static const unsigned char alpn[] = "\x0a" "bhash-test";
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_client_method());
     assert(ctx && SSL_CTX_load_verify_locations(ctx, "compat-ca.pem", NULL));
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
     assert(SSL_CTX_set1_groups_list(ctx, group));
-    assert(SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256"));
+    assert(SSL_CTX_set_ciphersuites(ctx, suite));
     assert(!SSL_CTX_set_alpn_protos(ctx, alpn, sizeof(alpn) - 1));
     SSL *ssl = SSL_new(ctx);
     SSL_CTX_free(ctx);
@@ -309,15 +300,35 @@ static SSL *pair_client(udp_socket fd, const char *host, const char *group, unsi
     return ssl;
 }
 
-static void pair_clients(unsigned short port, const char *profile, const char *group) {
+static void check_negotiation(SSL *conn, const char *group, const char *suite) {
+    const char *name = SSL_get0_group_name(conn);
+    assert(name && !strcmp(name, group));
+    assert(!strcmp(SSL_get_cipher_name(conn), suite));
+}
+
+static void update_keys(SSL *conn, SSL *stream, int server) {
+    assert(!SSL_key_update(stream, SSL_KEY_UPDATE_REQUESTED));
+    assert(SSL_key_update(conn, server ? SSL_KEY_UPDATE_REQUESTED : SSL_KEY_UPDATE_NOT_REQUESTED));
+    assert(SSL_get_key_update_type(conn) == SSL_KEY_UPDATE_NONE);
+}
+
+static void pair_clients(unsigned short port, const char *profile, const char *group, const char *suite, const char *expected) {
     const char *host = !strcmp(profile, "rsa") ? "other.example.test" : "server.example.test";
     udp_socket first = udp(), second = udp();
     fprintf(stderr, "Connecting first client\n");
-    SSL *a = pair_client(first, host, group, port);
+    SSL *a = pair_client(first, host, group, port, suite);
     fprintf(stderr, "Connecting second client\n");
-    SSL *b = pair_client(second, host, group, port);
+    SSL *b = pair_client(second, host, group, port, suite);
     assert(SSL_handle_events(b));
-    multiplex(a, 0);
+    if (expected) {
+        check_negotiation(a, expected, suite);
+        check_negotiation(b, expected, suite);
+        SSL *s = open_stream(a, 0, 0);
+        round_trip(s, "first", 0);
+        update_keys(a, s, 0);
+        round_trip(s, "client updated", 0);
+        finish_stream(s, 0);
+    } else multiplex(a, 0);
     fprintf(stderr, "Testing second connection\n");
     round_trip(b, "second", 0);
     char end;
@@ -329,6 +340,7 @@ static void pair_clients(unsigned short port, const char *profile, const char *g
     assert(SSL_read(b, &end, 1) == 0);
     SSL_free(b);
     closesocket(second);
+    if (expected) printf("QUIC key updates and negotiation passed for %s %s\n", expected, suite);
     puts("QUIC clients verified the hostname, ALPN and independent streams");
 }
 
@@ -379,10 +391,11 @@ static void finish_peer(SSL *conn, SSL *stream) {
     SSL_free(conn);
 }
 
-static void serve(const char *profile, const char *group) {
+static void serve(const char *profile, const char *group, const char *suite, const char *expected) {
     int rsa = !strcmp(profile, "rsa"), calls = 0;
     SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_server_method());
     assert(ctx && SSL_CTX_set1_groups_list(ctx, group));
+    if (suite) assert(SSL_CTX_set_ciphersuites(ctx, suite));
     assert(SSL_CTX_use_certificate_chain_file(ctx, rsa ? "compat-site.pem" : "compat-chain.pem"));
     assert(SSL_CTX_use_PrivateKey_file(ctx, rsa ? "compat-site.key" : "compat-key.pem", SSL_FILETYPE_PEM));
     SSL_CTX_set_alpn_select_cb(ctx, protocol, &calls);
@@ -405,14 +418,22 @@ static void serve(const char *profile, const char *group) {
     printf("%d\n", (int)ntohs(address.sin_port));
     fflush(stdout);
     fprintf(stderr, "Accepting first client\n");
-    SSL *a = accept_peer(listener, group);
+    SSL *a = accept_peer(listener, expected ? expected : group);
     fprintf(stderr, "Accepting second client\n");
-    SSL *b = accept_peer(listener, group);
+    SSL *b = accept_peer(listener, expected ? expected : group);
     assert(a != b && calls == 2 && !SSL_get_accept_connection_queue_len(listener));
-    multiplex(a, 1);
+    if (expected) {
+        check_negotiation(a, expected, suite);
+        check_negotiation(b, expected, suite);
+        SSL *s = accept_stream(a);
+        round_trip(s, "first", 1);
+        round_trip(s, "client updated", 1);
+        finish_stream(s, 1);
+    } else multiplex(a, 1);
     fprintf(stderr, "Waiting for second connection stream\n");
     SSL *sb = accept_stream(b);
     round_trip(sb, "second", 1);
+    if (expected) update_keys(b, sb, 1);
     assert(SSL_shutdown(a) >= 0);
     SSL_free(a);
     round_trip(sb, "still connected", 1);
@@ -421,6 +442,7 @@ static void serve(const char *profile, const char *group) {
     SSL_free(listener);
     assert(!getsockname(fd, (struct sockaddr *)&address, &length));
     closesocket(fd);
+    if (expected) printf("QUIC key updates and negotiation passed for %s %s\n", expected, suite);
     printf("QUIC listener %s %s passed two concurrent connections and bidirectional streams\n", profile, group);
 }
 
@@ -760,11 +782,13 @@ int main(int argc, char **argv) {
         credit_test(DEFAULT_UNIDIRECTIONAL);
         puts("English BIO_ADDR, datagram boundaries and TLS idle timeout passed");
 #endif
-    } else if (argc == 5 && !strcmp(argv[1], "pair")) {
-        pair_clients((unsigned short)atoi(argv[2]), argv[3], argv[4]);
+    } else if ((argc == 5 || argc == 7) && !strcmp(argv[1], "pair")) {
+        pair_clients((unsigned short)atoi(argv[2]), argv[3], argv[4],
+                     argc == 7 ? argv[5] : "TLS_AES_128_GCM_SHA256", argc == 7 ? argv[6] : NULL);
     } else {
-        assert(argc == 4);
-        if (!strcmp(argv[1], "server")) serve(argv[2], argv[3]);
+        assert(argc == 4 || argc == 6);
+        if (!strcmp(argv[1], "server"))
+            serve(argv[2], argv[3], argc == 6 ? argv[4] : NULL, argc == 6 ? argv[5] : NULL);
 #ifndef BHASH_REFERENCE
         else exchange((unsigned short)atoi(argv[1]), argv[2], argv[3], !strcmp(argv[3], "X25519"));
 #else
