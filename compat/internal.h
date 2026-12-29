@@ -206,6 +206,10 @@ void quic_free(struct quic_transport *q);
 void quic_promote_candidate(struct quic_transport *q);
 int datagram_prepare(BIO *bio);
 bhash_pem compat_read_pem(BIO *bio);
+const unsigned char *compat_der_field(const unsigned char **cursor, const unsigned char *end,
+                                      int tag, size_t *length);
+int compat_write_pem(BIO *bio, const char *label, const unsigned char *data, size_t length);
+EVP_PKEY *compat_pkcs8_decrypt(const unsigned char *data, size_t length, pem_password_cb *callback, void *userdata);
 
 struct X509_name_st {
     const unsigned char *der;

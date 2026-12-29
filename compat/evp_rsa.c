@@ -15,16 +15,11 @@ EVP_PKEY *compat_rsa_generate(void) {
 
 // Read exactly the first DER object, leaving the input pointer unchanged on error.
 static size_t sequence_length(const unsigned char *data, long length) {
-    if (!data || length < 2 || data[0] != 0x30) return 0;
-    size_t size = data[1], header = 2;
-    if (size & 0x80) {
-        size_t count = size & 0x7f;
-        if (!count || count > 2 || (size_t)length < 2 + count || !data[2]) return 0;
-        size = 0;
-        for (size_t i = 0; i < count; ++i) size = (size << 8) | data[header++];
-        if (size < 128) return 0;
-    }
-    return size + header <= (size_t)length && size + header <= 8192 ? size + header : 0;
+    if (!data || length < 2) return 0;
+    const unsigned char *end = data;
+    size_t size;
+    if (!compat_der_field(&end, data + length, 0x30, &size) || end - data > 8192) return 0;
+    return (size_t)(end - data);
 }
 
 static EVP_PKEY *read_key(EVP_PKEY **out, const unsigned char **data, long length, int public_key) {

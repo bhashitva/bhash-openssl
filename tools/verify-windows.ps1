@@ -130,6 +130,8 @@ $slh = Join-Path $output 'evp-slh_dsa.exe'
 $slhReference = Join-Path $output 'evp-slh_dsa-reference.exe'
 $xEvp = Join-Path $output 'evp-x25519.exe'
 $xReference = Join-Path $output 'evp-x25519-reference.exe'
+$pkcs8Evp = Join-Path $output 'evp-pkcs8.exe'
+$pkcs8Reference = Join-Path $output 'evp-pkcs8-reference.exe'
 $edEvp = Join-Path $output 'evp-ed25519.exe'
 $edReference = Join-Path $output 'evp-ed25519-reference.exe'
 $ecEvp = Join-Path $output 'evp-ec.exe'
@@ -186,7 +188,10 @@ $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIP
     'EVP_DigestVerifyInit','EVP_DigestVerifyInit_ex','EVP_DigestVerify',
     'BIO_ADDR_new','BIO_ADDR_free','BIO_ADDR_dup','BIO_ADDR_copy','BIO_ADDR_clear','BIO_ADDR_rawmake',
     'BIO_ADDR_family','BIO_ADDR_rawaddress','BIO_ADDR_rawport','BIO_new_bio_dgram_pair',
-    'BIO_read','BIO_write','BIO_ctrl_pending','BIO_test_flags','BIO_free')
+    'BIO_new','BIO_s_mem','BIO_new_file','BIO_new_mem_buf','PEM_read_bio_PUBKEY','PEM_write_bio_PUBKEY',
+    'PEM_read_bio_PUBKEY_ex','PEM_write_bio_PUBKEY_ex','PEM_read_bio_PrivateKey','PEM_read_bio_PrivateKey_ex',
+    'PEM_write_bio_PrivateKey','PEM_write_bio_PKCS8PrivateKey','i2d_PKCS8PrivateKey_bio','d2i_PKCS8PrivateKey_bio',
+    'EVP_PKEY_get_id','BIO_read','BIO_write','BIO_ctrl_pending','BIO_test_flags','BIO_free')
 $evpDefinition = Join-Path $output 'evp-reference.def'
 @("LIBRARY $([IO.Path]::GetFileName($cryptoDll))",'EXPORTS') + $evpImports | Set-Content -Encoding ascii $evpDefinition
 $evpLibrary = Join-Path $output 'evp-reference.lib'
@@ -199,7 +204,7 @@ Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @($quicSource,
     (Join-Path $output 'bhashopenssl-compat.lib'),'-o',$quicCompat) + $controlLibs)
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @('-DBHASH_REFERENCE',$quicSource,
     $importLibrary,$evpLibrary,'-o',$quicCompatReference) + $controlLibs)
-foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf','rand','rsa','ec','ed25519','x25519')) {
+foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf','rand','rsa','ec','ed25519','x25519','pkcs8')) {
     Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
         '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
         (Join-Path $PSScriptRoot "../tests/evp_$algorithm.c"),$evpLibrary,'-o',(Join-Path $output "evp-$algorithm-reference.exe"))
@@ -227,6 +232,15 @@ try {
     Invoke-Checked $dsaReference @('generate','openssl')
     Invoke-Checked $dsa @('verify','openssl')
     Invoke-Checked $dsaReference @('verify','bhash')
+    Invoke-Checked $pkcs8Evp @('generate','bhash')
+    Invoke-Checked $pkcs8Reference @('generate','openssl')
+    foreach ($digest in 'SHA1','SHA384','SHA512') {
+        Invoke-Checked $OpenSsl @('pkcs8','-topk8','-in','openssl-ED25519-private.pem','-passin','pass:interop-pass',
+            '-v2','aes-256-cbc','-v2prf',"hmacWith$digest",'-iter','2048','-passout','pass:interop-pass',
+            '-out',"openssl-ED25519-$digest")
+    }
+    Invoke-Checked $pkcs8Evp @('verify','openssl')
+    Invoke-Checked $pkcs8Reference @('verify','bhash')
     Invoke-Checked $edEvp @('generate','bhash')
     Invoke-Checked $edReference @('generate','openssl')
     Invoke-Checked $edEvp @('verify','openssl')

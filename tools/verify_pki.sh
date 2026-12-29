@@ -36,6 +36,8 @@ slh=$PWD/build/evp-slh_dsa
 slh_reference=$PWD/build/evp-slh_dsa-reference
 x_evp=$PWD/build/evp-x25519
 x_reference=$PWD/build/evp-x25519-reference
+pkcs8_evp=$PWD/build/evp-pkcs8
+pkcs8_reference=$PWD/build/evp-pkcs8-reference
 ed_evp=$PWD/build/evp-ed25519
 ed_reference=$PWD/build/evp-ed25519-reference
 ec_evp=$PWD/build/evp-ec
@@ -348,6 +350,15 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$dsa_reference" generate openssl
     timeout 20 "$dsa" verify openssl
     timeout 20 "$dsa_reference" verify bhash
+    timeout 180 "$pkcs8_evp" generate bhash
+    timeout 180 "$pkcs8_reference" generate openssl
+    for digest in SHA1 SHA384 SHA512; do
+        "$reference" pkcs8 -topk8 -in openssl-ED25519-private.pem -passin pass:interop-pass \
+            -v2 aes-256-cbc -v2prf "hmacWith$digest" -iter 2048 -passout pass:interop-pass \
+            -out "openssl-ED25519-$digest"
+    done
+    timeout 180 "$pkcs8_evp" verify openssl
+    timeout 180 "$pkcs8_reference" verify bhash
     timeout 180 "$ed_evp" generate bhash
     timeout 180 "$ed_reference" generate openssl
     timeout 180 "$ed_evp" verify openssl
