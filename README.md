@@ -2406,6 +2406,25 @@ The server selects X25519MLKEM768 when both shares arrive. With
 X25519 immediately. Changing the server list to `X25519MLKEM768/X25519`
 requests a new hybrid share in that case.
 
+### TLS 1.3 and QUIC session diagnostics
+
+The handshake summary reports the session type, whether a
+HelloRetryRequest occurred and the early data result. For QUIC it also
+reports transport Retry separately. The `-www` response includes these
+negotiated values.
+
+Add `-state` to either command for handshake progress and elapsed time,
+followed by a closing report on stderr. For example, run the QUIC client
+above with `-state 2>session.log` to save the report while keeping the
+response on stdout. An explicit `-state` also enables the report with
+`-quiet`. A failed handshake reports the failure and any available alert.
+
+The closing report counts application bytes in each direction and session
+tickets sent by the server or received by the client. If a ticket was
+observed, it reports the last advertised lifetime in seconds. TLS reports
+KeyUpdate counts. QUIC reports packet losses, probes and smoothed round-trip
+time when available. The report omits ticket contents and key material.
+
 Both commands default to loopback port 4433. Use IPv4, bracketed IPv6, or
 `localhost`. For other DNS names, give the client a TCP resolver with
 `-dns address:port`. The server accepts a port alone or an address and port.
@@ -2433,8 +2452,9 @@ one of `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384` or
 `TLS_CHACHA20_POLY1305_SHA256`. Without it, all three are available.
 The commands relay application bytes between stdin, the connection and
 stdout. They print a brief handshake summary on stderr. `-showcerts`
-adds the peer's PEM chain there. `-quiet` suppresses the summary and
-implies `-ign_eof`. Use `-no_ign_eof` to send close_notify on stdin EOF.
+adds the peer's PEM chain there. `-quiet` suppresses the automatic summary
+and implies `-ign_eof`. Use `-no_ign_eof` to send close_notify on stdin EOF
+for TLS and DTLS, or a stream FIN for QUIC.
 The server's `-www` returns a diagnostic HTTP response. `-rev` reverses
 the bytes in each input line.
 
