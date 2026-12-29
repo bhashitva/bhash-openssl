@@ -10,6 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+int64_t bhash_compat_rsa_generate(uintptr_t out, int64_t capacity);
+int64_t bhash_compat_rsa_read_public(uintptr_t modulus, uintptr_t der, int64_t length);
+int64_t bhash_compat_rsa_encode(uintptr_t out, int64_t capacity, uintptr_t key, int64_t length, int64_t public_key);
+int64_t bhash_compat_rsa_signature(uintptr_t key, int64_t keylen, uintptr_t signature, uintptr_t digest,
+                                  int64_t size, int64_t mgf_size, int64_t padding, int64_t saltlen, int64_t sign);
 int64_t bhash_compat_random(uintptr_t dest, int64_t length);
 int64_t bhash_compat_file(uintptr_t path, uintptr_t dest, int64_t capacity);
 uintptr_t bhash_compat_bio_data(bhash_bio bio);
@@ -263,6 +268,14 @@ struct evp_pkey_st {
 
 EVP_PKEY *compat_mldsa_key(int type, const unsigned char *seed);
 EVP_PKEY *compat_key(const unsigned char *der, size_t length);
+struct rsa_options {
+    const EVP_MD *digest, *mgf;
+    int padding, saltlen;
+};
+EVP_PKEY *compat_rsa_generate(void);
+int compat_rsa_operation(const EVP_PKEY_CTX *ctx, int sign);
+int compat_rsa_signature(const EVP_PKEY *key, const struct rsa_options *options, int sign,
+                         unsigned char *signature, const unsigned char *digest, size_t length);
 enum role { UNSET, CLIENT, SERVER };
 int compat_check_identity(X509 *const *certs, size_t count, const EVP_PKEY *key, enum role role);
 #endif
