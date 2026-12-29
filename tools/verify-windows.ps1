@@ -2023,7 +2023,7 @@ try {
                 $arguments += 'drop'
                 $groups = @()
             }
-            $portPath = Join-Path $stage 'cli-quic-port'
+            $portPath = Join-Path $stage "cli-quic-$profile-$group-port"
             $referenceServer = Start-Process -FilePath $quicReference -WorkingDirectory $stage -WindowStyle Hidden `
                 -ArgumentList $arguments -PassThru -RedirectStandardOutput $portPath `
                 -RedirectStandardError (Join-Path $stage 'cli-quic-reference.err')
@@ -2046,7 +2046,7 @@ try {
                 $details -match 'ALPN protocol: bhash-test' -and $details -match 'Verification: OK' -and
                 $details -match 'BEGIN CERTIFICATE') "QUIC s_client $profile $group failed. $details"
 
-            $cliError = Join-Path $stage 'cli-quic-listener.err'
+            $cliError = Join-Path $stage "cli-quic-$profile-$group.err"
             $cliArgs = @('s_server','-quic','-accept','127.0.0.1:0','-www','-naccept','1','-alpn','bhash-test',
                 '-cert',$identity[0],'-key',$identity[1],'-ciphersuites',$suite) + $groups
             $nativeServer = Start-Process -FilePath $pki -WorkingDirectory $stage -WindowStyle Hidden -PassThru `
@@ -2263,8 +2263,9 @@ try {
     if ($nativeServer -and $nativeServer.HasExited) {
         "Bhash listener exited with status $($nativeServer.ExitCode)"
     }
+    if ($cliError -and (Test-Path -LiteralPath $cliError)) { Get-Content -LiteralPath $cliError -Tail 12 }
     foreach ($log in @('server.err','client.err','cli-dtls-server.err','cli-dtls-listener.err','cli-dtls-openssl.err',
-        'cli-quic-reference.err','cli-quic-err','cli-quic-listener.err','cli-quic-openssl.err')) {
+        'cli-quic-reference.err','cli-quic-err','cli-quic-openssl.err')) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 12 }
     }
     throw
