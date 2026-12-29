@@ -2467,6 +2467,10 @@ the supported options. These commands use unencrypted private keys.
 bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem
 bhash-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.pem
 bhash-openssl genpkey -algorithm ED25519 -out ed.pem
+bhash-openssl genpkey -algorithm ML-KEM-768 -out kem.pem
+bhash-openssl pkey -in kem.pem -check -noout
+bhash-openssl pkey -in kem.pem -pubout -outform DER -out kem-public.der
+bhash-openssl pkey -pubin -inform DER -in kem-public.der -pubcheck -noout
 bhash-openssl pkey -in ec.pem -check -noout
 bhash-openssl pkey -in ec.pem -pubout -outform DER -out ec-public.der
 bhash-openssl pkey -pubin -inform DER -in ec-public.der -pubcheck -text_pub -noout
@@ -2478,6 +2482,14 @@ named curve with `ec_paramgen_curve` or `group`. The names `P-256`,
 parameters. Each command writes to stdout unless you give it a new
 file with `-out`. Private output files use owner-only permissions on
 Linux and protected ACLs on Windows. Existing files are preserved.
+
+For ML-KEM, choose `ML-KEM-512`, `ML-KEM-768` or `ML-KEM-1024` without
+additional parameters. `pkey` reads unencrypted PKCS#8 private keys with
+a seed, an expanded key or both. It verifies that a supplied seed produces
+the supplied expanded key. Private output includes both when the seed is
+available and preserves expanded-only keys otherwise. Public output uses
+SubjectPublicKeyInfo. Both formats support PEM and DER. Use `-text_pub`
+for public details and `-text` to include the private key and any seed.
 
 `pkey` reads from stdin by default. Input and output default to PEM.
 Use `-inform DER` or `-outform DER` for binary keys. Private output
