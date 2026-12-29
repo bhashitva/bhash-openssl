@@ -118,11 +118,11 @@ int main(int argc, char **argv) {
     }
     SSL *conn = SSL_accept_connection(listener, 0);
     CHECK(conn);
+    char buf[64];
+    CHECK(SSL_read(conn, buf, sizeof(buf)) == 11 && !memcmp(buf, "bhash-quic\n", 11));
     const char *group = SSL_get0_group_name(conn);
     CHECK(group);
     fprintf(stderr, "Group: %s\nClientHellos: %u\n", group, client_hellos);
-    char buf[64];
-    CHECK(SSL_read(conn, buf, sizeof(buf)) == 11 && !memcmp(buf, "bhash-quic\n", 11));
     CHECK(SSL_write(conn, "openssl-quic\n", 13) == 13);
     CHECK(SSL_stream_conclude(conn, 0));
     CHECK(SSL_shutdown(conn) >= 0);

@@ -1994,7 +1994,8 @@ try {
         $page -match "Ciphersuite: $suite") 's_server HTTP exchange failed.'
     "Windows s_server to $version passed mTLS, ALPN and AES-128-GCM"
 
-    Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_groups.py'),$pki,$OpenSsl,$quicReference)
+    Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_groups.py'),$pki,$OpenSsl,$quicReference,
+        'tls-server.pem','cms-sign-issuer.pem')
 
     foreach ($command in 's_client','s_server') {
         $helpText = & $pki $command -help

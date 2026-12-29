@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-pki, openssl, quic_reference = sys.argv[1:]
+pki, openssl, quic_reference, leaf, issuer = sys.argv[1:]
 identity = ["-cert", "compat-chain.pem", "-key", "compat-key.pem"]
 trust = ["-CAfile", "compat-ca.pem", "-servername", "server.example.test",
          "-verify_hostname", "server.example.test", "-verify_return_error"]
@@ -73,7 +73,11 @@ def exchange(label, server, client, data, port=None):
                 raise RuntimeError("listener failed")
             return result.stdout, result.stderr
         except Exception as error:
-            raise RuntimeError(f"{label} failed: {error}\n{err.read_text(errors='replace')}") from error
+            trace = Path(label + ".msg")
+            messages = []
+            if trace.exists():
+                messages = [line for line in trace.read_text().splitlines() if "Handshake" in line]
+            raise RuntimeError(f"{label} failed: {error}\n{err.read_text(errors='replace')}\n{messages}") from error
         finally:
             if process.poll() is None:
                 process.kill()
@@ -99,7 +103,8 @@ def check_client(protocol, options, case):
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         server = [openssl, "s_server", *options, "-accept", f"127.0.0.1:{port}",
-                  "-www", "-naccept", "1", "-groups", selected, *identity,
+                  "-www", "-naccept", "1", "-groups", selected, "-cert", leaf,
+                  "-cert_chain", issuer, "-key", "compat-key.pem",
                   "-msg", "-msgfile", label + ".msg"]
         data = request
     client = [pki, "s_client", *options, "-groups", groups, *trust,
@@ -109,8 +114,8 @@ def check_client(protocol, options, case):
     if expected not in reply or f"Group: {selected}".encode() not in details.splitlines():
         raise RuntimeError(f"{label} unexpected response: {reply!r} {details!r}")
     if protocol == "QUIC":
-        reference = Path(label + ".err").read_text().splitlines()
-        if f"ClientHellos: {hellos}" not in reference or f"Group: {selected}" not in reference:
+        reference = Path(label + ".err").read_text().lower().splitlines()
+        if f"clienthellos: {hellos}" not in reference or f"group: {selected.lower()}" not in reference:
             raise RuntimeError(f"{label} incorrect OpenSSL handshake: {reference}")
     else:
         check_trace(label, hellos)

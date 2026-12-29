@@ -1025,7 +1025,7 @@ trap 'rm -rf -- "$stage"' EXIT
     wait "$listener"
     echo 'Linux s_server to OpenSSL passed two connections, mTLS, IP SAN, ALPN and AES-128-GCM'
 
-    python3 "$cli_groups" "$pki" "$reference" "$quic_reference"
+    python3 "$cli_groups" "$pki" "$reference" "$quic_reference" compat-server.pem compat-issuer.pem
 
     for command in s_client s_server; do
         "$pki" "$command" -help | grep -q -- '-quic'
