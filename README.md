@@ -109,6 +109,19 @@ initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
 
+### Random bytes
+
+Include `<openssl/rand.h>` and call `RAND_bytes(buf, num)` for public values
+or `RAND_priv_bytes(buf, num)` for secrets. Both request fresh bytes from
+the operating system on every call, using Linux `getrandom` or Windows
+`BCryptGenRandom`. BhashOpenSSL keeps no application-level generator state.
+
+Pass a writable buffer and a nonnegative byte count. Both functions return
+1 on success, including a zero-length request with a valid buffer. Check
+the return value before using the bytes. Invalid arguments or an OS failure
+return 0 and add an error to the current thread's queue. An OS failure
+clears the requested output region, including any partially filled bytes.
+
 ### HKDF and PBKDF2 with EVP_KDF
 
 Include `<openssl/kdf.h>` and `<openssl/core_names.h>`. Fetch `HKDF` or

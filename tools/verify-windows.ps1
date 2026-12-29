@@ -128,6 +128,12 @@ $dsa = Join-Path $output 'evp-mldsa.exe'
 $dsaReference = Join-Path $output 'evp-mldsa-reference.exe'
 $slh = Join-Path $output 'evp-slh_dsa.exe'
 $slhReference = Join-Path $output 'evp-slh_dsa-reference.exe'
+$rand = Join-Path $output 'evp-rand.exe'
+$randReference = Join-Path $output 'evp-rand-reference.exe'
+$randFailure = Join-Path $output 'rand-failure.exe'
+Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @(
+    (Join-Path $PSScriptRoot '../tests/rand_failure.c'), (Join-Path $output 'bhashopenssl-compat.lib'),
+    '-o', $randFailure) + $controlLibs)
 $kdf = Join-Path $output 'evp-kdf.exe'
 $kdfReference = Join-Path $output 'evp-kdf-reference.exe'
 $hmac = Join-Path $output 'evp-hmac.exe'
@@ -138,6 +144,7 @@ $gcm = Join-Path $output 'evp-aead.exe'
 $gcmReference = Join-Path $output 'evp-aead-reference.exe'
 $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIPHER_CTX_new',
     'EVP_CIPHER_CTX_free','EVP_CipherInit_ex','EVP_CipherUpdate','EVP_CipherFinal_ex','EVP_CIPHER_CTX_ctrl',
+    'RAND_bytes','RAND_priv_bytes','ERR_peek_error',
     'EVP_KDF_fetch','EVP_KDF_is_a','EVP_KDF_get0_name','EVP_KDF_free','EVP_KDF_CTX_new','EVP_KDF_CTX_free',
     'EVP_KDF_CTX_kdf','EVP_KDF_CTX_dup','EVP_KDF_CTX_reset','EVP_KDF_CTX_get_params','EVP_KDF_CTX_set_params',
     'EVP_KDF_CTX_get_kdf_size','EVP_KDF_derive','OSSL_PARAM_construct_uint64',
@@ -175,7 +182,7 @@ Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @($quicSource,
     (Join-Path $output 'bhashopenssl-compat.lib'),'-o',$quicCompat) + $controlLibs)
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @('-DBHASH_REFERENCE',$quicSource,
     $importLibrary,$evpLibrary,'-o',$quicCompatReference) + $controlLibs)
-foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf')) {
+foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf','rand')) {
     Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
         '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
         (Join-Path $PSScriptRoot "../tests/evp_$algorithm.c"),$evpLibrary,'-o',(Join-Path $output "evp-$algorithm-reference.exe"))
@@ -203,6 +210,11 @@ try {
     Invoke-Checked $dsaReference @('generate','openssl')
     Invoke-Checked $dsa @('verify','openssl')
     Invoke-Checked $dsaReference @('verify','bhash')
+    Invoke-Checked $randFailure @()
+    Invoke-Checked $rand @('generate','bhash.rand')
+    Invoke-Checked $randReference @('generate','openssl.rand')
+    Invoke-Checked $rand @('verify','openssl.rand')
+    Invoke-Checked $randReference @('verify','bhash.rand')
     Invoke-Checked $kdf @('bhash.kdf')
     Invoke-Checked $kdfReference @('openssl.kdf')
     Assert-Condition ((Get-FileHash bhash.kdf).Hash -eq (Get-FileHash openssl.kdf).Hash) 'EVP_KDF output differs.'
