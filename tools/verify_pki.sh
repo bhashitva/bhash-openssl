@@ -34,6 +34,8 @@ dsa=$PWD/build/evp-mldsa
 dsa_reference=$PWD/build/evp-mldsa-reference
 slh=$PWD/build/evp-slh_dsa
 slh_reference=$PWD/build/evp-slh_dsa-reference
+ec_evp=$PWD/build/evp-ec
+ec_reference=$PWD/build/evp-ec-reference
 rsa_evp=$PWD/build/evp-rsa
 rsa_reference=$PWD/build/evp-rsa-reference
 rand=$PWD/build/evp-rand
@@ -342,6 +344,10 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$dsa_reference" generate openssl
     timeout 20 "$dsa" verify openssl
     timeout 20 "$dsa_reference" verify bhash
+    for action in generate derive verify; do
+        timeout 180 "$ec_evp" "$action" bhash
+        timeout 180 "$ec_reference" "$action" openssl
+    done
     timeout 180 "$rsa_evp" generate bhash
     timeout 180 "$rsa_reference" generate openssl
     timeout 180 "$rsa_evp" verify openssl

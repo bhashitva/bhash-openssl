@@ -1,9 +1,10 @@
 #include "internal.h"
 #include <openssl/core_names.h>
 #include <openssl/rsa.h>
+#include <openssl/ec.h>
 #include <stdarg.h>
 
-enum family { ML_KEM, ML_DSA, SLH_DSA, RSA_KEY };
+enum family { ML_KEM, ML_DSA, SLH_DSA, RSA_KEY, EC_KEY };
 
 struct variant {
     const char *name;
@@ -15,6 +16,7 @@ struct variant {
 };
 
 static const struct variant variants[] = {
+    {"EC", EVP_PKEY_EC, 0, 0, 0, 0, 0, 0, EC_KEY, 0},
     {"RSA", EVP_PKEY_RSA, 0, 256, 0, 256, 0, 0, RSA_KEY, 0},
     {"ML-KEM-512", EVP_PKEY_ML_KEM_512, 2, 800, 1632, 768, 64, 768, ML_KEM, 0},
     {"ML-KEM-768", EVP_PKEY_ML_KEM_768, 3, 1184, 2400, 1088, 64, 1152, ML_KEM, 0},
@@ -36,12 +38,14 @@ static const struct variant variants[] = {
     {"SLH-DSA-SHAKE-256f", EVP_PKEY_SLH_DSA_SHAKE_256F, 11, 64, 128, 49856, 96, 64, SLH_DSA, 0}
 };
 
-enum operation { NONE, KEYGEN, IMPORT, ENCAPSULATE, DECAPSULATE, SIGN, VERIFY };
+enum operation { NONE, KEYGEN, IMPORT, ENCAPSULATE, DECAPSULATE, SIGN, VERIFY, DERIVE };
 struct evp_pkey_ctx_st {
     const struct variant *variant;
     EVP_PKEY *key;
     enum operation operation;
     struct rsa_options rsa;
+    size_t ec_size;
+    EVP_PKEY *peer;
     unsigned char seed[96];
     int seeded;
     // Length, up to 255 context bytes, signing flag and deterministic flag.
@@ -99,11 +103,16 @@ int EVP_PKEY_is_a(const EVP_PKEY *key, const char *name) {
     return compat_same_name(name, EVP_PKEY_get0_type_name(key));
 }
 
-int EVP_PKEY_get_bits(const EVP_PKEY *key) { return key && key->type == EVP_PKEY_RSA ? 2048 : 0; }
+int EVP_PKEY_get_bits(const EVP_PKEY *key) {
+    if (!key) return 0;
+    if (key->type == EVP_PKEY_EC) return (int)(8 * key->ec_size);
+    return key->type == EVP_PKEY_RSA ? 2048 : 0;
+}
 
 int EVP_PKEY_get_size(const EVP_PKEY *key) {
     const struct variant *v = key ? by_id(key->type) : NULL;
     if (!v) return 0;
+    if (v->family == EC_KEY) return (int)(2 * key->ec_size + 8);
     return (int)v->output_size;
 }
 
@@ -158,6 +167,7 @@ EVP_PKEY_CTX *EVP_PKEY_CTX_new_id(int id, ENGINE *engine) {
 
 void EVP_PKEY_CTX_free(EVP_PKEY_CTX *ctx) {
     if (!ctx) return;
+    EVP_PKEY_free(ctx->peer);
     EVP_PKEY_free(ctx->key);
     compat_clear(ctx, sizeof(*ctx));
     free(ctx);
@@ -168,6 +178,9 @@ static int init(EVP_PKEY_CTX *ctx, enum operation op) {
     compat_clear(ctx->seed, sizeof(ctx->seed));
     ctx->seeded = 0;
     memset(ctx->context, 0, sizeof(ctx->context));
+    EVP_PKEY_free(ctx->peer);
+    ctx->peer = NULL;
+    ctx->ec_size = 0;
     ctx->operation = op;
     ctx->rsa = (struct rsa_options){.padding = RSA_PKCS1_PADDING, .saltlen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX};
     return 1;
@@ -203,6 +216,11 @@ static int signature_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
     return 1;
 }
 
+static int digest_operation(const EVP_PKEY_CTX *ctx) {
+    return ctx && (ctx->variant->family == RSA_KEY || ctx->variant->family == EC_KEY) &&
+           (ctx->operation == SIGN || ctx->operation == VERIFY);
+}
+
 static int rsa_operation(const EVP_PKEY_CTX *ctx) {
     return ctx && ctx->variant->family == RSA_KEY && (ctx->operation == SIGN || ctx->operation == VERIFY);
 }
@@ -218,13 +236,13 @@ int EVP_PKEY_CTX_set_rsa_keygen_bits(EVP_PKEY_CTX *ctx, int bits) {
 }
 
 int EVP_PKEY_CTX_set_signature_md(EVP_PKEY_CTX *ctx, const EVP_MD *md) {
-    if (!rsa_operation(ctx) || !rsa_digest(md)) return compat_error(BAD_DIGEST);
+    if (!digest_operation(ctx) || !rsa_digest(md)) return compat_error(BAD_DIGEST);
     ctx->rsa.digest = md;
     return 1;
 }
 
 int EVP_PKEY_CTX_get_signature_md(EVP_PKEY_CTX *ctx, const EVP_MD **md) {
-    if (!rsa_operation(ctx) || !md) return compat_error(BAD_ARGUMENT);
+    if (!digest_operation(ctx) || !md) return compat_error(BAD_ARGUMENT);
     *md = ctx->rsa.digest;
     return 1;
 }
@@ -332,9 +350,91 @@ static int rsa_signature_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
 }
 
 
+int EVP_PKEY_CTX_set_group_name(EVP_PKEY_CTX *ctx, const char *name) {
+    if (!ctx || ctx->variant->family != EC_KEY || ctx->operation != KEYGEN)
+        return compat_error(BAD_ARGUMENT);
+    size_t width = compat_ec_group(name);
+    if (!width) return compat_error(BAD_ARGUMENT);
+    ctx->ec_size = width;
+    return 1;
+}
+
+int EVP_PKEY_CTX_set_ec_paramgen_curve_nid(EVP_PKEY_CTX *ctx, int nid) {
+    if (nid == NID_X9_62_prime256v1) return EVP_PKEY_CTX_set_group_name(ctx, "prime256v1");
+    if (nid == NID_secp384r1) return EVP_PKEY_CTX_set_group_name(ctx, "secp384r1");
+    return compat_error(BAD_ARGUMENT);
+}
+
+static const char *ec_param_name(const OSSL_PARAM *p, char name[32]) {
+    if (!p->data || p->data_type != OSSL_PARAM_UTF8_STRING) return NULL;
+    size_t length = p->data_size ? p->data_size : strlen(p->data);
+    if (length >= 32) return NULL;
+    memcpy(name, p->data, length);
+    name[length] = 0;
+    return name;
+}
+
+static int ec_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM *p) {
+    char name[32];
+    if (p[1].key || !ec_param_name(p, name)) return compat_error(BAD_ARGUMENT);
+    if (!strcmp(p->key, OSSL_PKEY_PARAM_GROUP_NAME)) return EVP_PKEY_CTX_set_group_name(ctx, name);
+    if (!strcmp(p->key, OSSL_SIGNATURE_PARAM_DIGEST))
+        return EVP_PKEY_CTX_set_signature_md(ctx, compat_digest_by_name(name));
+    return compat_error(BAD_ARGUMENT);
+}
+
+static int ec_fromdata(EVP_PKEY **key, int selection, const OSSL_PARAM *params) {
+    if (selection != EVP_PKEY_PUBLIC_KEY) return compat_error(BAD_ARGUMENT);
+    const OSSL_PARAM *point = NULL;
+    size_t width = 0;
+    for (const OSSL_PARAM *p = params; p->key; ++p) {
+        if (!strcmp(p->key, OSSL_PKEY_PARAM_GROUP_NAME) && !width) {
+            char name[32];
+            width = compat_ec_group(ec_param_name(p, name));
+            if (!width) return compat_error(BAD_ARGUMENT);
+        } else if (!strcmp(p->key, OSSL_PKEY_PARAM_PUB_KEY) && !point && p->data_type == OSSL_PARAM_OCTET_STRING) {
+            point = p;
+        } else return compat_error(BAD_ARGUMENT);
+    }
+    if (!width || !point) return compat_error(BAD_ARGUMENT);
+    EVP_PKEY *next = compat_ec_public(point->data, point->data_size, width);
+    if (!next) return compat_error(BAD_KEY);
+    EVP_PKEY_free(*key);
+    *key = next;
+    return 1;
+}
+
+int EVP_PKEY_derive_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
+    if (!ctx || !ctx->key || !ctx->key->der || ctx->variant->family != EC_KEY || (params && params->key))
+        return compat_error(BAD_ARGUMENT);
+    return init(ctx, DERIVE);
+}
+
+int EVP_PKEY_derive_init(EVP_PKEY_CTX *ctx) { return EVP_PKEY_derive_init_ex(ctx, NULL); }
+
+int EVP_PKEY_derive_set_peer_ex(EVP_PKEY_CTX *ctx, EVP_PKEY *peer, int validate_peer) {
+    // Public points are checked on import and again in the native ECDH operation.
+    (void)validate_peer;
+    if (!ctx || ctx->operation != DERIVE || !peer || peer->type != EVP_PKEY_EC ||
+        peer->ec_size != ctx->key->ec_size || !EVP_PKEY_up_ref(peer)) return compat_error(BAD_KEY);
+    EVP_PKEY_free(ctx->peer);
+    ctx->peer = peer;
+    return 1;
+}
+
+int EVP_PKEY_derive_set_peer(EVP_PKEY_CTX *ctx, EVP_PKEY *peer) {
+    return EVP_PKEY_derive_set_peer_ex(ctx, peer, 1);
+}
+
+int EVP_PKEY_derive(EVP_PKEY_CTX *ctx, unsigned char *secret, size_t *length) {
+    if (!ctx || ctx->operation != DERIVE || !ctx->peer || !length) return compat_error(BAD_ARGUMENT);
+    return compat_ec_derive(ctx->key, ctx->peer, secret, length);
+}
+
 int EVP_PKEY_CTX_set_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
     if (!ctx || !params) return compat_error(BAD_ARGUMENT);
     if (!params->key) return 1;
+    if (ctx->variant->family == EC_KEY) return ec_params(ctx, params);
     if (ctx->variant->family == RSA_KEY) {
         if (ctx->operation == KEYGEN) return rsa_keygen_params(ctx, params);
         if (rsa_operation(ctx)) return rsa_signature_params(ctx, params);
@@ -424,8 +524,12 @@ EVP_PKEY *compat_mldsa_key(int type, const unsigned char *seed) {
 
 int EVP_PKEY_generate(EVP_PKEY_CTX *ctx, EVP_PKEY **key) {
     if (!ctx || !key || ctx->operation != KEYGEN) return compat_error(BAD_ARGUMENT);
-    EVP_PKEY *next = ctx->variant->family == RSA_KEY ? compat_rsa_generate()
-                                                     : generate(ctx->variant, ctx->seeded ? ctx->seed : NULL);
+    EVP_PKEY *next;
+    if (ctx->variant->family == EC_KEY) {
+        if (!ctx->ec_size) return compat_error(BAD_ARGUMENT);
+        next = compat_ec_generate(ctx->ec_size);
+    } else if (ctx->variant->family == RSA_KEY) next = compat_rsa_generate();
+    else next = generate(ctx->variant, ctx->seeded ? ctx->seed : NULL);
     if (!next) return 0;
     EVP_PKEY_free(*key);
     *key = next;
@@ -446,6 +550,13 @@ EVP_PKEY *EVP_PKEY_Q_keygen(OSSL_LIB_CTX *libctx, const char *propq, const char 
             va_end(args);
             ok = EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bits == 2048 ? 2048 : 0);
         }
+        if (ctx->variant->family == EC_KEY) {
+            va_list args;
+            va_start(args, type);
+            const char *name = va_arg(args, const char *);
+            va_end(args);
+            ok = EVP_PKEY_CTX_set_group_name(ctx, name);
+        }
         if (ok) EVP_PKEY_generate(ctx, &key);
     }
     EVP_PKEY_CTX_free(ctx);
@@ -457,6 +568,7 @@ int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PAR
         (selection != EVP_PKEY_PUBLIC_KEY && selection != EVP_PKEY_PRIVATE_KEY && selection != EVP_PKEY_KEYPAIR))
         return compat_error(BAD_ARGUMENT);
     const struct variant *v = ctx->variant;
+    if (v->family == EC_KEY) return ec_fromdata(key, selection, params);
     const unsigned char *pub = NULL, *priv = NULL, *seed = NULL;
     for (const OSSL_PARAM *p = params; p->key; p++) {
         if (p->data_type != OSSL_PARAM_OCTET_STRING || !p->data) return compat_error(BAD_KEY);
@@ -510,9 +622,15 @@ int EVP_PKEY_get_octet_string_param(const EVP_PKEY *key, const char *name,
     const unsigned char *value;
     size_t size;
     if (!strcmp(name, OSSL_PKEY_PARAM_PUB_KEY) || !strcmp(name, OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY)) {
-        value = public_key(v, key);
-        size = v->public_size;
-    } else if (!strcmp(name, OSSL_PKEY_PARAM_PRIV_KEY) && key->length >= v->private_size) {
+        if (v->family == EC_KEY) {
+            value = key->data + key->ec_size;
+            size = 2 * key->ec_size + 1;
+        } else {
+            value = public_key(v, key);
+            size = v->public_size;
+        }
+    } else if (v->family == EC_KEY) return compat_error(BAD_KEY);
+    else if (!strcmp(name, OSSL_PKEY_PARAM_PRIV_KEY) && key->length >= v->private_size) {
         value = key->data;
         size = v->private_size;
     } else if (v->family != SLH_DSA && !strcmp(name, OSSL_PKEY_PARAM_ML_DSA_SEED) && key->length == seed_offset(v) + v->seed_size) {
@@ -578,7 +696,7 @@ struct evp_signature_st {
 EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *propq) {
     if (!libctx && (!propq || !*propq)) {
         for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
-            if (variants[i].family != ML_KEM && variants[i].family != RSA_KEY && compat_same_name(name, variants[i].name)) {
+            if (variants[i].family != ML_KEM && variants[i].family != RSA_KEY && variants[i].family != EC_KEY && compat_same_name(name, variants[i].name)) {
                 EVP_SIGNATURE *sig = malloc(sizeof(*sig));
                 if (sig) sig->variant = &variants[i];
                 else compat_error(NO_MEMORY);
@@ -595,7 +713,7 @@ void EVP_SIGNATURE_free(EVP_SIGNATURE *sig) { free(sig); }
 static int signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARAM params[], enum operation op) {
     if (!ctx || !ctx->key || ctx->variant->family == ML_KEM || (sig && sig->variant != ctx->variant) ||
         (op == SIGN && (ctx->key->length < ctx->variant->private_size ||
-                        (ctx->variant->family == RSA_KEY && !ctx->key->der))))
+                        ((ctx->variant->family == RSA_KEY || ctx->variant->family == EC_KEY) && !ctx->key->der))))
         return compat_error(BAD_KEY);
     init(ctx, op);
     // The bridge receives the length-prefixed context and an operation byte.
@@ -615,8 +733,8 @@ int EVP_PKEY_verify_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
     return signature_init(ctx, NULL, params, VERIFY);
 }
 
-int compat_rsa_operation(const EVP_PKEY_CTX *ctx, int sign) {
-    return rsa_operation(ctx) && ctx->operation == (sign ? SIGN : VERIFY);
+int compat_digest_operation(const EVP_PKEY_CTX *ctx, int sign) {
+    return digest_operation(ctx) && ctx->operation == (sign ? SIGN : VERIFY);
 }
 
 int EVP_PKEY_sign_init(EVP_PKEY_CTX *ctx) { return signature_init(ctx, NULL, NULL, SIGN); }
@@ -632,12 +750,14 @@ static int signature_operation(EVP_PKEY_CTX *ctx, const unsigned char *key, cons
 }
 
 int EVP_PKEY_sign_message_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARAM params[]) {
-    if (ctx && ctx->variant->family == RSA_KEY) return compat_error(BAD_ARGUMENT);
+    if (ctx && (ctx->variant->family == RSA_KEY || ctx->variant->family == EC_KEY))
+        return compat_error(BAD_ARGUMENT);
     return signature_init(ctx, sig, params, SIGN);
 }
 
 int EVP_PKEY_verify_message_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARAM params[]) {
-    if (ctx && ctx->variant->family == RSA_KEY) return compat_error(BAD_ARGUMENT);
+    if (ctx && (ctx->variant->family == RSA_KEY || ctx->variant->family == EC_KEY))
+        return compat_error(BAD_ARGUMENT);
     return signature_init(ctx, sig, params, VERIFY);
 }
 
@@ -645,6 +765,15 @@ int EVP_PKEY_sign(EVP_PKEY_CTX *ctx, unsigned char *sig, size_t *siglen, const u
     if (!ctx || ctx->operation != SIGN || !siglen || (!msg && msglen) || msglen > INT64_MAX)
         return compat_error(BAD_ARGUMENT);
     const struct variant *v = ctx->variant;
+    if (v->family == EC_KEY) {
+        size_t maximum = (size_t)EVP_PKEY_get_size(ctx->key);
+        if (!sig) {
+            *siglen = maximum;
+            return 1;
+        }
+        if (*siglen < maximum) return compat_error(BAD_ARGUMENT);
+        return compat_ec_sign(ctx->key, sig, siglen, msg, msglen);
+    }
     if (sig) {
         if (*siglen < v->output_size) return compat_error(BAD_ARGUMENT);
         if (v->family == RSA_KEY) {
@@ -663,6 +792,7 @@ int EVP_PKEY_verify(EVP_PKEY_CTX *ctx, const unsigned char *sig, size_t siglen,
         return -1;
     }
     const struct variant *v = ctx->variant;
+    if (v->family == EC_KEY) return compat_ec_verify(ctx->key, sig, siglen, msg, msglen);
     if (siglen != v->output_size) return 0;
     if (v->family == RSA_KEY)
         return compat_rsa_signature(ctx->key, &ctx->rsa, 0, (unsigned char *)sig, msg, msglen);

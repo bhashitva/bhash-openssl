@@ -10,6 +10,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+int64_t bhash_compat_ec_generate(uintptr_t out, int64_t width);
+int64_t bhash_compat_ec_read_private(uintptr_t out, uintptr_t der, int64_t length);
+int64_t bhash_compat_ec_point(uintptr_t point, int64_t width);
+int64_t bhash_compat_ec_sign(uintptr_t out, uintptr_t key, uintptr_t digest, int64_t width);
+int64_t bhash_compat_ec_verify(uintptr_t sig, int64_t length, uintptr_t point, uintptr_t digest, int64_t width);
+int64_t bhash_compat_ec_derive(uintptr_t out, uintptr_t key, uintptr_t point, int64_t width);
 int64_t bhash_compat_rsa_generate(uintptr_t out, int64_t capacity);
 int64_t bhash_compat_rsa_read_public(uintptr_t modulus, uintptr_t der, int64_t length);
 int64_t bhash_compat_rsa_encode(uintptr_t out, int64_t capacity, uintptr_t key, int64_t length, int64_t public_key);
@@ -260,6 +266,7 @@ void clear_store(X509_STORE *store);
 struct evp_pkey_st {
     atomic_uint refs;
     int type;
+    size_t ec_size;
     size_t length;
     unsigned char *der;
     size_t der_length;
@@ -272,8 +279,17 @@ struct rsa_options {
     const EVP_MD *digest, *mgf;
     int padding, saltlen;
 };
+EVP_PKEY *compat_ec_generate(size_t width);
+EVP_PKEY *compat_ec_private(const unsigned char *der, size_t length);
+EVP_PKEY *compat_ec_public(const unsigned char *point, size_t length, size_t width);
+EVP_PKEY *compat_ec_spki(const unsigned char *der, size_t length);
+int compat_ec_encode(const EVP_PKEY *key, unsigned char *der, int public_key);
+int compat_ec_sign(const EVP_PKEY *key, unsigned char *sig, size_t *siglen, const unsigned char *digest, size_t length);
+int compat_ec_verify(const EVP_PKEY *key, const unsigned char *sig, size_t siglen, const unsigned char *digest, size_t length);
+size_t compat_ec_group(const char *name);
+int compat_ec_derive(const EVP_PKEY *key, const EVP_PKEY *peer, unsigned char *secret, size_t *length);
 EVP_PKEY *compat_rsa_generate(void);
-int compat_rsa_operation(const EVP_PKEY_CTX *ctx, int sign);
+int compat_digest_operation(const EVP_PKEY_CTX *ctx, int sign);
 int compat_rsa_signature(const EVP_PKEY *key, const struct rsa_options *options, int sign,
                          unsigned char *signature, const unsigned char *digest, size_t length);
 enum role { UNSET, CLIENT, SERVER };
