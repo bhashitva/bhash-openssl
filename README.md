@@ -2467,6 +2467,9 @@ the supported options. These commands use unencrypted private keys.
 bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem
 bhash-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.pem
 bhash-openssl genpkey -algorithm ED25519 -out ed.pem
+bhash-openssl genpkey -algorithm ML-DSA-65 -outform DER -out signing.der
+bhash-openssl pkey -inform DER -in signing.der -check -noout
+bhash-openssl pkey -inform DER -in signing.der -pubout -out signing-public.pem
 bhash-openssl genpkey -algorithm ML-KEM-768 -out kem.pem
 bhash-openssl pkey -in kem.pem -check -noout
 bhash-openssl pkey -in kem.pem -pubout -outform DER -out kem-public.der
@@ -2483,8 +2486,9 @@ parameters. Each command writes to stdout unless you give it a new
 file with `-out`. Private output files use owner-only permissions on
 Linux and protected ACLs on Windows. Existing files are preserved.
 
-For ML-KEM, choose `ML-KEM-512`, `ML-KEM-768` or `ML-KEM-1024` without
-additional parameters. `pkey` reads unencrypted PKCS#8 private keys with
+Choose `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, `ML-KEM-512`, `ML-KEM-768`
+or `ML-KEM-1024` without additional parameters. For both families,
+`pkey` reads unencrypted PKCS#8 private keys with
 a seed, an expanded key or both. It verifies that a supplied seed produces
 the supplied expanded key. Private output includes both when the seed is
 available and preserves expanded-only keys otherwise. Public output uses
@@ -2503,7 +2507,10 @@ supports RSA-3072 and RSA-4096 with exponent 65537.
 public key, including curve point validity for EC and Ed25519. Use
 `-noout` to suppress the encoded key. For inspection, pair `-noout`
 with `-text_pub` for public details or `-text` to include private
-components. A failed check returns a nonzero exit status.
+components. A failed check returns a nonzero exit status. ML-DSA private
+key checks derive the public key and verify its hash against the expanded
+key. ML-DSA public key checks validate the algorithm identifier, length
+and BIT STRING encoding.
 
 ## File digests and signatures
 
