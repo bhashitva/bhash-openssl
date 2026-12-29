@@ -2369,13 +2369,42 @@ printf 'GET / HTTP/1.0\r\n\r\n' | build/bhash-openssl s_client -quic \
 ```
 
 QUIC uses TLS 1.3 with `TLS_AES_128_GCM_SHA256` by default. Use
-`-ciphersuites` to select one of the three TLS 1.3 suites. For QUIC,
-`-groups` takes a single name from `X25519` (the default), `MLKEM512`,
-`MLKEM768`, `MLKEM1024`, `X25519MLKEM768`, `SecP256r1MLKEM768`
-and `SecP384r1MLKEM1024`. The server handles one connection at a time.
+`-ciphersuites` to select one of the three TLS 1.3 suites. The server
+handles one connection at a time.
 The CLI exchanges raw stream bytes. The `-www` response is an HTTP/1.0
 diagnostic. On stdin EOF, `-no_ign_eof` sends a stream FIN and keeps
 reading the reply. Use TLS for mutual authentication and OCSP stapling.
+
+### TLS 1.3 and QUIC key exchange groups
+
+Both commands accept an ordered `-groups` list. With no option, the CLI
+uses `X25519`. The other names are `MLKEM512`, `MLKEM768`, `MLKEM1024`,
+`X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`.
+The handshake summary and the `-www` response report the negotiated group.
+
+For the client, prefix up to four names with `*` to send those initial
+key shares. Quote the list in the shell. Without a marker, the client
+sends a share for the first group. The `DEFAULT` preset offers
+`*X25519MLKEM768:*X25519` for these two protocols.
+
+For the server, separate groups with `:` in preference order. Within a
+tier, the server chooses the first group with a share from the client.
+Separate tiers with `/` to request a missing share from a higher tier
+through HelloRetryRequest before considering a lower one.
+
+For example, add these options to the TLS 1.3 or QUIC commands above.
+
+```sh
+# s_server
+-groups X25519MLKEM768:X25519
+# s_client
+-groups '*X25519:*X25519MLKEM768'
+```
+
+The server selects X25519MLKEM768 when both shares arrive. With
+`-groups X25519:X25519MLKEM768` on the client, the server can use
+X25519 immediately. Changing the server list to `X25519MLKEM768/X25519`
+requests a new hybrid share in that case.
 
 Both commands default to loopback port 4433. Use IPv4, bracketed IPv6, or
 `localhost`. For other DNS names, give the client a TCP resolver with
