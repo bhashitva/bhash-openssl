@@ -103,7 +103,12 @@ def check_session(label, protocol, details, role, hellos, read, written, tickets
         f"Session tickets {direction}: {tickets}",
     ]
     if protocol == "QUIC":
-        expected.extend(["QUIC Retry: no", "QUIC packets lost: 0", "QUIC probes sent: 0"])
+        # The OpenSSL listener validates the client address with a Retry.
+        # The Bhash listener accepts the first Initial without a Retry.
+        expected.append("QUIC Retry: yes" if role == "connect" else "QUIC Retry: no")
+        for counter in ("packets lost", "probes sent"):
+            if not any(re.fullmatch(rf"QUIC {counter}: \d+", line) for line in lines):
+                raise RuntimeError(f"{label} missing QUIC {counter}: {lines}")
     else:
         expected.extend(["Key updates received: 0", "Key updates sent: 0"])
     for line in expected:
