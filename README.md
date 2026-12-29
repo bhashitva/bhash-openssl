@@ -1,5 +1,27 @@
 # Bhash OpenSSL milestone
 
+## Precompiled downloads
+
+Choose the standalone CLI or the static library ZIP for your operating
+system. Both target x86-64. See [all releases](https://github.com/bhashitva/bhash-openssl/releases)
+for earlier builds.
+
+| Platform | CLI | Library with headers |
+| --- | --- | --- |
+| Linux x86-64 | [bhash-openssl-linux-x86_64](https://github.com/bhashitva/bhash-openssl/releases/latest/download/bhash-openssl-linux-x86_64) | [Linux ZIP](https://github.com/bhashitva/bhash-openssl/releases/latest/download/bhash-openssl-lib-linux-x86_64.zip) |
+| Windows x86-64 | [bhash-openssl-windows-x86_64.exe](https://github.com/bhashitva/bhash-openssl/releases/latest/download/bhash-openssl-windows-x86_64.exe) | [Windows ZIP](https://github.com/bhashitva/bhash-openssl/releases/latest/download/bhash-openssl-lib-windows-x86_64.zip) |
+
+On Linux, run `chmod +x bhash-openssl-linux-x86_64` and then
+`./bhash-openssl-linux-x86_64 -help`. On Windows, run
+`.\bhash-openssl-windows-x86_64.exe -help` in PowerShell.
+
+Each ZIP includes both static libraries, the native and English headers,
+two C examples and [linking instructions](tools/release/README.md).
+Use the [SHA256SUMS file](https://github.com/bhashitva/bhash-openssl/releases/latest/download/SHA256SUMS)
+to verify your downloads. A `binaries-*` or `v*` tag builds and checks
+both platforms and publishes the files with the Hindi PDFs. The
+`guides-*` tags are for documentation releases.
+
 ## हिंदी मार्गदर्शिकाएँ
 
 | मार्गदर्शिका | स्रोत | PDF डाउनलोड |

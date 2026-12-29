@@ -1,6 +1,7 @@
 name: Windows x86-64 verification
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -43,3 +44,10 @@ jobs:
           ./tools/verify-windows.ps1 -CompilerJar $compiler -OpenSsl $openssl -LlvmBin 'C:/Program Files/LLVM/bin'
           python tools/verify_p384.py build/windows/bhash-openssl.exe $openssl
           if ($LASTEXITCODE -ne 0) { throw 'P-384 certificate checks failed.' }
+      - name: Package and test the downloads
+        run: python tools/package_release.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: binaries-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
