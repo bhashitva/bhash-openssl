@@ -1,4 +1,6 @@
 #include <openssl/kdf.h>
+#include <openssl/params.h>
+#include <stdint.h>
 #include <openssl/core_names.h>
 #include <openssl/err.h>
 #include <stdio.h>
