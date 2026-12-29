@@ -1996,6 +1996,84 @@ try {
 
     foreach ($command in 's_client','s_server') {
         $helpText = & $pki $command -help
+        Assert-Condition ($LASTEXITCODE -eq 0 -and ($helpText -join ' ') -match '-quic') "Missing QUIC help for $command"
+        & $pki $command -quic -cert compat-chain.pem -key compat-key.pem 2>bad-quic.err
+        Assert-Condition ($LASTEXITCODE -ne 0) "Missing QUIC ALPN accepted for $command"
+        foreach ($invalid in '-tls1_2','-dtls1_2','-mtu 1200','-groups unsupported','-cipher ECDHE-RSA-AES128-GCM-SHA256') {
+            $badOptions = $invalid.Split(' ')
+            & $pki $command -quic -alpn bhash-test @badOptions -cert compat-chain.pem -key compat-key.pem 2>bad-quic.err
+            Assert-Condition ($LASTEXITCODE -ne 0) "Invalid QUIC options accepted for $command $invalid"
+        }
+    }
+    $quicInput = Join-Path $stage 'cli-quic-input'
+    [IO.File]::WriteAllText($quicInput, "bhash-quic`n")
+    foreach ($profile in 'ec','rsa') {
+        $site = 'server.example.test'
+        $identity = @('compat-chain.pem','compat-key.pem')
+        $suite = 'TLS_AES_256_GCM_SHA384'
+        if ($profile -eq 'rsa') {
+            $site = 'other.example.test'
+            $identity = @('compat-site.pem','compat-site.key')
+            $suite = 'TLS_CHACHA20_POLY1305_SHA256'
+        }
+        foreach ($group in 'X25519','MLKEM512','MLKEM768','MLKEM1024','X25519MLKEM768','SecP256r1MLKEM768','SecP384r1MLKEM1024') {
+            $arguments = $identity + $group
+            $groups = @('-groups',$group)
+            if ($group -eq 'X25519') {
+                $arguments += 'drop'
+                $groups = @()
+            }
+            $portPath = Join-Path $stage "cli-quic-$profile-$group-port"
+            $referenceServer = Start-Process -FilePath $quicReference -WorkingDirectory $stage -WindowStyle Hidden `
+                -ArgumentList $arguments -PassThru -RedirectStandardOutput $portPath `
+                -RedirectStandardError (Join-Path $stage 'cli-quic-reference.err')
+            $udpPort = 0
+            for ($i = 0; $i -lt 100 -and !$udpPort -and !$referenceServer.HasExited; $i++) {
+                if (Test-Path $portPath) { [void][int]::TryParse((Get-Content $portPath -Raw),[ref]$udpPort) }
+                if (!$udpPort) { Start-Sleep -Milliseconds 25 }
+            }
+            Assert-Condition ($udpPort -gt 0) "OpenSSL QUIC listener failed. $(Get-Content cli-quic-reference.err)"
+            $clientArgs = @('s_client','-quic','-connect',"127.0.0.1:$udpPort",'-alpn','bhash-test',
+                '-servername',$site,'-verify_hostname',$site,'-CAfile','compat-ca.pem','-showcerts','-no_ign_eof') + $groups
+            $nativeClient = Start-Process -FilePath $pki -WorkingDirectory $stage -WindowStyle Hidden -PassThru `
+                -ArgumentList $clientArgs -RedirectStandardInput $quicInput `
+                -RedirectStandardOutput (Join-Path $stage 'cli-quic-out') -RedirectStandardError (Join-Path $stage 'cli-quic-err')
+            Wait-Success $nativeClient
+            Wait-Success $referenceServer
+            $details = Get-Content cli-quic-err -Raw
+            Assert-Condition ((Get-Content cli-quic-out -Raw) -match 'openssl-quic' -and
+                $details -match 'Protocol version: QUICv1' -and $details -match 'Ciphersuite: TLS_AES_128_GCM_SHA256' -and
+                $details -match 'ALPN protocol: bhash-test' -and $details -match 'Verification: OK' -and
+                $details -match 'BEGIN CERTIFICATE') "QUIC s_client $profile $group failed. $details"
+
+            $cliError = Join-Path $stage "cli-quic-$profile-$group.err"
+            $cliArgs = @('s_server','-quic','-accept','127.0.0.1:0','-www','-naccept','1','-alpn','bhash-test',
+                '-cert',$identity[0],'-key',$identity[1],'-ciphersuites',$suite) + $groups
+            $nativeServer = Start-Process -FilePath $pki -WorkingDirectory $stage -WindowStyle Hidden -PassThru `
+                -ArgumentList $cliArgs -RedirectStandardError $cliError
+            $cliPort = 0
+            for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
+                if ((Get-Content -LiteralPath $cliError -First 1) -match '^ACCEPT (\d+)$') {
+                    $cliPort = [int]$Matches[1]
+                    break
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            Assert-Condition ($cliPort -gt 0) "QUIC listener failed. $(Get-Content $cliError)"
+            $reply = $request | & $OpenSsl s_client -quic -connect "127.0.0.1:$cliPort" -alpn bhash-test `
+                -groups $group -ciphersuites $suite -verify_return_error -CAfile compat-ca.pem -servername $site `
+                -verify_hostname $site -quiet -ign_eof 2>cli-quic-openssl.err
+            Assert-Condition ($LASTEXITCODE -eq 0) "QUIC OpenSSL client failed. $(Get-Content cli-quic-openssl.err)"
+            Wait-Success $nativeServer
+            $page = $reply -join "`n"
+            Assert-Condition ($page -match 'HTTP/1.0 200' -and $page -match 'Protocol version: QUICv1' -and
+                $page -match "Ciphersuite: $suite" -and $page -match 'ALPN protocol: bhash-test') "QUIC s_server $profile $group failed."
+            "QUIC CLI $profile $group passed in both directions"
+        }
+    }
+
+    foreach ($command in 's_client','s_server') {
+        $helpText = & $pki $command -help
         Assert-Condition ($LASTEXITCODE -eq 0 -and ($helpText -join ' ') -match '-dtls1_2') "Missing DTLS 1.2 help for $command"
         foreach ($invalid in '-tls1_2','-tls1_3','-mtu 255','-mtu 1201','-cipher ECDHE-RSA-AES256-GCM-SHA384') {
             $badOptions = $invalid.Split(' ')
@@ -2185,7 +2263,9 @@ try {
     if ($nativeServer -and $nativeServer.HasExited) {
         "Bhash listener exited with status $($nativeServer.ExitCode)"
     }
-    foreach ($log in @('server.err','client.err','cli-dtls-server.err','cli-dtls-listener.err','cli-dtls-openssl.err')) {
+    if ($cliError -and (Test-Path -LiteralPath $cliError)) { Get-Content -LiteralPath $cliError -Tail 12 }
+    foreach ($log in @('server.err','client.err','cli-dtls-server.err','cli-dtls-listener.err','cli-dtls-openssl.err',
+        'cli-quic-reference.err','cli-quic-err','cli-quic-openssl.err')) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 12 }
     }
     throw

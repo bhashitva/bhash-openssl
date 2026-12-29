@@ -2320,7 +2320,7 @@ deadline expires first, `bhash_epoll_wait` reports
 deadline still caps an unfinished handshake. Use `bhash_epoll_tls_pending`
 to check when the loop has no remaining TLS watches. [OpenSSL TLS shutdown](https://docs.openssl.org/3.5/man3/SSL_shutdown/)
 
-## TLS and DTLS command line
+## TLS, DTLS and QUIC command line
 
 Use `bhash-openssl s_client -help` and `bhash-openssl s_server -help` for
 the supported options. Both commands default to TLS 1.3.
@@ -2356,12 +2356,33 @@ UDP payload in bytes from 256 to 1200, with a default of 1200. Each command
 handles retransmission of handshake packets. The listener serves one peer
 at a time. Mutual TLS and OCSP stapling require a TLS mode.
 
+For QUIC v1, use `-quic` with an explicit `-alpn` on both endpoints.
+The CLI uses the first client-initiated bidirectional stream over UDP.
+For the diagnostic HTTP example, use the same protocol label on both sides.
+
+```sh
+build/bhash-openssl s_server -quic -accept 127.0.0.1:4433 -cert server.pem \
+    -key server.key -cert_chain issuer.pem -alpn bhash-test -www -naccept 1
+printf 'GET / HTTP/1.0\r\n\r\n' | build/bhash-openssl s_client -quic \
+    -connect 127.0.0.1:4433 -servername server.example.test -CAfile root.pem \
+    -alpn bhash-test -ign_eof -showcerts
+```
+
+QUIC uses TLS 1.3 with `TLS_AES_128_GCM_SHA256` by default. Use
+`-ciphersuites` to select one of the three TLS 1.3 suites. For QUIC,
+`-groups` takes a single name from `X25519` (the default), `MLKEM512`,
+`MLKEM768`, `MLKEM1024`, `X25519MLKEM768`, `SecP256r1MLKEM768`
+and `SecP384r1MLKEM1024`. The server handles one connection at a time.
+The CLI exchanges raw stream bytes. The `-www` response is an HTTP/1.0
+diagnostic. On stdin EOF, `-no_ign_eof` sends a stream FIN and keeps
+reading the reply. Use TLS for mutual authentication and OCSP stapling.
+
 Both commands default to loopback port 4433. Use IPv4, bracketed IPv6, or
 `localhost`. For other DNS names, give the client a TCP resolver with
 `-dns address:port`. The server accepts a port alone or an address and port.
 Use `-accept 0` to let the OS select a port. The listener prints `ACCEPT`
 and the bound port on stderr. It handles connections sequentially.
-`-naccept` counts accepted sockets, including failed handshakes.
+`-naccept` counts accepted connections, including failed handshakes.
 
 The client always verifies the chain and SAN. It checks the connection
 host by default, or the name supplied with `-servername`. Use

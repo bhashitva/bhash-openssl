@@ -623,6 +623,13 @@
     लौटाओ लंबाई;
 }
 
+// A FIN can be acknowledged before a lost earlier range is recovered.
+फलन क्यूधारापूर्ण(ग्राहक: पूर्णांक) -> तार्किक {
+    स्थिर धारा = क्यूधाराखोजो(शब्दपढ़ो(ग्राहक), 0);
+    लौटाओ धारा != 0 && शब्दपढ़ो(धारा + 0x50) == 3 &&
+        शब्दपढ़ो(धारा + 0x18) == शब्दपढ़ो(धारा + 0x10);
+}
+
 // ACK and loss only affect the stream range and control frames carried by
 // this packet. The latest MAX_* values supersede older advertisements.
 फलन क्यूधारास्वीकृति(ग्राहक: पूर्णांक, पत्र: पूर्णांक) -> शून्य {
