@@ -4,7 +4,7 @@
 #include <openssl/ec.h>
 #include <stdarg.h>
 
-enum family { ML_KEM, ML_DSA, SLH_DSA, RSA_KEY, EC_KEY, ED25519_KEY };
+enum family { ML_KEM, ML_DSA, SLH_DSA, RSA_KEY, EC_KEY, ED25519_KEY, X25519_KEY };
 
 struct variant {
     const char *name;
@@ -16,6 +16,7 @@ struct variant {
 };
 
 static const struct variant variants[] = {
+    {"X25519", EVP_PKEY_X25519, 0, 32, 32, 32, 0, 32, X25519_KEY, 0},
     {"ED25519", EVP_PKEY_ED25519, 0, 32, 32, 64, 0, 32, ED25519_KEY, 0},
     {"EC", EVP_PKEY_EC, 0, 0, 0, 0, 0, 0, EC_KEY, 0},
     {"RSA", EVP_PKEY_RSA, 0, 256, 0, 256, 0, 0, RSA_KEY, 0},
@@ -106,6 +107,7 @@ int EVP_PKEY_is_a(const EVP_PKEY *key, const char *name) {
 int EVP_PKEY_get_bits(const EVP_PKEY *key) {
     if (!key) return 0;
     if (key->type == EVP_PKEY_EC) return (int)(8 * key->ec_size);
+    if (key->type == EVP_PKEY_X25519) return 253;
     if (key->type == EVP_PKEY_ED25519) return 256;
     return key->type == EVP_PKEY_RSA ? 2048 : 0;
 }
@@ -405,8 +407,11 @@ static int ec_fromdata(EVP_PKEY **key, int selection, const OSSL_PARAM *params) 
     return 1;
 }
 
+static const unsigned char *public_key(const struct variant *v, const EVP_PKEY *key);
+
 int EVP_PKEY_derive_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
-    if (!ctx || !ctx->key || !ctx->key->der || ctx->variant->family != EC_KEY || (params && params->key))
+    if (!ctx || !ctx->key || !ctx->key->der || (params && params->key) ||
+        (ctx->variant->family != EC_KEY && ctx->variant->family != X25519_KEY))
         return compat_error(BAD_ARGUMENT);
     return init(ctx, DERIVE);
 }
@@ -414,9 +419,9 @@ int EVP_PKEY_derive_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
 int EVP_PKEY_derive_init(EVP_PKEY_CTX *ctx) { return EVP_PKEY_derive_init_ex(ctx, NULL); }
 
 int EVP_PKEY_derive_set_peer_ex(EVP_PKEY_CTX *ctx, EVP_PKEY *peer, int validate_peer) {
-    // Public points are checked on import and again in the native ECDH operation.
+    // EC points are checked on import. X25519 rejects an all-zero result during derivation.
     (void)validate_peer;
-    if (!ctx || ctx->operation != DERIVE || !peer || peer->type != EVP_PKEY_EC ||
+    if (!ctx || ctx->operation != DERIVE || !peer || peer->type != ctx->key->type ||
         peer->ec_size != ctx->key->ec_size || !EVP_PKEY_up_ref(peer)) return compat_error(BAD_KEY);
     EVP_PKEY_free(ctx->peer);
     ctx->peer = peer;
@@ -429,12 +434,21 @@ int EVP_PKEY_derive_set_peer(EVP_PKEY_CTX *ctx, EVP_PKEY *peer) {
 
 int EVP_PKEY_derive(EVP_PKEY_CTX *ctx, unsigned char *secret, size_t *length) {
     if (!ctx || ctx->operation != DERIVE || !ctx->peer || !length) return compat_error(BAD_ARGUMENT);
-    return compat_ec_derive(ctx->key, ctx->peer, secret, length);
+    if (ctx->variant->family == EC_KEY) return compat_ec_derive(ctx->key, ctx->peer, secret, length);
+    if (secret) {
+        if (*length < 32) return compat_error(BAD_ARGUMENT);
+        const unsigned char *point = public_key(ctx->variant, ctx->peer);
+        if (!bhash_compat_x25519((uintptr_t)secret, (uintptr_t)ctx->key->data, (uintptr_t)point))
+            return compat_error(BAD_KEY);
+    }
+    *length = 32;
+    return 1;
 }
 
 int EVP_PKEY_CTX_set_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
     if (!ctx || !params) return compat_error(BAD_ARGUMENT);
     if (!params->key) return 1;
+    if (ctx->variant->family == X25519_KEY) return compat_error(BAD_ARGUMENT);
     if (ctx->variant->family == ED25519_KEY) {
         char name[32];
         if ((ctx->operation != SIGN && ctx->operation != VERIFY) ||
@@ -481,31 +495,44 @@ static const unsigned char *public_key(const struct variant *v, const EVP_PKEY *
 }
 
 // RFC 8410 uses an absent AlgorithmIdentifier parameter and a nested
-// OCTET STRING for a private seed. Keep that DER available to TLS callers.
-static const unsigned char ed_private_prefix[] = {
+// OCTET STRING for the private value. Only the final OID byte differs.
+static const unsigned char private_prefix[] = {
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
 };
-static const unsigned char ed_public_prefix[] = {
+static const unsigned char public_prefix[] = {
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00
 };
 
-static EVP_PKEY *ed25519_key(const unsigned char *seed, const unsigned char *point) {
-    const struct variant *v = by_id(EVP_PKEY_ED25519);
-    size_t raw = seed ? v->private_size + v->public_size : v->public_size;
-    size_t der = seed ? sizeof(ed_private_prefix) + v->private_size : 0;
+static int is_25519(int type) {
+    return type == EVP_PKEY_ED25519 || type == EVP_PKEY_X25519;
+}
+
+static size_t prefix_25519(unsigned char *out, int type, int public_only) {
+    size_t size = public_only ? sizeof(public_prefix) : sizeof(private_prefix);
+    memcpy(out, public_only ? public_prefix : private_prefix, size);
+    out[public_only ? 8 : 11] = type == EVP_PKEY_X25519 ? 0x6e : 0x70;
+    return size;
+}
+
+static EVP_PKEY *key_25519(const struct variant *v, const unsigned char *secret, const unsigned char *point) {
+    size_t raw = secret ? v->private_size + v->public_size : v->public_size;
+    size_t der = secret ? sizeof(private_prefix) + v->private_size : 0;
     EVP_PKEY *key = allocate_key(v, raw + der);
     if (!key) return NULL;
     key->length = raw;
-    if (seed) {
-        memcpy(key->data, seed, v->private_size);
-        if (bhash_compat_ed25519_public((uintptr_t)(key->data + v->public_offset), (uintptr_t)seed)) {
+    if (secret) {
+        memcpy(key->data, secret, v->private_size);
+        uintptr_t out = (uintptr_t)(key->data + v->public_offset);
+        int ok = v->family == X25519_KEY ? bhash_compat_x25519(out, (uintptr_t)secret, 0)
+                                         : bhash_compat_ed25519_public(out, (uintptr_t)secret);
+        if (ok) {
             key->der = key->data + raw;
             key->der_length = der;
-            memcpy(key->der, ed_private_prefix, sizeof(ed_private_prefix));
-            memcpy(key->der + sizeof(ed_private_prefix), seed, v->private_size);
+            size_t prefix = prefix_25519(key->der, v->id, 0);
+            memcpy(key->der + prefix, secret, v->private_size);
             return key;
         }
-    } else if (point && bhash_compat_ed25519_point((uintptr_t)point)) {
+    } else if (point && (v->family == X25519_KEY || bhash_compat_ed25519_point((uintptr_t)point))) {
         memcpy(key->data, point, v->public_size);
         return key;
     }
@@ -514,44 +541,43 @@ static EVP_PKEY *ed25519_key(const unsigned char *seed, const unsigned char *poi
     return NULL;
 }
 
-static EVP_PKEY *ed25519_generate(void) {
-    unsigned char seed[32];
+static EVP_PKEY *generate_25519(const struct variant *v) {
+    unsigned char secret[32];
     EVP_PKEY *key = NULL;
-    if (bhash_compat_random((uintptr_t)seed, sizeof(seed))) key = ed25519_key(seed, NULL);
+    if (bhash_compat_random((uintptr_t)secret, sizeof(secret))) key = key_25519(v, secret, NULL);
     else compat_error(BAD_RANDOM);
-    compat_clear(seed, sizeof(seed));
+    compat_clear(secret, sizeof(secret));
     return key;
 }
 
-EVP_PKEY *compat_ed25519_private(const unsigned char *der, size_t length) {
-    if (length != sizeof(ed_private_prefix) + 32 || memcmp(der, ed_private_prefix, sizeof(ed_private_prefix)))
-        return NULL;
-    return ed25519_key(der + sizeof(ed_private_prefix), NULL);
+EVP_PKEY *compat_25519_decode(const unsigned char *der, size_t length, int public_only) {
+    if (length != (public_only ? sizeof(public_prefix) : sizeof(private_prefix)) + 32) return NULL;
+    int type = der[public_only ? 8 : 11] == 0x6e ? EVP_PKEY_X25519 : EVP_PKEY_ED25519;
+    unsigned char prefix[sizeof(private_prefix)];
+    size_t size = prefix_25519(prefix, type, public_only);
+    if (memcmp(der, prefix, size)) return NULL;
+    const struct variant *v = by_id(type);
+    return public_only ? key_25519(v, NULL, der + size) : key_25519(v, der + size, NULL);
 }
 
-EVP_PKEY *compat_ed25519_spki(const unsigned char *der, size_t length) {
-    if (length != sizeof(ed_public_prefix) + 32 || memcmp(der, ed_public_prefix, sizeof(ed_public_prefix)))
-        return NULL;
-    return ed25519_key(NULL, der + sizeof(ed_public_prefix));
-}
-
-int compat_ed25519_encode(const EVP_PKEY *key, unsigned char *der, int public_only) {
+int compat_25519_encode(const EVP_PKEY *key, unsigned char *der, int public_only) {
     if (!public_only) {
         memcpy(der, key->der, key->der_length);
         return (int)key->der_length;
     }
     const struct variant *v = by_id(key->type);
-    memcpy(der, ed_public_prefix, sizeof(ed_public_prefix));
-    memcpy(der + sizeof(ed_public_prefix), public_key(v, key), v->public_size);
-    return (int)(sizeof(ed_public_prefix) + v->public_size);
+    size_t size = prefix_25519(der, key->type, 1);
+    memcpy(der + size, public_key(v, key), v->public_size);
+    return (int)(size + v->public_size);
 }
 
-static EVP_PKEY *raw_ed25519(int type, const unsigned char *data, size_t length, int private_key) {
-    if (type != EVP_PKEY_ED25519 || !data || length != 32) {
+static EVP_PKEY *raw_25519(int type, const unsigned char *data, size_t length, int private_key) {
+    if (!is_25519(type) || !data || length != 32) {
         compat_error(BAD_KEY);
         return NULL;
     }
-    return private_key ? ed25519_key(data, NULL) : ed25519_key(NULL, data);
+    const struct variant *v = by_id(type);
+    return private_key ? key_25519(v, data, NULL) : key_25519(v, NULL, data);
 }
 
 EVP_PKEY *EVP_PKEY_new_raw_private_key(int type, ENGINE *engine, const unsigned char *data, size_t length) {
@@ -559,7 +585,7 @@ EVP_PKEY *EVP_PKEY_new_raw_private_key(int type, ENGINE *engine, const unsigned 
         compat_error(BAD_ARGUMENT);
         return NULL;
     }
-    return raw_ed25519(type, data, length, 1);
+    return raw_25519(type, data, length, 1);
 }
 
 EVP_PKEY *EVP_PKEY_new_raw_public_key(int type, ENGINE *engine, const unsigned char *data, size_t length) {
@@ -567,39 +593,42 @@ EVP_PKEY *EVP_PKEY_new_raw_public_key(int type, ENGINE *engine, const unsigned c
         compat_error(BAD_ARGUMENT);
         return NULL;
     }
-    return raw_ed25519(type, data, length, 0);
+    return raw_25519(type, data, length, 0);
 }
 
-static EVP_PKEY *raw_ed25519_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
+static EVP_PKEY *raw_25519_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
                                 const unsigned char *data, size_t length, int private_key) {
-    if (libctx || (propq && *propq) || !compat_same_name(name, "ED25519")) {
+    if (libctx || (propq && *propq)) {
         compat_error(BAD_ARGUMENT);
         return NULL;
     }
-    return raw_ed25519(EVP_PKEY_ED25519, data, length, private_key);
+    if (compat_same_name(name, "ED25519")) return raw_25519(EVP_PKEY_ED25519, data, length, private_key);
+    if (compat_same_name(name, "X25519")) return raw_25519(EVP_PKEY_X25519, data, length, private_key);
+    compat_error(BAD_ARGUMENT);
+    return NULL;
 }
 
 EVP_PKEY *EVP_PKEY_new_raw_private_key_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
                                            const unsigned char *data, size_t length) {
-    return raw_ed25519_ex(libctx, name, propq, data, length, 1);
+    return raw_25519_ex(libctx, name, propq, data, length, 1);
 }
 
 EVP_PKEY *EVP_PKEY_new_raw_public_key_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
                                           const unsigned char *data, size_t length) {
-    return raw_ed25519_ex(libctx, name, propq, data, length, 0);
+    return raw_25519_ex(libctx, name, propq, data, length, 0);
 }
 
-static int get_raw_ed25519(const EVP_PKEY *key, unsigned char *data, size_t *length, const char *param) {
-    if (!key || key->type != EVP_PKEY_ED25519 || !length) return compat_error(BAD_KEY);
+static int get_raw_25519(const EVP_PKEY *key, unsigned char *data, size_t *length, const char *param) {
+    if (!key || !is_25519(key->type) || !length) return compat_error(BAD_KEY);
     return EVP_PKEY_get_octet_string_param(key, param, data, data ? *length : 0, length);
 }
 
 int EVP_PKEY_get_raw_public_key(const EVP_PKEY *key, unsigned char *data, size_t *length) {
-    return get_raw_ed25519(key, data, length, OSSL_PKEY_PARAM_PUB_KEY);
+    return get_raw_25519(key, data, length, OSSL_PKEY_PARAM_PUB_KEY);
 }
 
 int EVP_PKEY_get_raw_private_key(const EVP_PKEY *key, unsigned char *data, size_t *length) {
-    return get_raw_ed25519(key, data, length, OSSL_PKEY_PARAM_PRIV_KEY);
+    return get_raw_25519(key, data, length, OSSL_PKEY_PARAM_PRIV_KEY);
 }
 
 static EVP_PKEY *generate(const struct variant *v, const unsigned char *seed) {
@@ -655,8 +684,8 @@ EVP_PKEY *compat_mldsa_key(int type, const unsigned char *seed) {
 int EVP_PKEY_generate(EVP_PKEY_CTX *ctx, EVP_PKEY **key) {
     if (!ctx || !key || ctx->operation != KEYGEN) return compat_error(BAD_ARGUMENT);
     EVP_PKEY *next;
-    if (ctx->variant->family == ED25519_KEY) {
-        next = ed25519_generate();
+    if (is_25519(ctx->variant->id)) {
+        next = generate_25519(ctx->variant);
     } else if (ctx->variant->family == EC_KEY) {
         if (!ctx->ec_size) return compat_error(BAD_ARGUMENT);
         next = compat_ec_generate(ctx->ec_size);
@@ -711,15 +740,15 @@ int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PAR
             if (priv || p->data_size != v->private_size) return compat_error(BAD_KEY);
             priv = p->data;
         } else if (!strcmp(p->key, OSSL_PKEY_PARAM_ML_DSA_SEED)) {
-            if (v->family == SLH_DSA || v->family == ED25519_KEY || seed || p->data_size != v->seed_size) return compat_error(BAD_KEY);
+            if (v->family == SLH_DSA || is_25519(v->id) || seed || p->data_size != v->seed_size) return compat_error(BAD_KEY);
             seed = p->data;
         } else return compat_error(BAD_ARGUMENT);
     }
     int public_only = selection == EVP_PKEY_PUBLIC_KEY;
     if (public_only ? (!pub || priv || seed) : (!priv && !seed)) return compat_error(BAD_KEY);
     EVP_PKEY *next;
-    if (v->family == ED25519_KEY) {
-        next = ed25519_key(priv, pub);
+    if (is_25519(v->id)) {
+        next = key_25519(v, priv, pub);
     } else if (seed) {
         next = generate(v, seed);
     } else {
@@ -763,7 +792,7 @@ int EVP_PKEY_get_octet_string_param(const EVP_PKEY *key, const char *name,
             value = public_key(v, key);
             size = v->public_size;
         }
-    } else if (v->family == EC_KEY || (v->family == ED25519_KEY && !key->der)) {
+    } else if (v->family == EC_KEY || (is_25519(v->id) && !key->der)) {
         return compat_error(BAD_KEY);
     } else if (!strcmp(name, OSSL_PKEY_PARAM_PRIV_KEY) && key->length >= v->private_size) {
         value = key->data;
@@ -831,7 +860,8 @@ struct evp_signature_st {
 EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *propq) {
     if (!libctx && (!propq || !*propq)) {
         for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
-            if (variants[i].family != ML_KEM && variants[i].family != RSA_KEY && variants[i].family != EC_KEY && compat_same_name(name, variants[i].name)) {
+            if (variants[i].family != ML_KEM && variants[i].family != RSA_KEY && variants[i].family != EC_KEY &&
+                variants[i].family != X25519_KEY && compat_same_name(name, variants[i].name)) {
                 EVP_SIGNATURE *sig = malloc(sizeof(*sig));
                 if (sig) sig->variant = &variants[i];
                 else compat_error(NO_MEMORY);
@@ -846,7 +876,8 @@ EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const
 void EVP_SIGNATURE_free(EVP_SIGNATURE *sig) { free(sig); }
 
 static int signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARAM params[], enum operation op) {
-    if (!ctx || !ctx->key || ctx->variant->family == ML_KEM || (sig && sig->variant != ctx->variant) ||
+    if (!ctx || !ctx->key || ctx->variant->family == ML_KEM || ctx->variant->family == X25519_KEY ||
+        (sig && sig->variant != ctx->variant) ||
         (op == SIGN && (ctx->key->length < ctx->variant->private_size ||
                         (ctx->variant->family == ED25519_KEY && !ctx->key->der) ||
                         ((ctx->variant->family == RSA_KEY || ctx->variant->family == EC_KEY) && !ctx->key->der))))

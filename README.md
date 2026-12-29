@@ -68,7 +68,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, standalone ML-KEM, ML-DSA and SLH-DSA |
+| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -108,6 +108,21 @@ on `X509_STORE_CTX_get0_param`, then call `X509_verify_cert` once per
 initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
+
+### X25519 key generation and agreement
+
+Include `<openssl/evp.h>`. Generate a key with `EVP_PKEY_Q_keygen(NULL, NULL, "X25519")`
+or use `EVP_PKEY_CTX_new_from_name` with `"X25519"`, `EVP_PKEY_keygen_init` and
+`EVP_PKEY_generate`. Both raw keys are 32 bytes. Use `EVP_PKEY_new_raw_private_key_ex`
+and `EVP_PKEY_new_raw_public_key_ex` to import them and `EVP_PKEY_get_raw_private_key`
+and `EVP_PKEY_get_raw_public_key` to export them. The DER helpers support PKCS#8
+private keys and SubjectPublicKeyInfo public keys.
+
+Create an `EVP_PKEY_CTX` with the local private key and call `EVP_PKEY_derive_init`
+then `EVP_PKEY_derive_set_peer` with the peer's X25519 public key. Call
+`EVP_PKEY_derive(ctx, NULL, &length)` to query the required 32 bytes, then call
+it with a buffer of that size. An all-zero result fails without writing a secret.
+Use the raw shared secret as input to a key derivation function such as HKDF.
 
 ### Ed25519 key generation and signatures
 

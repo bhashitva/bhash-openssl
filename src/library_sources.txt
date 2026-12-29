@@ -88,6 +88,7 @@ src/evp_mldsa.bhash
 src/evp_rsa.bhash
 src/evp_ec.bhash
 src/evp_ed25519.bhash
+src/evp_x25519.bhash
 src/slh_dsa.bhash
 src/tls_mldsa.bhash
 src/tls_hybrid.bhash

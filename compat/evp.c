@@ -209,7 +209,7 @@ EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
     }
     if (type >= 4) return compat_mldsa_key(types[type], (const unsigned char *)bhash_compat_mldsa_seed((uintptr_t)der, length));
     if (type == 2) return compat_ec_private(der, length);
-    if (type == 3) return compat_ed25519_private(der, length);
+    if (type == 3) return compat_25519_decode(der, length, 0);
     EVP_PKEY *key = calloc(1, sizeof(*key) + length);
     if (!key) {
         compat_error(NO_MEMORY);
