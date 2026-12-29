@@ -34,8 +34,8 @@ dsa=$PWD/build/evp-mldsa
 dsa_reference=$PWD/build/evp-mldsa-reference
 slh=$PWD/build/evp-slh_dsa
 slh_reference=$PWD/build/evp-slh_dsa-reference
-gcm=$PWD/build/evp-aes_gcm
-gcm_reference=$PWD/build/evp-aes_gcm-reference
+gcm=$PWD/build/evp-aead
+gcm_reference=$PWD/build/evp-aead-reference
 gcm_fixture=$PWD/tests/enc_gcm.b64
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
@@ -337,6 +337,11 @@ trap 'rm -rf -- "$stage"' EXIT
     cmp bhash.gcm openssl.gcm
     timeout 20 "$gcm" decrypt openssl.gcm
     timeout 20 "$gcm_reference" decrypt bhash.gcm
+    timeout 20 "$gcm" encrypt bhash.chacha chacha
+    timeout 20 "$gcm_reference" encrypt openssl.chacha chacha
+    cmp bhash.chacha openssl.chacha
+    timeout 20 "$gcm" decrypt openssl.chacha chacha
+    timeout 20 "$gcm_reference" decrypt bhash.chacha chacha
     timeout 120 "$slh" generate bhash
     timeout 120 "$slh_reference" generate openssl
     timeout 120 "$slh" verify openssl bhash

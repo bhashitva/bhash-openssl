@@ -73,6 +73,10 @@ void bhash_compat_gcm_init(uintptr_t work, uintptr_t key, int64_t key_length, ui
 void bhash_compat_gcm_pad(uintptr_t work, int64_t length);
 void bhash_compat_gcm_update(uintptr_t work, uintptr_t out, uintptr_t in, int64_t length, int64_t previous, int64_t decrypt);
 int64_t bhash_compat_gcm_final(uintptr_t work, int64_t length, int64_t aad_length, uintptr_t tag, int64_t tag_length);
+void bhash_compat_chacha_init(uintptr_t work, uintptr_t key, uintptr_t iv);
+void bhash_compat_chacha_pad(uintptr_t work, int64_t length);
+void bhash_compat_chacha_update(uintptr_t work, uintptr_t out, uintptr_t in, int64_t length, int64_t previous, int64_t decrypt);
+int64_t bhash_compat_chacha_final(uintptr_t work, int64_t length, int64_t aad_length, uintptr_t tag, int64_t tag_length);
 
 enum compat_error {
     BAD_ARGUMENT = 1, NO_MEMORY, BAD_BIO, BAD_CERT, BAD_KEY, BAD_TRUST,
