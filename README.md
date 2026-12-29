@@ -87,11 +87,47 @@ initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
 
+### HKDF and PBKDF2 with EVP_KDF
+
+Include `<openssl/kdf.h>` and `<openssl/core_names.h>`. Fetch `HKDF` or
+`PBKDF2` with `EVP_KDF_fetch` using the default library context and an empty
+property query. Supply parameters at derivation time or set them on the
+context first. The context copies the inputs. Use `EVP_KDF_CTX_dup` to
+branch from a configuration and `EVP_KDF_CTX_reset` to clear it.
+
+```c
+EVP_KDF *kdf = EVP_KDF_fetch(NULL, "HKDF", NULL);
+EVP_KDF_CTX *ctx = kdf ? EVP_KDF_CTX_new(kdf) : NULL;
+EVP_KDF_free(kdf);
+OSSL_PARAM params[] = {
+    OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_DIGEST, "SHA256", 0),
+    OSSL_PARAM_octet_string(OSSL_KDF_PARAM_KEY, key, keylen),
+    OSSL_PARAM_octet_string(OSSL_KDF_PARAM_SALT, salt, saltlen),
+    OSSL_PARAM_octet_string(OSSL_KDF_PARAM_INFO, info, infolen),
+    OSSL_PARAM_END
+};
+int ok = ctx && EVP_KDF_derive(ctx, output, output_length, params);
+EVP_KDF_CTX_free(ctx);
+```
+
+HKDF defaults to extract-and-expand. Set `OSSL_KDF_PARAM_MODE` with the
+integer mode or its name to use `EXTRACT_ONLY` or `EXPAND_ONLY`. Extract
+requires exactly the digest size, available from `EVP_KDF_CTX_get_kdf_size`.
+Expand accepts up to 255 digest blocks. Repeated `info` entries in one
+parameter array are concatenated in order, up to 32 KiB.
+
+For PBKDF2 pass `OSSL_KDF_PARAM_PASSWORD` and `OSSL_KDF_PARAM_SALT` as
+octet strings. Both algorithms support SHA1, SHA256, SHA384 and SHA512.
+PBKDF2 defaults to SHA1 and 2,048 iterations for compatibility. Set
+`OSSL_KDF_PARAM_ITER` explicitly for new applications. Setting
+`OSSL_KDF_PARAM_PKCS5` to zero enforces minimums of 1,000 iterations,
+16 salt bytes and 14 output bytes. See the [shared tests](tests/evp_kdf.c).
+
 ### HMAC with EVP_MAC
 
 Fetch `HMAC` with `EVP_MAC_fetch(NULL, "HMAC", NULL)` and create an
 `EVP_MAC_CTX` with `EVP_MAC_CTX_new`. Supply `OSSL_MAC_PARAM_DIGEST` as
-a UTF-8 string naming SHA256, SHA384 or SHA512. The built-in implementation
+a UTF-8 string naming SHA1, SHA256, SHA384 or SHA512. The built-in implementation
 uses the default library context and an empty property query.
 
 ```c

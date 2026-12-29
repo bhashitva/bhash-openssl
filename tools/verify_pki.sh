@@ -34,6 +34,8 @@ dsa=$PWD/build/evp-mldsa
 dsa_reference=$PWD/build/evp-mldsa-reference
 slh=$PWD/build/evp-slh_dsa
 slh_reference=$PWD/build/evp-slh_dsa-reference
+kdf=$PWD/build/evp-kdf
+kdf_reference=$PWD/build/evp-kdf-reference
 hmac=$PWD/build/evp-hmac
 hmac_reference=$PWD/build/evp-hmac-reference
 cbc=$PWD/build/evp-cbc
@@ -336,6 +338,9 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$dsa_reference" generate openssl
     timeout 20 "$dsa" verify openssl
     timeout 20 "$dsa_reference" verify bhash
+    timeout 20 "$kdf" bhash.kdf
+    timeout 20 "$kdf_reference" openssl.kdf
+    cmp bhash.kdf openssl.kdf
     timeout 20 "$hmac" bhash.hmac
     timeout 20 "$hmac_reference" openssl.hmac
     cmp bhash.hmac openssl.hmac

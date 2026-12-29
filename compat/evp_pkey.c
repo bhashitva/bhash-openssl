@@ -53,6 +53,10 @@ OSSL_PARAM OSSL_PARAM_construct_size_t(const char *key, size_t *data) {
     return (OSSL_PARAM)OSSL_PARAM_size_t(key, data);
 }
 
+OSSL_PARAM OSSL_PARAM_construct_uint64(const char *key, uint64_t *data) {
+    return (OSSL_PARAM)OSSL_PARAM_uint64(key, data);
+}
+
 OSSL_PARAM OSSL_PARAM_construct_uint(const char *key, unsigned int *data) {
     return (OSSL_PARAM)OSSL_PARAM_uint(key, data);
 }

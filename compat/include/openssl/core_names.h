@@ -1,6 +1,18 @@
 #ifndef BHASH_OPENSSL_CORE_NAMES_H
 #define BHASH_OPENSSL_CORE_NAMES_H
 
+#define OSSL_KDF_NAME_HKDF "HKDF"
+#define OSSL_KDF_NAME_PBKDF2 "PBKDF2"
+#define OSSL_KDF_PARAM_DIGEST "digest"
+#define OSSL_KDF_PARAM_PROPERTIES "properties"
+#define OSSL_KDF_PARAM_KEY "key"
+#define OSSL_KDF_PARAM_SALT "salt"
+#define OSSL_KDF_PARAM_INFO "info"
+#define OSSL_KDF_PARAM_MODE "mode"
+#define OSSL_KDF_PARAM_PASSWORD "pass"
+#define OSSL_KDF_PARAM_ITER "iter"
+#define OSSL_KDF_PARAM_PKCS5 "pkcs5"
+#define OSSL_KDF_PARAM_SIZE "size"
 #define OSSL_MAC_PARAM_DIGEST "digest"
 #define OSSL_MAC_PARAM_KEY "key"
 #define OSSL_MAC_PARAM_PROPERTIES "properties"
