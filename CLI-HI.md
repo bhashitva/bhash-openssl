@@ -67,12 +67,21 @@ bhash-openssl rand -out secret.bin 1K
 bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem
 bhash-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.pem
 bhash-openssl genpkey -algorithm ED25519 -out ed.pem
+bhash-openssl genpkey -algorithm ML-KEM-768 -out kem.pem
 bhash-openssl genrsa -out ca.key 2048
 ```
 
 RSA में 2048 बिट और सार्वजनिक घातांक 65537 हैं। EC के लिए `P-256`, `prime256v1` और `secp256r1` एक ही वक्र के नाम हैं। Ed25519 को अतिरिक्त विकल्प नहीं चाहिए। `genrsa` पुराने RSA कार्यप्रवाह के लिए उपयोगी है। निजी कुंजियाँ बिना पासवर्ड के लिखी जाती हैं। `genpkey` में `-outform DER` बाइनरी फ़ाइल देता है। निजी कुंजी की फ़ाइल किसी दूसरे व्यक्ति को न भेजें।
 
 ### pkey
+
+ML-KEM के लिए `ML-KEM-512`, `ML-KEM-768` या `ML-KEM-1024` चुनें। इन विकल्पों के साथ `-pkeyopt` की आवश्यकता नहीं है। `pkey` बिना पासवर्ड वाली PKCS#8 निजी कुंजी में बीज, विस्तारित कुंजी या दोनों पढ़ता है। दोनों मिलने पर यह जाँचता है कि बीज से वही विस्तारित कुंजी बनती है। बीज उपलब्ध होने पर आउटपुट में दोनों शामिल होते हैं। सार्वजनिक कुंजी SubjectPublicKeyInfo प्रारूप में मिलती है।
+
+```text
+bhash-openssl pkey -in kem.pem -check -noout
+bhash-openssl pkey -in kem.pem -pubout -outform DER -out kem-public.der
+bhash-openssl pkey -pubin -inform DER -in kem-public.der -pubcheck -text_pub -noout
+```
 
 ```text
 bhash-openssl pkey -in rsa.pem -check -noout

@@ -60,6 +60,7 @@ gcm=$PWD/build/evp-aead
 gcm_reference=$PWD/build/evp-aead-reference
 gcm_fixture=$PWD/tests/enc_gcm.b64
 cli_groups=$PWD/tools/verify_cli_groups.py
+cli_mlkem=$PWD/tools/verify_cli_mlkem.py
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 (
@@ -107,6 +108,8 @@ trap 'rm -rf -- "$stage"' EXIT
     if "$pki" rand -out invalid-rand; then exit 1; fi
     test ! -e invalid-rand
     echo 'Linux rand passed OpenSSL Base64 and hex key interoperability, size and output protection checks'
+
+    python3 "$cli_mlkem" "$pki" "$reference"
 
     # Verify each private key with OpenSSL and compare the public DER byte for byte.
     for algorithm in RSA EC ED25519; do
