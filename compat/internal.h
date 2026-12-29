@@ -82,12 +82,21 @@ int64_t bhash_compat_chacha_final(uintptr_t work, int64_t length, int64_t aad_le
 
 enum compat_error {
     BAD_ARGUMENT = 1, NO_MEMORY, BAD_BIO, BAD_CERT, BAD_KEY, BAD_TRUST,
-    BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD, BAD_REVOCATION, BAD_CIPHER
+    BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD, BAD_REVOCATION, BAD_CIPHER, BAD_MAC
 };
 
 int compat_error_at(enum compat_error code, const char *file, int line, const char *function);
 #define compat_error(code) compat_error_at((code), __FILE__, __LINE__, __func__)
 void compat_clear(void *ptr, size_t length);
+int compat_same_name(const char *a, const char *b);
+
+struct evp_md_ctx_st {
+    const EVP_MD *md;
+    EVP_PKEY_CTX *pctx;
+    uint64_t work[208];
+    unsigned char tail[128];
+    size_t used, total;
+};
 int64_t bhash_compat_quic_match_id(bhash_quic conn, uintptr_t id);
 int64_t bhash_compat_quic_timer(bhash_quic conn, uintptr_t now);
 int64_t bhash_compat_quic_queued(bhash_quic conn);

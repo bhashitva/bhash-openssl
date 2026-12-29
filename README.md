@@ -87,6 +87,45 @@ initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
 
+### HMAC with EVP_MAC
+
+Fetch `HMAC` with `EVP_MAC_fetch(NULL, "HMAC", NULL)` and create an
+`EVP_MAC_CTX` with `EVP_MAC_CTX_new`. Supply `OSSL_MAC_PARAM_DIGEST` as
+a UTF-8 string naming SHA256, SHA384 or SHA512. The built-in implementation
+uses the default library context and an empty property query.
+
+```c
+#include <openssl/evp.h>
+#include <openssl/core_names.h>
+
+int authenticate(const unsigned char *key, size_t keylen,
+                 const unsigned char *message, size_t length,
+                 unsigned char tag[32]) {
+    EVP_MAC *mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+    if (!mac) return 0;
+    EVP_MAC_CTX *ctx = EVP_MAC_CTX_new(mac);
+    EVP_MAC_free(mac);
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_utf8_string(OSSL_MAC_PARAM_DIGEST, "SHA256", 0),
+        OSSL_PARAM_END
+    };
+    size_t written = 0;
+    int ok = ctx && EVP_MAC_init(ctx, key, keylen, params)
+             && EVP_MAC_update(ctx, message, length)
+             && EVP_MAC_final(ctx, tag, &written, 32) && written == 32;
+    EVP_MAC_CTX_free(ctx);
+    return ok;
+}
+```
+
+Use `EVP_MAC_CTX_dup` to branch from a shared message prefix.
+`EVP_MAC_final(ctx, NULL, &size, 0)` reports the required output length
+without consuming the message. Reinitialize with a NULL key and zero length
+to reuse the same key and digest. To supply an empty key, pass a non-NULL
+pointer with zero length. A digest change requires a new key. For a single
+message, use `EVP_Q_mac` and free any allocated result with `OPENSSL_free`.
+See the [OpenSSL interoperability fixture](tests/evp_hmac.c).
+
 ### AES-CBC with EVP
 
 Select `EVP_aes_128_cbc()`, `EVP_aes_192_cbc()` or `EVP_aes_256_cbc()`

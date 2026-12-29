@@ -1,5 +1,17 @@
 #include "internal.h"
 
+int compat_same_name(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        char c = *a++;
+        char d = *b++;
+        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        if (d >= 'a' && d <= 'z') d -= 'a' - 'A';
+        if (c != d) return 0;
+    }
+    return *a == *b;
+}
+
 struct evp_md_st { int size, block; };
 static const EVP_MD sha256 = {32, 64}, sha384 = {48, 128}, sha512 = {64, 128};
 
@@ -8,14 +20,6 @@ const EVP_MD *EVP_sha384(void) { return &sha384; }
 const EVP_MD *EVP_sha512(void) { return &sha512; }
 int EVP_MD_get_size(const EVP_MD *md) { return md ? md->size : -1; }
 int EVP_MD_get_block_size(const EVP_MD *md) { return md ? md->block : -1; }
-
-struct evp_md_ctx_st {
-    const EVP_MD *md;
-    EVP_PKEY_CTX *pctx;
-    uint64_t work[208];
-    unsigned char tail[128];
-    size_t used, total;
-};
 
 EVP_MD_CTX *EVP_MD_CTX_new(void) {
     EVP_MD_CTX *ctx = calloc(1, sizeof(*ctx));
