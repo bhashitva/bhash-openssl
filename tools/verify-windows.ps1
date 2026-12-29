@@ -151,7 +151,7 @@ $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIP
     'EVP_PKEY_sign_init','EVP_PKEY_verify_init','EVP_DigestSignUpdate','EVP_DigestVerifyUpdate',
     'EVP_DigestSignFinal','EVP_DigestVerifyFinal','EVP_DigestSignInit_ex','EVP_sha384','EVP_sha512',
     'EVP_Digest','i2d_PrivateKey','i2d_PUBKEY','d2i_AutoPrivateKey','d2i_PUBKEY',
-    'RAND_bytes','RAND_priv_bytes','ERR_peek_error',
+    'RAND_bytes','RAND_priv_bytes','ERR_peek_error','ERR_get_error','ERR_error_string',
     'EVP_KDF_fetch','EVP_KDF_is_a','EVP_KDF_get0_name','EVP_KDF_free','EVP_KDF_CTX_new','EVP_KDF_CTX_free',
     'EVP_KDF_CTX_kdf','EVP_KDF_CTX_dup','EVP_KDF_CTX_reset','EVP_KDF_CTX_get_params','EVP_KDF_CTX_set_params',
     'EVP_KDF_CTX_get_kdf_size','EVP_KDF_derive','OSSL_PARAM_construct_uint64',

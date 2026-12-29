@@ -10,6 +10,8 @@
 
 #define CHECK(test) do { if (!(test)) { \
     fprintf(stderr, "RSA EVP line %d: %s\n", __LINE__, #test); \
+    unsigned long error; \
+    while ((error = ERR_get_error()) != 0) fprintf(stderr, "RSA EVP %s\n", ERR_error_string(error, NULL)); \
     exit(EXIT_FAILURE); \
 } } while (0)
 
@@ -95,8 +97,8 @@ static void pss(const char *peer, EVP_PKEY *key, int sign) {
     char mode[] = "pss", mgf[] = "SHA256";
     int salt = 32;
     OSSL_PARAM params[] = {
-        OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PAD_MODE, mode, 0),
-        OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_MGF1_DIGEST, mgf, 0),
+        OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_PAD_MODE, mode, 0),
+        OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_MGF1_DIGEST, mgf, 0),
         OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_PSS_SALTLEN, &salt),
         OSSL_PARAM_END
     };
@@ -120,8 +122,9 @@ static void pss(const char *peer, EVP_PKEY *key, int sign) {
         sig[0] ^= 1;
         CHECK(EVP_DigestVerifyFinal(ctx, sig, 256) == 0);
         sig[0] ^= 1;
-        CHECK(EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, salt + 1) == 1);
-        CHECK(EVP_DigestVerifyFinal(ctx, sig, 256) == 0);
+        salt++;
+        CHECK(EVP_DigestVerifyInit_ex(ctx, NULL, "SHA384", NULL, NULL, key, params) == 1);
+        CHECK(EVP_DigestVerify(ctx, sig, 256, message, sizeof(message)) == 0);
     }
     EVP_MD_CTX_free(ctx);
 }
