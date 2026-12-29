@@ -81,6 +81,8 @@ int EVP_EncryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl);
 int EVP_DecryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl);
 
 #define EVP_MAX_MD_SIZE 64
+#define EVP_MD_FLAG_XOF 0x0002
+#define EVP_MD_CTRL_XOF_LEN 0x3
 #define EVP_PKEY_RSA 6
 #define EVP_PKEY_EC 408
 #define EVP_PKEY_X25519 1034
@@ -141,6 +143,8 @@ const EVP_MD *EVP_sha3_224(void);
 const EVP_MD *EVP_sha3_256(void);
 const EVP_MD *EVP_sha3_384(void);
 const EVP_MD *EVP_sha3_512(void);
+const EVP_MD *EVP_shake128(void);
+const EVP_MD *EVP_shake256(void);
 const EVP_MD *EVP_get_digestbyname(const char *name);
 EVP_MD *EVP_MD_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *properties);
 int EVP_MD_up_ref(EVP_MD *md);
@@ -151,6 +155,13 @@ int EVP_MD_get_type(const EVP_MD *md);
 #define EVP_MD_type EVP_MD_get_type
 #define EVP_MD_nid EVP_MD_get_type
 #define EVP_MD_name EVP_MD_get0_name
+int EVP_MD_xof(const EVP_MD *md);
+unsigned long EVP_MD_get_flags(const EVP_MD *md);
+#define EVP_MD_flags EVP_MD_get_flags
+int EVP_MD_get_params(const EVP_MD *md, OSSL_PARAM params[]);
+const OSSL_PARAM *EVP_MD_gettable_params(const EVP_MD *md);
+const OSSL_PARAM *EVP_MD_gettable_ctx_params(const EVP_MD *md);
+const OSSL_PARAM *EVP_MD_settable_ctx_params(const EVP_MD *md);
 int EVP_MD_get_size(const EVP_MD *md);
 int EVP_MD_get_block_size(const EVP_MD *md);
 #define EVP_MD_size EVP_MD_get_size
@@ -165,6 +176,11 @@ const EVP_MD *EVP_MD_CTX_get0_md(const EVP_MD_CTX *ctx);
 EVP_MD *EVP_MD_CTX_get1_md(EVP_MD_CTX *ctx);
 #define EVP_MD_CTX_md EVP_MD_CTX_get0_md
 int EVP_MD_CTX_get_size_ex(const EVP_MD_CTX *ctx);
+int EVP_MD_CTX_set_params(EVP_MD_CTX *ctx, const OSSL_PARAM params[]);
+int EVP_MD_CTX_get_params(EVP_MD_CTX *ctx, OSSL_PARAM params[]);
+const OSSL_PARAM *EVP_MD_CTX_settable_params(EVP_MD_CTX *ctx);
+const OSSL_PARAM *EVP_MD_CTX_gettable_params(EVP_MD_CTX *ctx);
+int EVP_MD_CTX_ctrl(EVP_MD_CTX *ctx, int cmd, int p1, void *p2);
 #define EVP_MD_CTX_get0_name(ctx) EVP_MD_get0_name(EVP_MD_CTX_get0_md(ctx))
 #define EVP_MD_CTX_get_size(ctx) EVP_MD_CTX_get_size_ex(ctx)
 #define EVP_MD_CTX_get_block_size(ctx) EVP_MD_get_block_size(EVP_MD_CTX_get0_md(ctx))
@@ -176,6 +192,8 @@ int EVP_DigestInit(EVP_MD_CTX *ctx, const EVP_MD *md);
 int EVP_DigestInit_ex2(EVP_MD_CTX *ctx, const EVP_MD *md, const OSSL_PARAM params[]);
 int EVP_DigestInit_ex(EVP_MD_CTX *ctx, const EVP_MD *md, ENGINE *engine);
 int EVP_DigestUpdate(EVP_MD_CTX *ctx, const void *data, size_t length);
+int EVP_DigestFinalXOF(EVP_MD_CTX *ctx, unsigned char *out, size_t length);
+int EVP_DigestSqueeze(EVP_MD_CTX *ctx, unsigned char *out, size_t length);
 int EVP_DigestFinal(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size);
 int EVP_DigestFinal_ex(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size);
 int EVP_Q_digest(OSSL_LIB_CTX *libctx, const char *name, const char *properties, const void *data,

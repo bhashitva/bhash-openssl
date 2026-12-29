@@ -36,6 +36,8 @@ slh=$PWD/build/evp-slh_dsa
 slh_reference=$PWD/build/evp-slh_dsa-reference
 x_evp=$PWD/build/evp-x25519
 x_reference=$PWD/build/evp-x25519-reference
+shake_evp=$PWD/build/evp-shake
+shake_reference=$PWD/build/evp-shake-reference
 sha3_evp=$PWD/build/evp-sha3
 sha3_reference=$PWD/build/evp-sha3-reference
 pkcs8_evp=$PWD/build/evp-pkcs8
@@ -352,6 +354,10 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$dsa_reference" generate openssl
     timeout 20 "$dsa" verify openssl
     timeout 20 "$dsa_reference" verify bhash
+    timeout 30 "$shake_evp" generate bhash.shake
+    timeout 30 "$shake_reference" generate openssl.shake
+    timeout 30 "$shake_evp" verify openssl.shake
+    timeout 30 "$shake_reference" verify bhash.shake
     timeout 30 "$sha3_evp" generate bhash.sha3
     timeout 30 "$sha3_reference" generate openssl.sha3
     timeout 30 "$sha3_evp" verify openssl.sha3

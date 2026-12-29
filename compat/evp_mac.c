@@ -102,7 +102,7 @@ int EVP_MAC_CTX_get_params(EVP_MAC_CTX *ctx, OSSL_PARAM params[]) {
 }
 
 int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char *key, size_t keylen) {
-    if (!md || !key || keylen > INT_MAX) return compat_error(BAD_MAC);
+    if (!md || EVP_MD_xof(md) || !key || keylen > INT_MAX) return compat_error(BAD_MAC);
     unsigned char block[MAX_DIGEST_BLOCK] = {0};
     size_t size = (size_t)EVP_MD_get_block_size(md);
     if (keylen > size) {
@@ -140,7 +140,7 @@ static int configure(EVP_MAC_CTX *ctx, const unsigned char *key, size_t keylen, 
             memcpy(name, p->data, length);
             name[length] = 0;
             md = compat_digest_by_name(name);
-            if (!md) return compat_error(BAD_MAC);
+            if (!md || EVP_MD_xof(md)) return compat_error(BAD_MAC);
         } else if (!strcmp(p->key, OSSL_MAC_PARAM_KEY)) {
             if (p->data_type != OSSL_PARAM_OCTET_STRING || !p->data) return compat_error(BAD_MAC);
             if (!key) {
