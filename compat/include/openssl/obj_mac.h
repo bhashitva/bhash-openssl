@@ -10,6 +10,8 @@
 #define NID_sha3_256 1097
 #define NID_sha3_384 1098
 #define NID_sha3_512 1099
+#define NID_shake128 1100
+#define NID_shake256 1101
 #define NID_X9_62_prime256v1 415
 #define NID_secp384r1 715
 

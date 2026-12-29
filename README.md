@@ -68,7 +68,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates, public keys and PKCS#8 private keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384, SHA-512 and SHA-3 digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
+| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384, SHA-512, SHA-3 and SHAKE digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -125,6 +125,25 @@ or `EVP_sha3_512()` with `EVP_Digest` or the streaming `EVP_DigestInit_ex`,
 
 Use the default library context and empty properties. Release fetched digests
 with `EVP_MD_free`. The same digest names work with HMAC, HKDF and PBKDF2.
+
+### SHAKE variable-length output
+
+Use `EVP_shake128()` or `EVP_shake256()` with `EVP_DigestInit_ex` and
+`EVP_DigestUpdate`. For name lookup, use `SHAKE128` or `SHAKE-128` and
+`SHAKE256` or `SHAKE-256`. The respective block sizes are 168 and 136 bytes.
+Both algorithms require an explicit output length.
+
+Call `EVP_DigestFinalXOF(ctx, out, length)` once to obtain the requested number
+of bytes. For incremental output, call `EVP_DigestSqueeze` repeatedly. Each call
+continues from the previous byte. A copied context retains its current position.
+Reinitialize the context before hashing a new message.
+
+For `EVP_DigestFinal_ex` or `EVP_DigestFinal`, set a positive output length with
+`OSSL_DIGEST_PARAM_XOFLEN` or its `size` alias in `EVP_DigestInit_ex2` or
+`EVP_MD_CTX_set_params`. The `EVP_MD_CTRL_XOF_LEN` control also accepts a byte
+count. Include `<openssl/core_names.h>` for the parameter names. Use at least
+32 bytes for SHAKE128 or 64 bytes for SHAKE256 to reach each algorithm's
+maximum security strength. [OpenSSL SHAKE](https://docs.openssl.org/3.5/man7/EVP_MD-SHAKE/)
 
 ### PEM public keys and encrypted PKCS#8
 

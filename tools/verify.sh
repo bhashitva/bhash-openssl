@@ -35,7 +35,7 @@ cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/tls13_control
 cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" -Iinclude \
     tests/tls13_controls.c tests/openssl_compat_tcp.c build/libbhashopenssl.a \
     "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o build/tls13-controls-reference
-for algorithm in mlkem mldsa slh_dsa aead cbc hmac kdf rand rsa ec ed25519 x25519 pkcs8 sha3; do
+for algorithm in mlkem mldsa slh_dsa aead cbc hmac kdf rand rsa ec ed25519 x25519 pkcs8 sha3 shake; do
     cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude "tests/evp_$algorithm.c" \
         build/libbhashopenssl_compat.a -o "build/evp-$algorithm"
     cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" "tests/evp_$algorithm.c" \

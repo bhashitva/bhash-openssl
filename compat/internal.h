@@ -83,6 +83,8 @@ int64_t bhash_compat_staple(bhash_tls13 tls, uintptr_t file, uintptr_t directory
     int64_t count, uintptr_t response, int64_t length, int64_t leaf_only);
 int64_t bhash_compat_crls(bhash_tls13 tls, uintptr_t file, uintptr_t paths, int64_t count,
     uintptr_t lists, int64_t list_count, int64_t leaf_only);
+int64_t bhash_compat_shake(uintptr_t work, int64_t rate, uintptr_t source, int64_t count,
+    uintptr_t out, int64_t length);
 int64_t bhash_compat_sha3(uintptr_t work, int64_t size, uintptr_t source, int64_t count,
     int64_t total, uintptr_t out);
 int64_t bhash_compat_hash(uintptr_t work, int64_t size, uintptr_t source, int64_t count,
@@ -117,8 +119,8 @@ struct evp_md_ctx_st {
     EVP_PKEY_CTX *pctx;
     uint64_t work[208];
     unsigned char tail[MAX_DIGEST_BLOCK];
-    int finalized;
-    size_t used, total;
+    enum { ABSORBING, SQUEEZING, FINALIZED } phase;
+    size_t used, total, xoflen;
 };
 int64_t bhash_compat_quic_match_id(bhash_quic conn, uintptr_t id);
 int64_t bhash_compat_quic_timer(bhash_quic conn, uintptr_t now);

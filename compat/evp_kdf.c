@@ -253,7 +253,7 @@ int EVP_KDF_CTX_set_params(EVP_KDF_CTX *ctx, const OSSL_PARAM params[]) {
     for (const OSSL_PARAM *p = params; p && p->key; ++p) {
         if (!strcmp(p->key, OSSL_KDF_PARAM_DIGEST)) {
             char name[32];
-            if (!read_name(p, name) || !(md = compat_digest_by_name(name))) goto invalid;
+            if (!read_name(p, name) || !(md = compat_digest_by_name(name)) || EVP_MD_xof(md)) goto invalid;
         } else if (!strcmp(p->key, OSSL_KDF_PARAM_PROPERTIES)) {
             if (p->data_type != OSSL_PARAM_UTF8_STRING || !p->data || *(const char *)p->data) goto invalid;
         } else if (!strcmp(p->key, is_hkdf ? OSSL_KDF_PARAM_KEY : OSSL_KDF_PARAM_PASSWORD) ||

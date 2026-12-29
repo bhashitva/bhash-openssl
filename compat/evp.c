@@ -1,4 +1,5 @@
 #include "internal.h"
+#include <openssl/core_names.h>
 
 int compat_same_name(const char *a, const char *b) {
     if (!a || !b) return 0;
@@ -29,10 +30,17 @@ static EVP_MD sha3_256 = {"SHA3-256", NID_sha3_256, 32, 136, bhash_compat_sha3};
 static EVP_MD sha3_384 = {"SHA3-384", NID_sha3_384, 48, 104, bhash_compat_sha3};
 static EVP_MD sha3_512 = {"SHA3-512", NID_sha3_512, 64, 72, bhash_compat_sha3};
 
+static EVP_MD shake128 = {"SHAKE-128", NID_shake128, 0, 168, NULL};
+static EVP_MD shake256 = {"SHAKE-256", NID_shake256, 0, 136, NULL};
+
 static EVP_MD *digest_by_name(const char *name) {
-    static EVP_MD *const digests[] = {&sha1, &sha256, &sha384, &sha512, &sha3_224, &sha3_256, &sha3_384, &sha3_512};
+    static EVP_MD *const digests[] = {
+        &sha1, &sha256, &sha384, &sha512, &sha3_224, &sha3_256, &sha3_384, &sha3_512, &shake128, &shake256
+    };
     for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i)
         if (compat_same_name(name, digests[i]->name)) return digests[i];
+    if (compat_same_name(name, "SHAKE128")) return &shake128;
+    if (compat_same_name(name, "SHAKE256")) return &shake256;
     if (compat_same_name(name, "SHA-1")) return &sha1;
     if (compat_same_name(name, "SHA-256") || compat_same_name(name, "SHA2-256")) return &sha256;
     if (compat_same_name(name, "SHA-384") || compat_same_name(name, "SHA2-384")) return &sha384;
@@ -50,6 +58,8 @@ const EVP_MD *EVP_sha3_224(void) { return &sha3_224; }
 const EVP_MD *EVP_sha3_256(void) { return &sha3_256; }
 const EVP_MD *EVP_sha3_384(void) { return &sha3_384; }
 const EVP_MD *EVP_sha3_512(void) { return &sha3_512; }
+const EVP_MD *EVP_shake128(void) { return &shake128; }
+const EVP_MD *EVP_shake256(void) { return &shake256; }
 
 // Built-in digest descriptors have process lifetime, like the MAC and KDF descriptors.
 EVP_MD *EVP_MD_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *properties) {
@@ -63,8 +73,102 @@ void EVP_MD_free(EVP_MD *md) { (void)md; }
 int EVP_MD_is_a(const EVP_MD *md, const char *name) { return md && digest_by_name(name) == md; }
 const char *EVP_MD_get0_name(const EVP_MD *md) { return md ? md->name : NULL; }
 int EVP_MD_get_type(const EVP_MD *md) { return md ? md->type : NID_undef; }
+int EVP_MD_xof(const EVP_MD *md) { return md && md->size == 0; }
+unsigned long EVP_MD_get_flags(const EVP_MD *md) { return EVP_MD_xof(md) ? EVP_MD_FLAG_XOF : 0; }
 int EVP_MD_get_size(const EVP_MD *md) { return md ? md->size : -1; }
 int EVP_MD_get_block_size(const EVP_MD *md) { return md ? md->block : -1; }
+
+static const OSSL_PARAM digest_params[] = {
+    OSSL_PARAM_size_t(OSSL_DIGEST_PARAM_SIZE, NULL),
+    OSSL_PARAM_size_t(OSSL_DIGEST_PARAM_BLOCK_SIZE, NULL),
+    OSSL_PARAM_int(OSSL_DIGEST_PARAM_XOF, NULL),
+    OSSL_PARAM_END
+};
+
+static const OSSL_PARAM xof_params[] = {
+    OSSL_PARAM_size_t(OSSL_DIGEST_PARAM_XOFLEN, NULL),
+    OSSL_PARAM_size_t(OSSL_DIGEST_PARAM_SIZE, NULL),
+    OSSL_PARAM_END
+};
+
+const OSSL_PARAM *EVP_MD_gettable_params(const EVP_MD *md) { return md ? digest_params : NULL; }
+const OSSL_PARAM *EVP_MD_gettable_ctx_params(const EVP_MD *md) { return EVP_MD_xof(md) ? xof_params : NULL; }
+const OSSL_PARAM *EVP_MD_settable_ctx_params(const EVP_MD *md) { return EVP_MD_gettable_ctx_params(md); }
+const OSSL_PARAM *EVP_MD_CTX_gettable_params(EVP_MD_CTX *ctx) {
+    return EVP_MD_gettable_ctx_params(EVP_MD_CTX_get0_md(ctx));
+}
+const OSSL_PARAM *EVP_MD_CTX_settable_params(EVP_MD_CTX *ctx) {
+    return EVP_MD_settable_ctx_params(EVP_MD_CTX_get0_md(ctx));
+}
+
+static int set_size(OSSL_PARAM *p, size_t size) {
+    p->return_size = sizeof(size);
+    if (p->data_type != OSSL_PARAM_UNSIGNED_INTEGER) return 0;
+    if (!p->data) return 1;
+    if (p->data_size == sizeof(unsigned int) && size <= UINT_MAX) {
+        unsigned int value = (unsigned int)size;
+        memcpy(p->data, &value, sizeof(value));
+        return 1;
+    }
+    if (p->data_size != sizeof(size)) return 0;
+    memcpy(p->data, &size, sizeof(size));
+    return 1;
+}
+
+int EVP_MD_get_params(const EVP_MD *md, OSSL_PARAM params[]) {
+    if (!md) return compat_error(BAD_DIGEST);
+    for (OSSL_PARAM *p = params; p && p->key; ++p) {
+        if (!strcmp(p->key, OSSL_DIGEST_PARAM_SIZE)) {
+            if (!set_size(p, (size_t)md->size)) return compat_error(BAD_ARGUMENT);
+        } else if (!strcmp(p->key, OSSL_DIGEST_PARAM_BLOCK_SIZE)) {
+            if (!set_size(p, (size_t)md->block)) return compat_error(BAD_ARGUMENT);
+        } else if (!strcmp(p->key, OSSL_DIGEST_PARAM_XOF)) {
+            int xof = EVP_MD_xof(md);
+            p->return_size = sizeof(xof);
+            if (p->data_type != OSSL_PARAM_INTEGER || (p->data && p->data_size != sizeof(xof)))
+                return compat_error(BAD_ARGUMENT);
+            if (p->data) memcpy(p->data, &xof, sizeof(xof));
+        }
+    }
+    return 1;
+}
+
+static int length_param(const char *key) {
+    return !strcmp(key, OSSL_DIGEST_PARAM_XOFLEN) || !strcmp(key, OSSL_DIGEST_PARAM_SIZE);
+}
+
+int EVP_MD_CTX_get_params(EVP_MD_CTX *ctx, OSSL_PARAM params[]) {
+    if (!ctx || !EVP_MD_xof(ctx->md)) return compat_error(BAD_DIGEST);
+    for (OSSL_PARAM *p = params; p && p->key; ++p)
+        if (length_param(p->key) && !set_size(p, ctx->xoflen)) return compat_error(BAD_ARGUMENT);
+    return 1;
+}
+
+int EVP_MD_CTX_set_params(EVP_MD_CTX *ctx, const OSSL_PARAM params[]) {
+    if (!ctx || !EVP_MD_xof(ctx->md) || ctx->phase != ABSORBING) return compat_error(BAD_DIGEST);
+    size_t length = ctx->xoflen;
+    for (const OSSL_PARAM *p = params; p && p->key; ++p) {
+        if (!length_param(p->key)) continue;
+        if (p->data_type != OSSL_PARAM_UNSIGNED_INTEGER || !p->data) return compat_error(BAD_ARGUMENT);
+        if (p->data_size == sizeof(unsigned int)) {
+            unsigned int value;
+            memcpy(&value, p->data, sizeof(value));
+            length = value;
+        } else if (p->data_size == sizeof(length)) {
+            memcpy(&length, p->data, sizeof(length));
+        } else return compat_error(BAD_ARGUMENT);
+    }
+    ctx->xoflen = length;
+    return 1;
+}
+
+int EVP_MD_CTX_ctrl(EVP_MD_CTX *ctx, int cmd, int p1, void *p2) {
+    (void)p2;
+    if (cmd != EVP_MD_CTRL_XOF_LEN || p1 < 0) return compat_error(BAD_ARGUMENT);
+    size_t length = (size_t)p1;
+    OSSL_PARAM params[] = {OSSL_PARAM_size_t(OSSL_DIGEST_PARAM_XOFLEN, &length), OSSL_PARAM_END};
+    return EVP_MD_CTX_set_params(ctx, params);
+}
 
 EVP_MD_CTX *EVP_MD_CTX_new(void) {
     EVP_MD_CTX *ctx = calloc(1, sizeof(*ctx));
@@ -87,7 +191,8 @@ void EVP_MD_CTX_free(EVP_MD_CTX *ctx) {
 const EVP_MD *EVP_MD_CTX_get0_md(const EVP_MD_CTX *ctx) { return ctx ? ctx->md : NULL; }
 
 int EVP_MD_CTX_get_size_ex(const EVP_MD_CTX *ctx) {
-    return EVP_MD_get_size(EVP_MD_CTX_get0_md(ctx));
+    if (!ctx || !EVP_MD_xof(ctx->md)) return EVP_MD_get_size(EVP_MD_CTX_get0_md(ctx));
+    return ctx->xoflen && ctx->xoflen <= INT_MAX ? (int)ctx->xoflen : -1;
 }
 
 EVP_MD *EVP_MD_CTX_get1_md(EVP_MD_CTX *ctx) {
@@ -120,8 +225,10 @@ int EVP_DigestInit(EVP_MD_CTX *ctx, const EVP_MD *md) {
 }
 
 int EVP_DigestInit_ex2(EVP_MD_CTX *ctx, const EVP_MD *md, const OSSL_PARAM params[]) {
-    if (params && params->key) return compat_error(BAD_DIGEST);
-    return EVP_DigestInit_ex(ctx, md, NULL);
+    if (!EVP_DigestInit_ex(ctx, md, NULL)) return 0;
+    if (!params || !params->key || EVP_MD_CTX_set_params(ctx, params)) return 1;
+    EVP_MD_CTX_reset(ctx);
+    return 0;
 }
 
 int EVP_DigestInit_ex(EVP_MD_CTX *ctx, const EVP_MD *md, ENGINE *engine) {
@@ -130,15 +237,23 @@ int EVP_DigestInit_ex(EVP_MD_CTX *ctx, const EVP_MD *md, ENGINE *engine) {
     if (!md) return compat_error(BAD_DIGEST);
     EVP_MD_CTX_reset(ctx);
     ctx->md = md;
+    if (EVP_MD_xof(md)) {
+        ctx->xoflen = SIZE_MAX;
+        return (int)bhash_compat_shake((uintptr_t)ctx->work, md->block, 0, 0, 0, 0);
+    }
     return (int)md->hash((uintptr_t)ctx->work, md->size, 0, 0, 0, 0);
 }
 
 int EVP_DigestUpdate(EVP_MD_CTX *ctx, const void *data, size_t length) {
-    if (!ctx || !ctx->md || ctx->finalized || (!data && length) || length > UINT64_MAX / 8 - ctx->total)
+    if (!ctx || !ctx->md || ctx->phase != ABSORBING || (!data && length) || length > UINT64_MAX / 8 - ctx->total)
         return compat_error(BAD_DIGEST);
     const unsigned char *bytes = data;
     size_t block = ctx->md->block;
     ctx->total += length;
+    if (EVP_MD_xof(ctx->md)) {
+        if (!length) return 1;
+        return (int)bhash_compat_shake((uintptr_t)ctx->work, block, (uintptr_t)data, length, 0, 0);
+    }
     while (length) {
         size_t take = block - ctx->used;
         if (take > length) take = length;
@@ -155,15 +270,46 @@ int EVP_DigestUpdate(EVP_MD_CTX *ctx, const void *data, size_t length) {
     return 1;
 }
 
+static int shake_output(EVP_MD_CTX *ctx, unsigned char *out, size_t length, int final) {
+    if (!ctx || !EVP_MD_xof(ctx->md) || ctx->phase == FINALIZED ||
+        (final && ctx->phase != ABSORBING) || (!out && length) || length > INT64_MAX)
+        return compat_error(BAD_DIGEST);
+    if (length && !bhash_compat_shake((uintptr_t)ctx->work, ctx->md->block, 0, 0, (uintptr_t)out, length))
+        return compat_error(BAD_DIGEST);
+    if (final) {
+        compat_clear(ctx->work, sizeof(ctx->work));
+        ctx->xoflen = length;
+        ctx->phase = FINALIZED;
+    } else if (length) {
+        ctx->phase = SQUEEZING;
+    }
+    return 1;
+}
+
+int EVP_DigestFinalXOF(EVP_MD_CTX *ctx, unsigned char *out, size_t length) {
+    return shake_output(ctx, out, length, 1);
+}
+
+int EVP_DigestSqueeze(EVP_MD_CTX *ctx, unsigned char *out, size_t length) {
+    return shake_output(ctx, out, length, 0);
+}
+
 int EVP_DigestFinal_ex(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size) {
-    if (!ctx || !ctx->md || ctx->finalized || !out) return compat_error(BAD_DIGEST);
+    if (!ctx || !ctx->md || ctx->phase != ABSORBING || !out) return compat_error(BAD_DIGEST);
     const EVP_MD *md = ctx->md;
+    if (EVP_MD_xof(md)) {
+        int length = EVP_MD_CTX_get_size_ex(ctx);
+        if (length < 0) return compat_error(BAD_DIGEST);
+        int ok = EVP_DigestFinalXOF(ctx, out, (size_t)length);
+        if (size) *size = ok ? (unsigned int)length : 0;
+        return ok;
+    }
     int n = md->size;
     int ok = (int)md->hash((uintptr_t)ctx->work, n, (uintptr_t)ctx->tail,
                            ctx->used, ctx->total, (uintptr_t)out);
     EVP_MD_CTX_reset(ctx);
     ctx->md = md;
-    ctx->finalized = 1;
+    ctx->phase = FINALIZED;
     if (size) *size = ok ? (unsigned int)n : 0;
     return ok;
 }
