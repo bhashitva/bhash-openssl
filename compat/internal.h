@@ -69,6 +69,8 @@ int64_t bhash_compat_crls(bhash_tls13 tls, uintptr_t file, uintptr_t paths, int6
 int64_t bhash_compat_hash(uintptr_t work, int64_t size, uintptr_t source, int64_t count,
     int64_t total, uintptr_t out);
 
+void bhash_compat_cbc_init(uintptr_t work, uintptr_t key, int64_t key_length, uintptr_t iv);
+int64_t bhash_compat_cbc_blocks(uintptr_t work, uintptr_t data, int64_t length, int64_t decrypt, int64_t unpad);
 void bhash_compat_gcm_init(uintptr_t work, uintptr_t key, int64_t key_length, uintptr_t iv, int64_t iv_length);
 void bhash_compat_gcm_pad(uintptr_t work, int64_t length);
 void bhash_compat_gcm_update(uintptr_t work, uintptr_t out, uintptr_t in, int64_t length, int64_t previous, int64_t decrypt);
