@@ -70,6 +70,7 @@ static void bad_inputs(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher,
         block[15] = invalid[i];
         CHECK(process(ctx, cipher, 1, 0, key, iv, block, 16, wire) == 16);
         CHECK(EVP_DecryptInit_ex(ctx, cipher, NULL, key, iv));
+        CHECK(EVP_CIPHER_CTX_set_padding(ctx, 1));
         CHECK(EVP_DecryptUpdate(ctx, output, &n, wire, 16) && n == 0);
         memset(output, 0xa5, sizeof(output));
         CHECK(!EVP_DecryptFinal_ex(ctx, output, &n) && n == 0 && output[0] == 0xa5);
