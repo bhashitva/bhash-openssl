@@ -1994,6 +1994,77 @@ try {
         $page -match "Ciphersuite: $suite") 's_server HTTP exchange failed.'
     "Windows s_server to $version passed mTLS, ALPN and AES-128-GCM"
 
+    foreach ($command in 's_client','s_server') {
+        $helpText = & $pki $command -help
+        Assert-Condition ($LASTEXITCODE -eq 0 -and ($helpText -join ' ') -match '-tls1_2') "Missing TLS 1.2 help for $command"
+        & $pki $command -tls1_2 -tls1_3 -cert compat-chain.pem -key compat-key.pem 2>bad-cli12.err
+        Assert-Condition ($LASTEXITCODE -ne 0) 'Conflicting TLS versions were accepted.'
+        & $pki $command -tls1_2 -ciphersuites TLS_AES_128_GCM_SHA256 -cert compat-chain.pem -key compat-key.pem 2>bad-cli12.err
+        Assert-Condition ($LASTEXITCODE -ne 0) 'TLS 1.3 cipher suite was accepted for TLS 1.2.'
+        & $pki $command -tls1_2 -cipher 'ECDHE-RSA-AES128-GCM-SHA256:' -cert compat-chain.pem -key compat-key.pem 2>bad-cli12.err
+        Assert-Condition ($LASTEXITCODE -ne 0) 'Empty TLS 1.2 cipher name was accepted.'
+    }
+    foreach ($auth in 'ECDSA','RSA') {
+        $site = 'server.example.test'
+        $serverIdentity = @('-cert','tls-server.pem','-cert_chain','cms-sign-issuer.pem','-key','compat-key.pem')
+        if ($auth -eq 'RSA') {
+            $site = 'other.example.test'
+            $serverIdentity = @('-cert','sni-server.pem','-cert_chain','cms-sign-issuer.pem','-key','compat-site.key')
+        }
+        foreach ($cipher in 'AES128-GCM-SHA256','AES256-GCM-SHA384','CHACHA20-POLY1305') {
+            $suite = "ECDHE-$auth-$cipher"
+            $serverStatus = @()
+            $clientStatus = @()
+            if ($suite -eq 'ECDHE-ECDSA-AES128-GCM-SHA256') {
+                $serverStatus = @('-status_file','compat-server.der.ocsp')
+                $clientStatus = @('-status')
+            }
+            $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-tls1_2','-www',
+                '-cipher',$suite,'-alpn','http/1.1','-Verify','2','-verify_return_error','-CAfile','compat-ca.pem') +
+                $serverIdentity + $serverStatus
+            $referenceServer = Start-Process @launch
+            try {
+                Wait-OpenSslListener $referenceServer $port
+                $reply = $request | & $pki s_client -connect "127.0.0.1:$port" -tls1_2 -cipher $suite `
+                    -servername $site -verify_hostname $site -CAfile compat-ca.pem -cert compat-client.pem `
+                    -key compat-client.key -alpn h2,http/1.1 -showcerts -ign_eof @clientStatus 2>cli12-client.err
+                $diagnostics = Get-Content cli12-client.err -Raw
+                Assert-Condition ($LASTEXITCODE -eq 0 -and ($reply -join "`n") -match 'HTTP/1.0 200' -and
+                    $diagnostics -match 'Protocol version: TLSv1.2' -and $diagnostics -match "Ciphersuite: $suite" -and
+                    $diagnostics -match 'ALPN protocol: http/1.1' -and $diagnostics -match 'Verification: OK' -and
+                    $diagnostics -match 'BEGIN CERTIFICATE') "TLS 1.2 s_client $suite failed. $diagnostics"
+            } finally {
+                if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+                $referenceServer.WaitForExit()
+            }
+            $cliError = Join-Path $stage 'cli12-server.err'
+            $cliArgs = @('s_server','-accept','127.0.0.1:0','-tls1_2','-www','-naccept','1',
+                '-cipher',"ECDHE-RSA-${cipher}:ECDHE-ECDSA-$cipher",'-Verify','2','-CAfile','compat-ca.pem',
+                '-alpn','http/1.1') + $serverIdentity + $serverStatus
+            $nativeServer = Start-Process -FilePath $pki -WorkingDirectory $stage -WindowStyle Hidden -PassThru `
+                -ArgumentList $cliArgs -RedirectStandardError $cliError
+            $cliPort = 0
+            for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
+                if ((Get-Content -LiteralPath $cliError -First 1) -match '^ACCEPT (\d+)$') {
+                    $cliPort = [int]$Matches[1]
+                    break
+                }
+                Start-Sleep -Milliseconds 50
+            }
+            Assert-Condition ($cliPort -gt 0) "TLS 1.2 listener failed. $(Get-Content $cliError)"
+            $reply = $request | & $OpenSsl s_client -connect "127.0.0.1:$cliPort" -tls1_2 -cipher $suite `
+                -verify_return_error -CAfile compat-ca.pem -servername $site -verify_hostname $site `
+                -cert tls-client.pem -cert_chain cms-sign-issuer.pem -key compat-client.key `
+                -alpn http/1.1 -quiet @clientStatus 2>cli12-openssl.err
+            Assert-Condition ($LASTEXITCODE -eq 0) "TLS 1.2 OpenSSL client failed. $(Get-Content cli12-openssl.err)"
+            Wait-Success $nativeServer
+            $page = $reply -join "`n"
+            Assert-Condition ($page -match 'HTTP/1.0 200' -and $page -match 'Protocol version: TLSv1.2' -and
+                $page -match "Ciphersuite: $suite" -and $page -match 'ALPN protocol: http/1.1') "TLS 1.2 s_server $suite failed."
+            "TLS 1.2 CLI $suite passed in both directions"
+        }
+    }
+
     foreach ($suite in 'TLS_AES_128_GCM_SHA256','TLS_AES_256_GCM_SHA384') {
         $launch.ArgumentList = @('s_server','-accept',"127.0.0.1:$port",'-www','-tls1_3','-groups','X25519',
             '-ciphersuites',$suite,'-cert','tls-server.pem','-key','server.key',

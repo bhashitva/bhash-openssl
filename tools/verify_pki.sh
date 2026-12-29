@@ -1024,6 +1024,73 @@ trap 'rm -rf -- "$stage"' EXIT
     wait "$listener"
     echo 'Linux s_server to OpenSSL passed two connections, mTLS, IP SAN, ALPN and AES-128-GCM'
 
+    for command in s_client s_server; do
+        "$pki" "$command" -help | grep -q -- '-tls1_2'
+        if "$pki" "$command" -tls1_2 -tls1_3 -cert compat-chain.pem -key compat-key.pem; then exit 1; fi
+        if "$pki" "$command" -tls1_2 -ciphersuites TLS_AES_128_GCM_SHA256 -cert compat-chain.pem -key compat-key.pem; then exit 1; fi
+        if "$pki" "$command" -tls1_2 -cipher 'ECDHE-RSA-AES128-GCM-SHA256:' -cert compat-chain.pem -key compat-key.pem; then exit 1; fi
+    done
+    for auth in ECDSA RSA; do
+        site=server.example.test
+        server_identity=(-cert compat-server.pem -cert_chain compat-issuer.pem -key compat-key.pem)
+        if [[ $auth == RSA ]]; then
+            site=other.example.test
+            server_identity=(-cert compat-site.pem -key compat-site.key)
+        fi
+        for cipher in AES128-GCM-SHA256 AES256-GCM-SHA384 CHACHA20-POLY1305; do
+            suite="ECDHE-$auth-$cipher"
+            server_status=()
+            client_status=()
+            if [[ $suite == ECDHE-ECDSA-AES128-GCM-SHA256 ]]; then
+                server_status=(-status_file compat-server.der.ocsp)
+                client_status=(-status)
+            fi
+            port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+            timeout 30 "$reference" s_server -accept "127.0.0.1:$port" -tls1_2 -www -naccept 1 \
+                -cipher "$suite" -alpn http/1.1 -Verify 2 -verify_return_error -CAfile compat-ca.pem \
+                "${server_identity[@]}" "${server_status[@]}" >cli12-openssl.log 2>&1 &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if grep -q ACCEPT cli12-openssl.log; then break; fi
+                sleep .05
+            done
+            timeout 20 "$pki" s_client -connect "127.0.0.1:$port" -tls1_2 -cipher "$suite" \
+                -servername "$site" -verify_hostname "$site" -CAfile compat-ca.pem \
+                -cert compat-client.pem -key compat-client.key -alpn h2,http/1.1 \
+                -showcerts -ign_eof "${client_status[@]}" <cli-request >cli12-out 2>cli12-err
+            wait "$listener"
+            grep -q 'HTTP/1.0 200' cli12-out
+            grep -q 'Protocol version: TLSv1.2' cli12-err
+            grep -q "Ciphersuite: $suite" cli12-err
+            grep -q 'ALPN protocol: http/1.1' cli12-err
+            grep -q 'Verification: OK' cli12-err
+            "$reference" x509 -in cli12-err -out cli12-peer.pem
+            "$reference" x509 -in "${server_identity[1]}" -out cli12-expected.pem
+            cmp cli12-peer.pem cli12-expected.pem
+
+            timeout 30 "$pki" s_server -accept 127.0.0.1:0 -naccept 1 -www -tls1_2 \
+                -cipher "ECDHE-RSA-$cipher:ECDHE-ECDSA-$cipher" -Verify 2 -CAfile compat-ca.pem \
+                -alpn http/1.1 "${server_identity[@]}" "${server_status[@]}" >cli12-listener.log 2>cli12-listener.err &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if grep -q '^ACCEPT ' cli12-listener.err; then break; fi
+                sleep .05
+            done
+            port=$(awk '/^ACCEPT /{print $2; exit}' cli12-listener.err)
+            [[ $port =~ ^[1-9][0-9]*$ ]]
+            timeout 20 "$reference" s_client -connect "127.0.0.1:$port" -tls1_2 -cipher "$suite" \
+                -verify_return_error -CAfile compat-ca.pem -servername "$site" -verify_hostname "$site" \
+                -cert compat-client-leaf.pem -cert_chain compat-issuer.pem -key compat-client.key \
+                -alpn http/1.1 -quiet "${client_status[@]}" <cli-request >cli12-response
+            wait "$listener"
+            grep -q 'HTTP/1.0 200' cli12-response
+            grep -q 'Protocol version: TLSv1.2' cli12-response
+            grep -q "Ciphersuite: $suite" cli12-response
+            grep -q 'ALPN protocol: http/1.1' cli12-response
+            echo "TLS 1.2 CLI $suite passed in both directions"
+        done
+    done
+
     echo 'AES-256-CBC enc interoperated with OpenSSL'
 
     gcm=(-aes-256-gcm -pass file:enc.pass)
