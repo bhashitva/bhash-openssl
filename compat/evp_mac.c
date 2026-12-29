@@ -103,7 +103,7 @@ int EVP_MAC_CTX_get_params(EVP_MAC_CTX *ctx, OSSL_PARAM params[]) {
 
 int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char *key, size_t keylen) {
     if (!md || !key || keylen > INT_MAX) return compat_error(BAD_MAC);
-    unsigned char block[128] = {0};
+    unsigned char block[MAX_DIGEST_BLOCK] = {0};
     size_t size = (size_t)EVP_MD_get_block_size(md);
     if (keylen > size) {
         if (!EVP_Digest(key, keylen, block, NULL, md, NULL)) {

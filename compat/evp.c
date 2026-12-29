@@ -12,24 +12,57 @@ int compat_same_name(const char *a, const char *b) {
     return *a == *b;
 }
 
-struct evp_md_st { int size, block; };
-static const EVP_MD sha1 = {20, 64};
-static const EVP_MD sha256 = {32, 64}, sha384 = {48, 128}, sha512 = {64, 128};
+typedef int64_t (*hash_function)(uintptr_t, int64_t, uintptr_t, int64_t, int64_t, uintptr_t);
 
-const EVP_MD *compat_digest_by_name(const char *name) {
-    if (compat_same_name(name, "SHA1") || compat_same_name(name, "SHA-1")) return &sha1;
-    if (compat_same_name(name, "SHA256") || compat_same_name(name, "SHA-256") ||
-        compat_same_name(name, "SHA2-256")) return EVP_sha256();
-    if (compat_same_name(name, "SHA384") || compat_same_name(name, "SHA-384") ||
-        compat_same_name(name, "SHA2-384")) return EVP_sha384();
-    if (compat_same_name(name, "SHA512") || compat_same_name(name, "SHA-512") ||
-        compat_same_name(name, "SHA2-512")) return EVP_sha512();
+struct evp_md_st {
+    const char *name;
+    int type, size, block;
+    hash_function hash;
+};
+
+static EVP_MD sha1 = {"SHA1", NID_sha1, 20, 64, bhash_compat_hash};
+static EVP_MD sha256 = {"SHA256", NID_sha256, 32, 64, bhash_compat_hash};
+static EVP_MD sha384 = {"SHA384", NID_sha384, 48, 128, bhash_compat_hash};
+static EVP_MD sha512 = {"SHA512", NID_sha512, 64, 128, bhash_compat_hash};
+static EVP_MD sha3_224 = {"SHA3-224", NID_sha3_224, 28, 144, bhash_compat_sha3};
+static EVP_MD sha3_256 = {"SHA3-256", NID_sha3_256, 32, 136, bhash_compat_sha3};
+static EVP_MD sha3_384 = {"SHA3-384", NID_sha3_384, 48, 104, bhash_compat_sha3};
+static EVP_MD sha3_512 = {"SHA3-512", NID_sha3_512, 64, 72, bhash_compat_sha3};
+
+static EVP_MD *digest_by_name(const char *name) {
+    static EVP_MD *const digests[] = {&sha1, &sha256, &sha384, &sha512, &sha3_224, &sha3_256, &sha3_384, &sha3_512};
+    for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i)
+        if (compat_same_name(name, digests[i]->name)) return digests[i];
+    if (compat_same_name(name, "SHA-1")) return &sha1;
+    if (compat_same_name(name, "SHA-256") || compat_same_name(name, "SHA2-256")) return &sha256;
+    if (compat_same_name(name, "SHA-384") || compat_same_name(name, "SHA2-384")) return &sha384;
+    if (compat_same_name(name, "SHA-512") || compat_same_name(name, "SHA2-512")) return &sha512;
     return NULL;
 }
+
+const EVP_MD *compat_digest_by_name(const char *name) { return digest_by_name(name); }
+const EVP_MD *EVP_get_digestbyname(const char *name) { return digest_by_name(name); }
 
 const EVP_MD *EVP_sha256(void) { return &sha256; }
 const EVP_MD *EVP_sha384(void) { return &sha384; }
 const EVP_MD *EVP_sha512(void) { return &sha512; }
+const EVP_MD *EVP_sha3_224(void) { return &sha3_224; }
+const EVP_MD *EVP_sha3_256(void) { return &sha3_256; }
+const EVP_MD *EVP_sha3_384(void) { return &sha3_384; }
+const EVP_MD *EVP_sha3_512(void) { return &sha3_512; }
+
+// Built-in digest descriptors have process lifetime, like the MAC and KDF descriptors.
+EVP_MD *EVP_MD_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *properties) {
+    EVP_MD *md = !libctx && (!properties || !*properties) ? digest_by_name(name) : NULL;
+    if (!md) compat_error(BAD_DIGEST);
+    return md;
+}
+
+int EVP_MD_up_ref(EVP_MD *md) { return md != NULL; }
+void EVP_MD_free(EVP_MD *md) { (void)md; }
+int EVP_MD_is_a(const EVP_MD *md, const char *name) { return md && digest_by_name(name) == md; }
+const char *EVP_MD_get0_name(const EVP_MD *md) { return md ? md->name : NULL; }
+int EVP_MD_get_type(const EVP_MD *md) { return md ? md->type : NID_undef; }
 int EVP_MD_get_size(const EVP_MD *md) { return md ? md->size : -1; }
 int EVP_MD_get_block_size(const EVP_MD *md) { return md ? md->block : -1; }
 
@@ -51,15 +84,57 @@ void EVP_MD_CTX_free(EVP_MD_CTX *ctx) {
     free(ctx);
 }
 
+const EVP_MD *EVP_MD_CTX_get0_md(const EVP_MD_CTX *ctx) { return ctx ? ctx->md : NULL; }
+
+int EVP_MD_CTX_get_size_ex(const EVP_MD_CTX *ctx) {
+    return EVP_MD_get_size(EVP_MD_CTX_get0_md(ctx));
+}
+
+EVP_MD *EVP_MD_CTX_get1_md(EVP_MD_CTX *ctx) {
+    return ctx && ctx->md ? digest_by_name(ctx->md->name) : NULL;
+}
+
+int EVP_MD_CTX_copy_ex(EVP_MD_CTX *out, const EVP_MD_CTX *in) {
+    // Signing contexts own a separate key context and cannot be copied by value.
+    if (!out || !in || !in->md || in->pctx) return compat_error(BAD_DIGEST);
+    if (out != in) {
+        EVP_MD_CTX_reset(out);
+        *out = *in;
+    }
+    return 1;
+}
+
+int EVP_MD_CTX_copy(EVP_MD_CTX *out, const EVP_MD_CTX *in) { return EVP_MD_CTX_copy_ex(out, in); }
+
+EVP_MD_CTX *EVP_MD_CTX_dup(const EVP_MD_CTX *in) {
+    EVP_MD_CTX *out = EVP_MD_CTX_new();
+    if (out && !EVP_MD_CTX_copy_ex(out, in)) {
+        EVP_MD_CTX_free(out);
+        return NULL;
+    }
+    return out;
+}
+
+int EVP_DigestInit(EVP_MD_CTX *ctx, const EVP_MD *md) {
+    return EVP_DigestInit_ex(ctx, md, NULL);
+}
+
+int EVP_DigestInit_ex2(EVP_MD_CTX *ctx, const EVP_MD *md, const OSSL_PARAM params[]) {
+    if (params && params->key) return compat_error(BAD_DIGEST);
+    return EVP_DigestInit_ex(ctx, md, NULL);
+}
+
 int EVP_DigestInit_ex(EVP_MD_CTX *ctx, const EVP_MD *md, ENGINE *engine) {
-    if (!ctx || !md || engine) return compat_error(BAD_DIGEST);
+    if (!ctx || engine) return compat_error(BAD_DIGEST);
+    if (!md) md = ctx->md;
+    if (!md) return compat_error(BAD_DIGEST);
     EVP_MD_CTX_reset(ctx);
     ctx->md = md;
-    return (int)bhash_compat_hash((uintptr_t)ctx->work, md->size, 0, 0, 0, 0);
+    return (int)md->hash((uintptr_t)ctx->work, md->size, 0, 0, 0, 0);
 }
 
 int EVP_DigestUpdate(EVP_MD_CTX *ctx, const void *data, size_t length) {
-    if (!ctx || !ctx->md || (!data && length) || length > UINT64_MAX / 8 - ctx->total)
+    if (!ctx || !ctx->md || ctx->finalized || (!data && length) || length > UINT64_MAX / 8 - ctx->total)
         return compat_error(BAD_DIGEST);
     const unsigned char *bytes = data;
     size_t block = ctx->md->block;
@@ -72,7 +147,8 @@ int EVP_DigestUpdate(EVP_MD_CTX *ctx, const void *data, size_t length) {
         length -= take;
         ctx->used += take;
         if (ctx->used == block) {
-            bhash_compat_hash((uintptr_t)ctx->work, ctx->md->size, (uintptr_t)ctx->tail, block, 0, 0);
+            if (!ctx->md->hash((uintptr_t)ctx->work, ctx->md->size, (uintptr_t)ctx->tail, block, 0, 0))
+                return compat_error(BAD_DIGEST);
             ctx->used = 0;
         }
     }
@@ -80,12 +156,31 @@ int EVP_DigestUpdate(EVP_MD_CTX *ctx, const void *data, size_t length) {
 }
 
 int EVP_DigestFinal_ex(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size) {
-    if (!ctx || !ctx->md || !out) return compat_error(BAD_DIGEST);
-    int n = ctx->md->size;
-    int ok = (int)bhash_compat_hash((uintptr_t)ctx->work, n, (uintptr_t)ctx->tail,
-                                    ctx->used, ctx->total, (uintptr_t)out);
+    if (!ctx || !ctx->md || ctx->finalized || !out) return compat_error(BAD_DIGEST);
+    const EVP_MD *md = ctx->md;
+    int n = md->size;
+    int ok = (int)md->hash((uintptr_t)ctx->work, n, (uintptr_t)ctx->tail,
+                           ctx->used, ctx->total, (uintptr_t)out);
     EVP_MD_CTX_reset(ctx);
+    ctx->md = md;
+    ctx->finalized = 1;
     if (size) *size = ok ? (unsigned int)n : 0;
+    return ok;
+}
+
+int EVP_DigestFinal(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size) {
+    int ok = EVP_DigestFinal_ex(ctx, out, size);
+    EVP_MD_CTX_reset(ctx);
+    return ok;
+}
+
+int EVP_Q_digest(OSSL_LIB_CTX *libctx, const char *name, const char *properties, const void *data,
+                 size_t length, unsigned char *out, size_t *size) {
+    EVP_MD *md = EVP_MD_fetch(libctx, name, properties);
+    unsigned int actual = 0;
+    int ok = md && EVP_Digest(data, length, out, &actual, md, NULL);
+    EVP_MD_free(md);
+    if (size) *size = actual;
     return ok;
 }
 

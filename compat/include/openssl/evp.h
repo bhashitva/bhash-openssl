@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include <openssl/params.h>
+#include <openssl/obj_mac.h>
 
 #define EVP_MAX_KEY_LENGTH 64
 #define EVP_MAX_IV_LENGTH 16
@@ -136,6 +137,20 @@ unsigned char *EVP_Q_mac(OSSL_LIB_CTX *libctx, const char *name, const char *pro
 const EVP_MD *EVP_sha256(void);
 const EVP_MD *EVP_sha384(void);
 const EVP_MD *EVP_sha512(void);
+const EVP_MD *EVP_sha3_224(void);
+const EVP_MD *EVP_sha3_256(void);
+const EVP_MD *EVP_sha3_384(void);
+const EVP_MD *EVP_sha3_512(void);
+const EVP_MD *EVP_get_digestbyname(const char *name);
+EVP_MD *EVP_MD_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *properties);
+int EVP_MD_up_ref(EVP_MD *md);
+void EVP_MD_free(EVP_MD *md);
+int EVP_MD_is_a(const EVP_MD *md, const char *name);
+const char *EVP_MD_get0_name(const EVP_MD *md);
+int EVP_MD_get_type(const EVP_MD *md);
+#define EVP_MD_type EVP_MD_get_type
+#define EVP_MD_nid EVP_MD_get_type
+#define EVP_MD_name EVP_MD_get0_name
 int EVP_MD_get_size(const EVP_MD *md);
 int EVP_MD_get_block_size(const EVP_MD *md);
 #define EVP_MD_size EVP_MD_get_size
@@ -143,9 +158,28 @@ int EVP_MD_get_block_size(const EVP_MD *md);
 EVP_MD_CTX *EVP_MD_CTX_new(void);
 void EVP_MD_CTX_free(EVP_MD_CTX *ctx);
 int EVP_MD_CTX_reset(EVP_MD_CTX *ctx);
+EVP_MD_CTX *EVP_MD_CTX_dup(const EVP_MD_CTX *in);
+int EVP_MD_CTX_copy_ex(EVP_MD_CTX *out, const EVP_MD_CTX *in);
+int EVP_MD_CTX_copy(EVP_MD_CTX *out, const EVP_MD_CTX *in);
+const EVP_MD *EVP_MD_CTX_get0_md(const EVP_MD_CTX *ctx);
+EVP_MD *EVP_MD_CTX_get1_md(EVP_MD_CTX *ctx);
+#define EVP_MD_CTX_md EVP_MD_CTX_get0_md
+int EVP_MD_CTX_get_size_ex(const EVP_MD_CTX *ctx);
+#define EVP_MD_CTX_get0_name(ctx) EVP_MD_get0_name(EVP_MD_CTX_get0_md(ctx))
+#define EVP_MD_CTX_get_size(ctx) EVP_MD_CTX_get_size_ex(ctx)
+#define EVP_MD_CTX_get_block_size(ctx) EVP_MD_get_block_size(EVP_MD_CTX_get0_md(ctx))
+#define EVP_MD_CTX_get_type(ctx) EVP_MD_get_type(EVP_MD_CTX_get0_md(ctx))
+#define EVP_MD_CTX_size EVP_MD_CTX_get_size_ex
+#define EVP_MD_CTX_block_size EVP_MD_CTX_get_block_size
+#define EVP_MD_CTX_type EVP_MD_CTX_get_type
+int EVP_DigestInit(EVP_MD_CTX *ctx, const EVP_MD *md);
+int EVP_DigestInit_ex2(EVP_MD_CTX *ctx, const EVP_MD *md, const OSSL_PARAM params[]);
 int EVP_DigestInit_ex(EVP_MD_CTX *ctx, const EVP_MD *md, ENGINE *engine);
 int EVP_DigestUpdate(EVP_MD_CTX *ctx, const void *data, size_t length);
+int EVP_DigestFinal(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size);
 int EVP_DigestFinal_ex(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size);
+int EVP_Q_digest(OSSL_LIB_CTX *libctx, const char *name, const char *properties, const void *data,
+                 size_t length, unsigned char *out, size_t *size);
 int EVP_Digest(const void *data, size_t length, unsigned char *out, unsigned int *size,
                const EVP_MD *md, ENGINE *engine);
 EVP_PKEY *EVP_PKEY_new_raw_private_key(int type, ENGINE *engine, const unsigned char *data, size_t length);

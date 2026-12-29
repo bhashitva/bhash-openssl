@@ -68,7 +68,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates, public keys and PKCS#8 private keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
+| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384, SHA-512 and SHA-3 digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -108,6 +108,23 @@ on `X509_STORE_CTX_get0_param`, then call `X509_verify_cert` once per
 initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
+
+### SHA-3 digests
+
+Include `<openssl/evp.h>`. Use `EVP_sha3_224()`, `EVP_sha3_256()`, `EVP_sha3_384()`
+or `EVP_sha3_512()` with `EVP_Digest` or the streaming `EVP_DigestInit_ex`,
+`EVP_DigestUpdate` and `EVP_DigestFinal_ex` calls. Use `EVP_MD_CTX_copy_ex` or
+`EVP_MD_CTX_dup` to continue a partially hashed message along two paths.
+
+| Name for `EVP_MD_fetch` or `EVP_Q_digest` | Digest bytes | Block bytes |
+| --- | ---: | ---: |
+| `SHA3-224` | 28 | 144 |
+| `SHA3-256` | 32 | 136 |
+| `SHA3-384` | 48 | 104 |
+| `SHA3-512` | 64 | 72 |
+
+Use the default library context and empty properties. Release fetched digests
+with `EVP_MD_free`. The same digest names work with HMAC, HKDF and PBKDF2.
 
 ### PEM public keys and encrypted PKCS#8
 
