@@ -46,6 +46,7 @@
 #define OSSL_PKEY_PARAM_ML_KEM_SEED "seed"
 #define OSSL_PKEY_PARAM_ML_DSA_SEED "seed"
 #define OSSL_PKEY_PARAM_SLH_DSA_SEED "seed"
+#define OSSL_SIGNATURE_PARAM_INSTANCE "instance"
 #define OSSL_SIGNATURE_PARAM_CONTEXT_STRING "context-string"
 #define OSSL_SIGNATURE_PARAM_DETERMINISTIC "deterministic"
 

@@ -68,7 +68,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA |
+| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -108,6 +108,23 @@ on `X509_STORE_CTX_get0_param`, then call `X509_verify_cert` once per
 initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
+
+### Ed25519 key generation and signatures
+
+Include `<openssl/evp.h>`. Use `EVP_PKEY_Q_keygen(NULL, NULL, "ED25519")` or
+create an `ED25519` context with `EVP_PKEY_CTX_new_from_name`, then call
+`EVP_PKEY_keygen_init` and `EVP_PKEY_generate`.
+
+Use `EVP_PKEY_new_raw_private_key_ex` and `EVP_PKEY_new_raw_public_key_ex` for
+a 32-byte private seed or public key. The corresponding `EVP_PKEY_get_raw_*`
+functions export those values. The `EVP_PKEY_fromdata` interface accepts
+`priv` and `pub` octet strings. The DER helpers exchange PKCS#8 private keys
+and SubjectPublicKeyInfo public keys.
+
+For pure Ed25519, pass a null digest to `EVP_DigestSignInit` or
+`EVP_DigestVerifyInit`. Pass the complete message to `EVP_DigestSign` or
+`EVP_DigestVerify` in one call. Signatures are 64 bytes. The supported
+instance is `Ed25519` with an empty context.
 
 ### EC key generation, ECDSA and ECDH
 

@@ -4,7 +4,7 @@
 #include <openssl/ec.h>
 #include <stdarg.h>
 
-enum family { ML_KEM, ML_DSA, SLH_DSA, RSA_KEY, EC_KEY };
+enum family { ML_KEM, ML_DSA, SLH_DSA, RSA_KEY, EC_KEY, ED25519_KEY };
 
 struct variant {
     const char *name;
@@ -16,6 +16,7 @@ struct variant {
 };
 
 static const struct variant variants[] = {
+    {"ED25519", EVP_PKEY_ED25519, 0, 32, 32, 64, 0, 32, ED25519_KEY, 0},
     {"EC", EVP_PKEY_EC, 0, 0, 0, 0, 0, 0, EC_KEY, 0},
     {"RSA", EVP_PKEY_RSA, 0, 256, 0, 256, 0, 0, RSA_KEY, 0},
     {"ML-KEM-512", EVP_PKEY_ML_KEM_512, 2, 800, 1632, 768, 64, 768, ML_KEM, 0},
@@ -94,7 +95,6 @@ const char *EVP_PKEY_get0_type_name(const EVP_PKEY *key) {
     switch (key->type) {
         case EVP_PKEY_RSA: return "RSA";
         case EVP_PKEY_EC: return "EC";
-        case EVP_PKEY_ED25519: return "ED25519";
         default: return NULL;
     }
 }
@@ -106,6 +106,7 @@ int EVP_PKEY_is_a(const EVP_PKEY *key, const char *name) {
 int EVP_PKEY_get_bits(const EVP_PKEY *key) {
     if (!key) return 0;
     if (key->type == EVP_PKEY_EC) return (int)(8 * key->ec_size);
+    if (key->type == EVP_PKEY_ED25519) return 256;
     return key->type == EVP_PKEY_RSA ? 2048 : 0;
 }
 
@@ -365,7 +366,7 @@ int EVP_PKEY_CTX_set_ec_paramgen_curve_nid(EVP_PKEY_CTX *ctx, int nid) {
     return compat_error(BAD_ARGUMENT);
 }
 
-static const char *ec_param_name(const OSSL_PARAM *p, char name[32]) {
+static const char *param_name_string(const OSSL_PARAM *p, char name[32]) {
     if (!p->data || p->data_type != OSSL_PARAM_UTF8_STRING) return NULL;
     size_t length = p->data_size ? p->data_size : strlen(p->data);
     if (length >= 32) return NULL;
@@ -376,7 +377,7 @@ static const char *ec_param_name(const OSSL_PARAM *p, char name[32]) {
 
 static int ec_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM *p) {
     char name[32];
-    if (p[1].key || !ec_param_name(p, name)) return compat_error(BAD_ARGUMENT);
+    if (p[1].key || !param_name_string(p, name)) return compat_error(BAD_ARGUMENT);
     if (!strcmp(p->key, OSSL_PKEY_PARAM_GROUP_NAME)) return EVP_PKEY_CTX_set_group_name(ctx, name);
     if (!strcmp(p->key, OSSL_SIGNATURE_PARAM_DIGEST))
         return EVP_PKEY_CTX_set_signature_md(ctx, compat_digest_by_name(name));
@@ -390,7 +391,7 @@ static int ec_fromdata(EVP_PKEY **key, int selection, const OSSL_PARAM *params) 
     for (const OSSL_PARAM *p = params; p->key; ++p) {
         if (!strcmp(p->key, OSSL_PKEY_PARAM_GROUP_NAME) && !width) {
             char name[32];
-            width = compat_ec_group(ec_param_name(p, name));
+            width = compat_ec_group(param_name_string(p, name));
             if (!width) return compat_error(BAD_ARGUMENT);
         } else if (!strcmp(p->key, OSSL_PKEY_PARAM_PUB_KEY) && !point && p->data_type == OSSL_PARAM_OCTET_STRING) {
             point = p;
@@ -434,6 +435,13 @@ int EVP_PKEY_derive(EVP_PKEY_CTX *ctx, unsigned char *secret, size_t *length) {
 int EVP_PKEY_CTX_set_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
     if (!ctx || !params) return compat_error(BAD_ARGUMENT);
     if (!params->key) return 1;
+    if (ctx->variant->family == ED25519_KEY) {
+        char name[32];
+        if ((ctx->operation != SIGN && ctx->operation != VERIFY) ||
+            params[1].key || strcmp(params->key, OSSL_SIGNATURE_PARAM_INSTANCE) ||
+            !compat_same_name(param_name_string(params, name), "Ed25519")) return compat_error(BAD_ARGUMENT);
+        return 1;
+    }
     if (ctx->variant->family == EC_KEY) return ec_params(ctx, params);
     if (ctx->variant->family == RSA_KEY) {
         if (ctx->operation == KEYGEN) return rsa_keygen_params(ctx, params);
@@ -470,6 +478,128 @@ static EVP_PKEY *allocate_key(const struct variant *v, size_t length) {
 
 static const unsigned char *public_key(const struct variant *v, const EVP_PKEY *key) {
     return key->data + (key->length == v->public_size ? 0 : v->public_offset);
+}
+
+// RFC 8410 uses an absent AlgorithmIdentifier parameter and a nested
+// OCTET STRING for a private seed. Keep that DER available to TLS callers.
+static const unsigned char ed_private_prefix[] = {
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
+};
+static const unsigned char ed_public_prefix[] = {
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00
+};
+
+static EVP_PKEY *ed25519_key(const unsigned char *seed, const unsigned char *point) {
+    const struct variant *v = by_id(EVP_PKEY_ED25519);
+    size_t raw = seed ? v->private_size + v->public_size : v->public_size;
+    size_t der = seed ? sizeof(ed_private_prefix) + v->private_size : 0;
+    EVP_PKEY *key = allocate_key(v, raw + der);
+    if (!key) return NULL;
+    key->length = raw;
+    if (seed) {
+        memcpy(key->data, seed, v->private_size);
+        if (bhash_compat_ed25519_public((uintptr_t)(key->data + v->public_offset), (uintptr_t)seed)) {
+            key->der = key->data + raw;
+            key->der_length = der;
+            memcpy(key->der, ed_private_prefix, sizeof(ed_private_prefix));
+            memcpy(key->der + sizeof(ed_private_prefix), seed, v->private_size);
+            return key;
+        }
+    } else if (point && bhash_compat_ed25519_point((uintptr_t)point)) {
+        memcpy(key->data, point, v->public_size);
+        return key;
+    }
+    EVP_PKEY_free(key);
+    compat_error(BAD_KEY);
+    return NULL;
+}
+
+static EVP_PKEY *ed25519_generate(void) {
+    unsigned char seed[32];
+    EVP_PKEY *key = NULL;
+    if (bhash_compat_random((uintptr_t)seed, sizeof(seed))) key = ed25519_key(seed, NULL);
+    else compat_error(BAD_RANDOM);
+    compat_clear(seed, sizeof(seed));
+    return key;
+}
+
+EVP_PKEY *compat_ed25519_private(const unsigned char *der, size_t length) {
+    if (length != sizeof(ed_private_prefix) + 32 || memcmp(der, ed_private_prefix, sizeof(ed_private_prefix)))
+        return NULL;
+    return ed25519_key(der + sizeof(ed_private_prefix), NULL);
+}
+
+EVP_PKEY *compat_ed25519_spki(const unsigned char *der, size_t length) {
+    if (length != sizeof(ed_public_prefix) + 32 || memcmp(der, ed_public_prefix, sizeof(ed_public_prefix)))
+        return NULL;
+    return ed25519_key(NULL, der + sizeof(ed_public_prefix));
+}
+
+int compat_ed25519_encode(const EVP_PKEY *key, unsigned char *der, int public_only) {
+    if (!public_only) {
+        memcpy(der, key->der, key->der_length);
+        return (int)key->der_length;
+    }
+    const struct variant *v = by_id(key->type);
+    memcpy(der, ed_public_prefix, sizeof(ed_public_prefix));
+    memcpy(der + sizeof(ed_public_prefix), public_key(v, key), v->public_size);
+    return (int)(sizeof(ed_public_prefix) + v->public_size);
+}
+
+static EVP_PKEY *raw_ed25519(int type, const unsigned char *data, size_t length, int private_key) {
+    if (type != EVP_PKEY_ED25519 || !data || length != 32) {
+        compat_error(BAD_KEY);
+        return NULL;
+    }
+    return private_key ? ed25519_key(data, NULL) : ed25519_key(NULL, data);
+}
+
+EVP_PKEY *EVP_PKEY_new_raw_private_key(int type, ENGINE *engine, const unsigned char *data, size_t length) {
+    if (engine) {
+        compat_error(BAD_ARGUMENT);
+        return NULL;
+    }
+    return raw_ed25519(type, data, length, 1);
+}
+
+EVP_PKEY *EVP_PKEY_new_raw_public_key(int type, ENGINE *engine, const unsigned char *data, size_t length) {
+    if (engine) {
+        compat_error(BAD_ARGUMENT);
+        return NULL;
+    }
+    return raw_ed25519(type, data, length, 0);
+}
+
+static EVP_PKEY *raw_ed25519_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
+                                const unsigned char *data, size_t length, int private_key) {
+    if (libctx || (propq && *propq) || !compat_same_name(name, "ED25519")) {
+        compat_error(BAD_ARGUMENT);
+        return NULL;
+    }
+    return raw_ed25519(EVP_PKEY_ED25519, data, length, private_key);
+}
+
+EVP_PKEY *EVP_PKEY_new_raw_private_key_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
+                                           const unsigned char *data, size_t length) {
+    return raw_ed25519_ex(libctx, name, propq, data, length, 1);
+}
+
+EVP_PKEY *EVP_PKEY_new_raw_public_key_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
+                                          const unsigned char *data, size_t length) {
+    return raw_ed25519_ex(libctx, name, propq, data, length, 0);
+}
+
+static int get_raw_ed25519(const EVP_PKEY *key, unsigned char *data, size_t *length, const char *param) {
+    if (!key || key->type != EVP_PKEY_ED25519 || !length) return compat_error(BAD_KEY);
+    return EVP_PKEY_get_octet_string_param(key, param, data, data ? *length : 0, length);
+}
+
+int EVP_PKEY_get_raw_public_key(const EVP_PKEY *key, unsigned char *data, size_t *length) {
+    return get_raw_ed25519(key, data, length, OSSL_PKEY_PARAM_PUB_KEY);
+}
+
+int EVP_PKEY_get_raw_private_key(const EVP_PKEY *key, unsigned char *data, size_t *length) {
+    return get_raw_ed25519(key, data, length, OSSL_PKEY_PARAM_PRIV_KEY);
 }
 
 static EVP_PKEY *generate(const struct variant *v, const unsigned char *seed) {
@@ -525,7 +655,9 @@ EVP_PKEY *compat_mldsa_key(int type, const unsigned char *seed) {
 int EVP_PKEY_generate(EVP_PKEY_CTX *ctx, EVP_PKEY **key) {
     if (!ctx || !key || ctx->operation != KEYGEN) return compat_error(BAD_ARGUMENT);
     EVP_PKEY *next;
-    if (ctx->variant->family == EC_KEY) {
+    if (ctx->variant->family == ED25519_KEY) {
+        next = ed25519_generate();
+    } else if (ctx->variant->family == EC_KEY) {
         if (!ctx->ec_size) return compat_error(BAD_ARGUMENT);
         next = compat_ec_generate(ctx->ec_size);
     } else if (ctx->variant->family == RSA_KEY) next = compat_rsa_generate();
@@ -579,14 +711,16 @@ int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PAR
             if (priv || p->data_size != v->private_size) return compat_error(BAD_KEY);
             priv = p->data;
         } else if (!strcmp(p->key, OSSL_PKEY_PARAM_ML_DSA_SEED)) {
-            if (v->family == SLH_DSA || seed || p->data_size != v->seed_size) return compat_error(BAD_KEY);
+            if (v->family == SLH_DSA || v->family == ED25519_KEY || seed || p->data_size != v->seed_size) return compat_error(BAD_KEY);
             seed = p->data;
         } else return compat_error(BAD_ARGUMENT);
     }
     int public_only = selection == EVP_PKEY_PUBLIC_KEY;
     if (public_only ? (!pub || priv || seed) : (!priv && !seed)) return compat_error(BAD_KEY);
     EVP_PKEY *next;
-    if (seed) {
+    if (v->family == ED25519_KEY) {
+        next = ed25519_key(priv, pub);
+    } else if (seed) {
         next = generate(v, seed);
     } else {
         const unsigned char *encoded = public_only ? pub : priv;
@@ -629,8 +763,9 @@ int EVP_PKEY_get_octet_string_param(const EVP_PKEY *key, const char *name,
             value = public_key(v, key);
             size = v->public_size;
         }
-    } else if (v->family == EC_KEY) return compat_error(BAD_KEY);
-    else if (!strcmp(name, OSSL_PKEY_PARAM_PRIV_KEY) && key->length >= v->private_size) {
+    } else if (v->family == EC_KEY || (v->family == ED25519_KEY && !key->der)) {
+        return compat_error(BAD_KEY);
+    } else if (!strcmp(name, OSSL_PKEY_PARAM_PRIV_KEY) && key->length >= v->private_size) {
         value = key->data;
         size = v->private_size;
     } else if (v->family != SLH_DSA && !strcmp(name, OSSL_PKEY_PARAM_ML_DSA_SEED) && key->length == seed_offset(v) + v->seed_size) {
@@ -713,6 +848,7 @@ void EVP_SIGNATURE_free(EVP_SIGNATURE *sig) { free(sig); }
 static int signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARAM params[], enum operation op) {
     if (!ctx || !ctx->key || ctx->variant->family == ML_KEM || (sig && sig->variant != ctx->variant) ||
         (op == SIGN && (ctx->key->length < ctx->variant->private_size ||
+                        (ctx->variant->family == ED25519_KEY && !ctx->key->der) ||
                         ((ctx->variant->family == RSA_KEY || ctx->variant->family == EC_KEY) && !ctx->key->der))))
         return compat_error(BAD_KEY);
     init(ctx, op);
@@ -742,6 +878,11 @@ int EVP_PKEY_verify_init(EVP_PKEY_CTX *ctx) { return signature_init(ctx, NULL, N
 
 static int signature_operation(EVP_PKEY_CTX *ctx, const unsigned char *key, const unsigned char *msg,
                                size_t msglen, const unsigned char *sig) {
+    if (ctx->variant->family == ED25519_KEY) {
+        if (ctx->operation == SIGN)
+            return (int)bhash_compat_ed25519_sign((uintptr_t)sig, (uintptr_t)key, (uintptr_t)msg, msglen);
+        return (int)bhash_compat_ed25519_verify((uintptr_t)sig, (uintptr_t)key, (uintptr_t)msg, msglen);
+    }
     if (ctx->variant->family == SLH_DSA)
         return (int)bhash_compat_slh_dsa_operation(ctx->variant->profile, (uintptr_t)key, (uintptr_t)msg,
                                                    msglen, (uintptr_t)sig, (uintptr_t)ctx->context);

@@ -147,6 +147,14 @@ int EVP_DigestUpdate(EVP_MD_CTX *ctx, const void *data, size_t length);
 int EVP_DigestFinal_ex(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size);
 int EVP_Digest(const void *data, size_t length, unsigned char *out, unsigned int *size,
                const EVP_MD *md, ENGINE *engine);
+EVP_PKEY *EVP_PKEY_new_raw_private_key(int type, ENGINE *engine, const unsigned char *data, size_t length);
+EVP_PKEY *EVP_PKEY_new_raw_public_key(int type, ENGINE *engine, const unsigned char *data, size_t length);
+EVP_PKEY *EVP_PKEY_new_raw_private_key_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
+                                           const unsigned char *data, size_t length);
+EVP_PKEY *EVP_PKEY_new_raw_public_key_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
+                                          const unsigned char *data, size_t length);
+int EVP_PKEY_get_raw_public_key(const EVP_PKEY *key, unsigned char *data, size_t *length);
+int EVP_PKEY_get_raw_private_key(const EVP_PKEY *key, unsigned char *data, size_t *length);
 int EVP_PKEY_up_ref(EVP_PKEY *key);
 void EVP_PKEY_free(EVP_PKEY *key);
 int EVP_PKEY_get_id(const EVP_PKEY *key);

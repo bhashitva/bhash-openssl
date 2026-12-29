@@ -33,10 +33,12 @@ static EVP_PKEY *read_key(EVP_PKEY **out, const unsigned char **data, long lengt
         compat_error(BAD_KEY);
         return NULL;
     }
-    EVP_PKEY *key;
-    if (public_key && (key = compat_ec_spki(*data, size)) != NULL) {
-        // The named-curve SubjectPublicKeyInfo has already been validated.
-    } else if (public_key) {
+    EVP_PKEY *key = NULL;
+    if (public_key) {
+        key = compat_ed25519_spki(*data, size);
+        if (!key) key = compat_ec_spki(*data, size);
+    }
+    if (public_key && !key) {
         key = calloc(1, sizeof(*key) + RSA_BYTES);
         if (!key) {
             compat_error(NO_MEMORY);
@@ -49,9 +51,9 @@ static EVP_PKEY *read_key(EVP_PKEY **out, const unsigned char **data, long lengt
             EVP_PKEY_free(key);
             key = NULL;
         }
-    } else {
+    } else if (!public_key) {
         key = compat_key(*data, size);
-        if (key && key->type != EVP_PKEY_RSA && key->type != EVP_PKEY_EC) {
+        if (key && key->type != EVP_PKEY_RSA && key->type != EVP_PKEY_EC && key->type != EVP_PKEY_ED25519) {
             EVP_PKEY_free(key);
             key = NULL;
         }
@@ -77,14 +79,16 @@ EVP_PKEY *d2i_PUBKEY(EVP_PKEY **out, const unsigned char **data, long length) {
 }
 
 static int write_key(const EVP_PKEY *key, unsigned char **out, int public_key) {
-    if (!key || (key->type != EVP_PKEY_RSA && key->type != EVP_PKEY_EC) || (!public_key && !key->der)) {
+    if (!key || (key->type != EVP_PKEY_RSA && key->type != EVP_PKEY_EC && key->type != EVP_PKEY_ED25519) || (!public_key && !key->der)) {
         compat_error(BAD_KEY);
         return -1;
     }
     unsigned char der[RSA_DER_CAPACITY];
-    int length = key->type == EVP_PKEY_EC ? compat_ec_encode(key, der, public_key)
-                                          : (int)bhash_compat_rsa_encode((uintptr_t)der, sizeof(der), (uintptr_t)key->data,
-                                              key->der_length, public_key);
+    int length;
+    if (key->type == EVP_PKEY_ED25519) length = compat_ed25519_encode(key, der, public_key);
+    else if (key->type == EVP_PKEY_EC) length = compat_ec_encode(key, der, public_key);
+    else length = (int)bhash_compat_rsa_encode((uintptr_t)der, sizeof(der), (uintptr_t)key->data,
+                                               key->der_length, public_key);
     if (length > 0 && out) {
         if (*out) {
             memcpy(*out, der, (size_t)length);
