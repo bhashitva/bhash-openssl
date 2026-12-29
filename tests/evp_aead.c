@@ -75,7 +75,11 @@ static void crypt(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher, int encrypt, co
     }
     int result = encrypt ? EVP_EncryptFinal_ex(ctx, data + length, &bytes) :
                            EVP_DecryptFinal_ex(ctx, data + length, &bytes);
-    CHECK(result == valid && bytes == 0);
+    if (result != valid || bytes != 0) {
+        fprintf(stderr, "finalization mismatch for IV=%zu AAD=%d payload=%d tag=%d expected=%d result=%d bytes=%d\n",
+                iv_length, aad_length, length, tag_length, valid, result, bytes);
+        exit(1);
+    }
     if (!valid) ERR_clear_error();
     if (encrypt) {
         OSSL_PARAM params[] = {OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG, tag, tag_length), OSSL_PARAM_END};
@@ -176,6 +180,11 @@ static void exchange(FILE *file, int encrypt, int chacha) {
                     crypt(ctx, ciphers[k], 0, key, iv, cases[i].iv, aad, cases[i].aad, data, length, tag, tags, 0);
                     aad[0] ^= 1;
                 }
+                // Bhash requires an explicit tag. The OpenSSL ChaCha20-Poly1305
+                // provider expects the caller to supply one before finalization.
+#ifndef BHASH_OPENSSL_EVP_H
+                if (chacha) continue;
+#endif
                 memcpy(data, wire, length);
                 crypt(ctx, ciphers[k], 0, key, iv, cases[i].iv, aad, cases[i].aad, data, length, tag, 0, 0);
             }
