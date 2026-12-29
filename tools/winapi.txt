@@ -58,6 +58,8 @@ setsockopt देशीसॉकेटविकल्पलेख signed 5
 getsockopt देशीसॉकेटविकल्पपठन signed 5
 send देशीसॉकेटभेज signed 4
 recv देशीसॉकेटपठन signed 4
+recvfrom देशीसॉकेटपतापठन signed 6
+sendto देशीसॉकेटपताभेज signed 6
 WSAPoll देशीसॉकेटप्रतीक्षा signed 3
 SetHandleInformation देशीसंचिकागुणलेख unsigned 3
 InitOnceBeginInitialize देशीएकबारआरंभ unsigned 4

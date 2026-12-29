@@ -2320,7 +2320,7 @@ deadline expires first, `bhash_epoll_wait` reports
 deadline still caps an unfinished handshake. Use `bhash_epoll_tls_pending`
 to check when the loop has no remaining TLS watches. [OpenSSL TLS shutdown](https://docs.openssl.org/3.5/man3/SSL_shutdown/)
 
-## TLS 1.2 and TLS 1.3 command line
+## TLS and DTLS command line
 
 Use `bhash-openssl s_client -help` and `bhash-openssl s_server -help` for
 the supported options. Both commands default to TLS 1.3.
@@ -2347,6 +2347,15 @@ list. Combine either `ECDHE-RSA-` or `ECDHE-ECDSA-` with
 `AES128-GCM-SHA256`, `AES256-GCM-SHA384` or `CHACHA20-POLY1305`.
 Omitting `-cipher` enables all six suites. Use `-ciphersuites` for TLS 1.3.
 
+For DTLS 1.2, add `-dtls1_2` to both commands and use a UDP port.
+The client verifies the server certificate and identity. DTLS uses X25519
+and either `ECDHE-ECDSA-AES128-GCM-SHA256` with P-256 or
+`ECDHE-RSA-AES128-GCM-SHA256` with RSA-2048. Both suites are enabled by
+default. Use `-cipher` to select one. The optional `-mtu` sets the maximum
+UDP payload in bytes from 256 to 1200, with a default of 1200. Each command
+handles retransmission of handshake packets. The listener serves one peer
+at a time. Mutual TLS and OCSP stapling require a TLS mode.
+
 Both commands default to loopback port 4433. Use IPv4, bracketed IPv6, or
 `localhost`. For other DNS names, give the client a TCP resolver with
 `-dns address:port`. The server accepts a port alone or an address and port.
@@ -2363,7 +2372,8 @@ DER response supplied with `-status_file`.
 
 Use `-cert` for a PEM leaf followed by any intermediates. `-cert_chain`
 appends a separate PEM chain. Supply an unencrypted RSA, P-256 or P-384
-key with `-key`. TLS 1.3 also supports Ed25519. For mutual TLS, give the client its own certificate and
+key with `-key` for TLS. TLS 1.3 also supports Ed25519. For mutual TLS,
+give the client its own certificate and
 key and use `-Verify depth` on the server. The client's `-verify depth`
 and the server's `-Verify depth` limit the number of intermediate CAs.
 Verification failures return a nonzero exit status.

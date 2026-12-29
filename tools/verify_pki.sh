@@ -1025,6 +1025,78 @@ trap 'rm -rf -- "$stage"' EXIT
     echo 'Linux s_server to OpenSSL passed two connections, mTLS, IP SAN, ALPN and AES-128-GCM'
 
     for command in s_client s_server; do
+        "$pki" "$command" -help | grep -q -- '-dtls1_2'
+        for invalid in '-tls1_2' '-tls1_3' '-mtu 255' '-mtu 1201' '-cipher ECDHE-RSA-AES256-GCM-SHA384'; do
+            read -ra args <<<"$invalid"
+            if "$pki" "$command" -dtls1_2 "${args[@]}" -cert compat-chain.pem -key compat-key.pem; then exit 1; fi
+        done
+    done
+    mkfifo cli-dtls-input
+    exec 9<>dtls-input
+    for auth in ECDSA RSA; do
+        suite="ECDHE-$auth-AES128-GCM-SHA256"
+        site=server.example.test
+        identity=(-cert compat-server.pem -cert_chain compat-issuer.pem -key compat-key.pem)
+        if [[ $auth == RSA ]]; then
+            site=other.example.test
+            identity=(-cert compat-site.pem -key compat-site.key)
+        fi
+        port=$(python3 -c 'import socket; s=socket.socket(type=socket.SOCK_DGRAM); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+        printf 'openssl-dtls\n' >&9
+        timeout 25 "$reference" s_server -accept "127.0.0.1:$port" -dtls1_2 -listen -naccept 1 \
+            -cipher "$suite" -alpn http/1.1 -mtu 1200 -quiet -ign_eof "${identity[@]}" \
+            <&9 >cli-dtls-server.log 2>cli-dtls-server.err &
+        listener=$!
+        sleep .2
+        timeout 20 "$pki" s_client -connect "127.0.0.1:$port" -dtls1_2 -cipher "$suite" -mtu 1200 \
+            -CAfile compat-ca.pem -servername "$site" -verify_hostname "$site" -alpn h2,http/1.1 \
+            -showcerts -no_ign_eof <cli-dtls-input >cli-dtls-out 2>cli-dtls-err &
+        client=$!
+        exec 8>cli-dtls-input
+        printf 'bhash-dtls\n' >&8
+        for ((i=0; i<200; i++)); do
+            if grep -q 'openssl-dtls' cli-dtls-out && grep -q 'bhash-dtls' cli-dtls-server.log; then break; fi
+            sleep .05
+        done
+        exec 8>&-
+        if ! wait "$client" || ! wait "$listener"; then
+            cat cli-dtls-err cli-dtls-server.err
+            exit 1
+        fi
+        grep -q 'openssl-dtls' cli-dtls-out
+        grep -q 'bhash-dtls' cli-dtls-server.log
+        grep -q 'Protocol version: DTLSv1.2' cli-dtls-err
+        grep -q "Ciphersuite: $suite" cli-dtls-err
+        grep -q 'ALPN protocol: http/1.1' cli-dtls-err
+        grep -q 'Verification: OK' cli-dtls-err
+        grep -q 'BEGIN CERTIFICATE' cli-dtls-err
+
+        timeout 25 "$pki" s_server -accept 127.0.0.1:0 -naccept 1 -dtls1_2 -mtu 512 \
+            -www -alpn http/1.1 "${identity[@]}" >cli-dtls-listener.log 2>cli-dtls-listener.err &
+        listener=$!
+        for ((i=0; i<100; i++)); do
+            if grep -q '^ACCEPT ' cli-dtls-listener.err; then break; fi
+            sleep .05
+        done
+        port=$(awk '/^ACCEPT /{print $2; exit}' cli-dtls-listener.err)
+        [[ $port =~ ^[1-9][0-9]*$ ]]
+        if ! timeout 20 "$reference" s_client -connect "127.0.0.1:$port" -dtls1_2 -cipher "$suite" \
+            -groups X25519:P-256 -mtu 1200 -verify_return_error -CAfile compat-ca.pem \
+            -servername "$site" -verify_hostname "$site" -alpn http/1.1 -quiet -ign_eof \
+            <cli-request >cli-dtls-response; then
+            cat cli-dtls-listener.err
+            exit 1
+        fi
+        wait "$listener"
+        grep -q 'HTTP/1.0 200' cli-dtls-response
+        grep -q 'Protocol version: DTLSv1.2' cli-dtls-response
+        grep -q "Ciphersuite: $suite" cli-dtls-response
+        grep -q 'ALPN protocol: http/1.1' cli-dtls-response
+        echo "DTLS 1.2 CLI $suite passed in both directions"
+    done
+    exec 9>&-
+
+    for command in s_client s_server; do
         "$pki" "$command" -help | grep -q -- '-tls1_2'
         if "$pki" "$command" -tls1_2 -tls1_3 -cert compat-chain.pem -key compat-key.pem; then exit 1; fi
         if "$pki" "$command" -tls1_2 -ciphersuites TLS_AES_128_GCM_SHA256 -cert compat-chain.pem -key compat-key.pem; then exit 1; fi

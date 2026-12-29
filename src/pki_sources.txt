@@ -12,6 +12,7 @@ src/pki_cms_rsa.bhash
 src/pki_pfx.bhash
 src/pki_tls_cli.bhash
 src/pki_tls_io.bhash
+src/pki_dtls.bhash
 src/pki_key_cli.bhash
 src/pki_key_format.bhash
 src/pki_dgst.bhash
