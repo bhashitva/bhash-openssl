@@ -1996,6 +1996,92 @@ try {
 
     foreach ($command in 's_client','s_server') {
         $helpText = & $pki $command -help
+        Assert-Condition ($LASTEXITCODE -eq 0 -and ($helpText -join ' ') -match '-dtls1_2') "Missing DTLS 1.2 help for $command"
+        foreach ($invalid in '-tls1_2','-tls1_3','-mtu 255','-mtu 1201','-cipher ECDHE-RSA-AES256-GCM-SHA384') {
+            $badOptions = $invalid.Split(' ')
+            & $pki $command -dtls1_2 @badOptions -cert compat-chain.pem -key compat-key.pem 2>bad-dtls.err
+            Assert-Condition ($LASTEXITCODE -ne 0) "Invalid DTLS options accepted for $command $invalid"
+        }
+    }
+    foreach ($auth in 'ECDSA','RSA') {
+        $suite = "ECDHE-$auth-AES128-GCM-SHA256"
+        $site = 'server.example.test'
+        $identity = @('-cert','tls-server.pem','-cert_chain','cms-sign-issuer.pem','-key','compat-key.pem')
+        if ($auth -eq 'RSA') {
+            $site = 'other.example.test'
+            $identity = @('-cert','sni-server.pem','-cert_chain','cms-sign-issuer.pem','-key','compat-site.key')
+        }
+        $udp = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
+        $udpPort = $udp.Client.LocalEndPoint.Port
+        $udp.Dispose()
+        $argsServer = @('s_server','-accept',"127.0.0.1:$udpPort",'-dtls1_2','-listen','-naccept','1',
+            '-cipher',$suite,'-alpn','http/1.1','-mtu','1200','-quiet','-ign_eof') + $identity
+        $referenceServer = Start-Process -FilePath $OpenSsl -ArgumentList $argsServer -WorkingDirectory $stage `
+            -WindowStyle Hidden -PassThru -RedirectStandardInput (Join-Path $stage 'dtls-input') `
+            -RedirectStandardOutput (Join-Path $stage 'cli-dtls-server.log') -RedirectStandardError (Join-Path $stage 'cli-dtls-server.err')
+        $nativeClient = [Diagnostics.Process]::new()
+        $started = $false
+        try {
+            Start-Sleep -Milliseconds 300
+            $start = $nativeClient.StartInfo
+            $start.FileName = $pki
+            $start.WorkingDirectory = $stage
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $start.RedirectStandardInput = $true
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $clientArgs = @('s_client','-connect',"127.0.0.1:$udpPort",'-dtls1_2','-cipher',$suite,'-mtu','1200',
+                '-CAfile','compat-ca.pem','-servername',$site,'-verify_hostname',$site,'-alpn','h2,http/1.1',
+                '-showcerts','-no_ign_eof')
+            foreach ($item in $clientArgs) { $start.ArgumentList.Add($item) }
+            $started = $nativeClient.Start()
+            $diagnostics = $nativeClient.StandardError.ReadToEndAsync()
+            $reply = $nativeClient.StandardOutput.ReadLineAsync()
+            $nativeClient.StandardInput.WriteLine('bhash-dtls')
+            Assert-Condition ($reply.Wait(15000) -and $reply.Result -eq 'openssl-dtls') "DTLS s_client $suite payload missing."
+            $nativeClient.StandardInput.Close()
+            Wait-Success $nativeClient
+            Wait-Success $referenceServer
+            Assert-Condition ((Get-Content cli-dtls-server.log -Raw) -match 'bhash-dtls') 'DTLS OpenSSL server payload missing.'
+            $details = $diagnostics.Result
+            Assert-Condition ($details -match 'Protocol version: DTLSv1.2' -and $details -match "Ciphersuite: $suite" -and
+                $details -match 'ALPN protocol: http/1.1' -and $details -match 'Verification: OK' -and
+                $details -match 'BEGIN CERTIFICATE') "DTLS s_client $suite failed. $details"
+        } finally {
+            if (!$referenceServer.HasExited) { $referenceServer.Kill() }
+            if ($started -and !$nativeClient.HasExited) { $nativeClient.Kill(); $nativeClient.WaitForExit() }
+            $nativeClient.Dispose()
+            $nativeClient = $null
+        }
+
+        $cliError = Join-Path $stage 'cli-dtls-listener.err'
+        $cliArgs = @('s_server','-accept','127.0.0.1:0','-dtls1_2','-mtu','512','-www','-naccept','1',
+            '-alpn','http/1.1') + $identity
+        $nativeServer = Start-Process -FilePath $pki -WorkingDirectory $stage -WindowStyle Hidden -PassThru `
+            -ArgumentList $cliArgs -RedirectStandardError $cliError
+        $cliPort = 0
+        for ($i = 0; $i -lt 100 -and !$nativeServer.HasExited; $i++) {
+            if ((Get-Content -LiteralPath $cliError -First 1) -match '^ACCEPT (\d+)$') {
+                $cliPort = [int]$Matches[1]
+                break
+            }
+            Start-Sleep -Milliseconds 50
+        }
+        Assert-Condition ($cliPort -gt 0) "DTLS listener failed. $(Get-Content $cliError)"
+        $reply = $request | & $OpenSsl s_client -connect "127.0.0.1:$cliPort" -dtls1_2 -cipher $suite `
+            -groups X25519:P-256 -mtu 1200 -verify_return_error -CAfile compat-ca.pem -servername $site `
+            -verify_hostname $site -alpn http/1.1 -quiet -ign_eof 2>cli-dtls-openssl.err
+        Assert-Condition ($LASTEXITCODE -eq 0) "DTLS OpenSSL client failed. $(Get-Content cli-dtls-openssl.err)"
+        Wait-Success $nativeServer
+        $page = $reply -join "`n"
+        Assert-Condition ($page -match 'HTTP/1.0 200' -and $page -match 'Protocol version: DTLSv1.2' -and
+            $page -match "Ciphersuite: $suite" -and $page -match 'ALPN protocol: http/1.1') "DTLS s_server $suite failed."
+        "DTLS 1.2 CLI $suite passed in both directions"
+    }
+
+    foreach ($command in 's_client','s_server') {
+        $helpText = & $pki $command -help
         Assert-Condition ($LASTEXITCODE -eq 0 -and ($helpText -join ' ') -match '-tls1_2') "Missing TLS 1.2 help for $command"
         & $pki $command -tls1_2 -tls1_3 -cert compat-chain.pem -key compat-key.pem 2>bad-cli12.err
         Assert-Condition ($LASTEXITCODE -ne 0) 'Conflicting TLS versions were accepted.'
@@ -2099,7 +2185,7 @@ try {
     if ($nativeServer -and $nativeServer.HasExited) {
         "Bhash listener exited with status $($nativeServer.ExitCode)"
     }
-    foreach ($log in @('server.err','client.err')) {
+    foreach ($log in @('server.err','client.err','cli-dtls-server.err','cli-dtls-listener.err','cli-dtls-openssl.err')) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 12 }
     }
     throw
