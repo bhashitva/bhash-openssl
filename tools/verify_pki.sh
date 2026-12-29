@@ -1050,14 +1050,15 @@ trap 'rm -rf -- "$stage"' EXIT
                 args+=(drop)
                 groups=()
             fi
-            timeout 20 "$quic_reference" "${args[@]}" >cli-quic-port 2>cli-quic-reference.err &
+            port_file="cli-quic-$profile-$group-port"
+            timeout 20 "$quic_reference" "${args[@]}" >"$port_file" 2>cli-quic-reference.err &
             listener=$!
             for ((i=0; i<100; i++)); do
-                if [[ -s cli-quic-port ]]; then break; fi
+                if [[ -s "$port_file" ]]; then break; fi
                 sleep .05
             done
-            port=$(head -1 cli-quic-port)
-            [[ $port =~ ^[1-9][0-9]*$ ]]
+            port=$(head -1 "$port_file")
+            if [[ ! $port =~ ^[1-9][0-9]*$ ]]; then cat cli-quic-reference.err; exit 1; fi
             if ! printf 'bhash-quic\n' | timeout 20 "$pki" s_client -quic -connect "127.0.0.1:$port" \
                 -alpn bhash-test "${groups[@]}" -servername "$site" -verify_hostname "$site" -CAfile compat-ca.pem \
                 -showcerts -no_ign_eof >cli-quic-out 2>cli-quic-err || ! wait "$listener"; then
@@ -1071,19 +1072,20 @@ trap 'rm -rf -- "$stage"' EXIT
             grep -q 'Verification: OK' cli-quic-err
             grep -q 'BEGIN CERTIFICATE' cli-quic-err
 
+            listener_err="cli-quic-$profile-$group.err"
             timeout 20 "$pki" s_server -quic -accept 127.0.0.1:0 -naccept 1 -www -alpn bhash-test \
-                -cert "$cert" -key "$key" "${groups[@]}" -ciphersuites "$suite" >cli-quic-listener.log 2>cli-quic-listener.err &
+                -cert "$cert" -key "$key" "${groups[@]}" -ciphersuites "$suite" >cli-quic-listener.log 2>"$listener_err" &
             listener=$!
             for ((i=0; i<100; i++)); do
-                if grep -q '^ACCEPT ' cli-quic-listener.err; then break; fi
+                if grep -q '^ACCEPT ' "$listener_err"; then break; fi
                 sleep .05
             done
-            port=$(awk '/^ACCEPT /{print $2; exit}' cli-quic-listener.err)
+            port=$(awk '/^ACCEPT /{print $2; exit}' "$listener_err")
             [[ $port =~ ^[1-9][0-9]*$ ]]
             if ! timeout 20 "$reference" s_client -quic -connect "127.0.0.1:$port" -alpn bhash-test \
                 -groups "$group" -ciphersuites "$suite" -verify_return_error -CAfile compat-ca.pem -servername "$site" \
                 -verify_hostname "$site" -quiet -ign_eof <cli-request >cli-quic-response || ! wait "$listener"; then
-                cat cli-quic-listener.err cli-quic-response
+                cat "$listener_err" cli-quic-response
                 exit 1
             fi
             grep -q 'HTTP/1.0 200' cli-quic-response
