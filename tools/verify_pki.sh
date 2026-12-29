@@ -59,6 +59,7 @@ cbc_reference=$PWD/build/evp-cbc-reference
 gcm=$PWD/build/evp-aead
 gcm_reference=$PWD/build/evp-aead-reference
 gcm_fixture=$PWD/tests/enc_gcm.b64
+cli_groups=$PWD/tools/verify_cli_groups.py
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 (
@@ -1023,6 +1024,8 @@ trap 'rm -rf -- "$stage"' EXIT
     done
     wait "$listener"
     echo 'Linux s_server to OpenSSL passed two connections, mTLS, IP SAN, ALPN and AES-128-GCM'
+
+    python3 "$cli_groups" "$pki" "$reference" "$quic_reference" compat-server.pem compat-issuer.pem
 
     for command in s_client s_server; do
         "$pki" "$command" -help | grep -q -- '-quic'

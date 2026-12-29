@@ -17,6 +17,11 @@ extern const SSL_METHOD *OSSL_QUIC_server_method(void);
 extern SSL_CTX *SSL_CTX_new(const SSL_METHOD *);
 extern void SSL_CTX_free(SSL_CTX *);
 extern void SSL_CTX_set_alpn_select_cb(SSL_CTX *, select_cb, void *);
+extern void SSL_CTX_set_msg_callback(SSL_CTX *,
+    void (*)(int, int, int, const void *, size_t, SSL *, void *));
+extern const char *SSL_get0_group_name(SSL *);
+#define SSL3_RT_HANDSHAKE 22
+#define SSL3_MT_CLIENT_HELLO 1
 extern int SSL_CTX_use_certificate_chain_file(SSL_CTX *, const char *);
 extern int SSL_CTX_use_PrivateKey_file(SSL_CTX *, const char *, int);
 extern int SSL_CTX_set_ciphersuites(SSL_CTX *, const char *);
@@ -53,6 +58,19 @@ static int fail(int line) {
 }
 #define CHECK(test) do { if (!(test)) return fail(__LINE__); } while (0)
 
+// Count TLS ClientHellos, independently of QUIC packet retransmissions.
+static unsigned client_hellos;
+
+static void observe_handshake(int sent, int version, int type, const void *message,
+                              size_t size, SSL *ssl, void *arg) {
+    (void)version;
+    (void)ssl;
+    (void)arg;
+    if (!sent && type == SSL3_RT_HANDSHAKE && size &&
+        ((const unsigned char *)message)[0] == SSL3_MT_CLIENT_HELLO)
+        ++client_hellos;
+}
+
 static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *length,
                            const unsigned char *in, unsigned int size, void *arg) {
     (void)ssl;
@@ -76,6 +94,7 @@ int main(int argc, char **argv) {
     CHECK(SSL_CTX_use_certificate_chain_file(ctx, argv[1]));
     CHECK(SSL_CTX_use_PrivateKey_file(ctx, argv[2], SSL_FILETYPE_PEM));
     SSL_CTX_set_alpn_select_cb(ctx, select_protocol, NULL);
+    SSL_CTX_set_msg_callback(ctx, observe_handshake);
     udp_socket fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     CHECK(fd != INVALID_SOCKET);
     struct sockaddr_in addr = {0};
@@ -101,6 +120,9 @@ int main(int argc, char **argv) {
     CHECK(conn);
     char buf[64];
     CHECK(SSL_read(conn, buf, sizeof(buf)) == 11 && !memcmp(buf, "bhash-quic\n", 11));
+    const char *group = SSL_get0_group_name(conn);
+    CHECK(group);
+    fprintf(stderr, "Group: %s\nClientHellos: %u\n", group, client_hellos);
     CHECK(SSL_write(conn, "openssl-quic\n", 13) == 13);
     CHECK(SSL_stream_conclude(conn, 0));
     CHECK(SSL_shutdown(conn) >= 0);

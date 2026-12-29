@@ -79,7 +79,7 @@ $quicTlsReference = Join-Path $output 'quic-tls-reference.exe'
 Copy-Item -LiteralPath $sslDll.FullName,$cryptoDll -Destination $output -Force
 # Link the independent reference listener to the same OpenSSL DLL as the CLI.
 $sslImports = @('SSL_set_quic_tls_early_data_enabled','SSL_set_quic_tls_cbs','SSL_set_quic_tls_transport_params','SSL_set_accept_state',
-    'SSL_set_connect_state','SSL_set_shutdown','OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb',
+    'SSL_set_connect_state','SSL_set_shutdown','OSSL_QUIC_server_method','SSL_CTX_new','SSL_CTX_free','SSL_CTX_set_alpn_select_cb','SSL_CTX_set_msg_callback',
     'SSL_CTX_use_certificate_chain_file','SSL_CTX_use_PrivateKey_file','SSL_CTX_set_ciphersuites','SSL_CTX_ctrl',
     'SSL_new_listener','SSL_set_fd','SSL_listen','SSL_accept_connection','SSL_read','SSL_write',
     'SSL_stream_conclude','SSL_shutdown','SSL_get_shutdown','SSL_free','TLS_server_method','TLS_client_method',
@@ -1993,6 +1993,9 @@ try {
     Assert-Condition ($page -match 'HTTP/1.0 200' -and $page -match 'ALPN protocol: http/1.1' -and
         $page -match "Ciphersuite: $suite") 's_server HTTP exchange failed.'
     "Windows s_server to $version passed mTLS, ALPN and AES-128-GCM"
+
+    Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_groups.py'),$pki,$OpenSsl,$quicReference,
+        'tls-server.pem','cms-sign-issuer.pem')
 
     foreach ($command in 's_client','s_server') {
         $helpText = & $pki $command -help
