@@ -67,7 +67,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | --- | --- |
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
-| `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
+| `x509.h`, `pem.h` | DER certificates, PEM certificates, public keys and PKCS#8 private keys, subject and issuer common names, fingerprints and TLS identity checks |
 | `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
@@ -108,6 +108,31 @@ on `X509_STORE_CTX_get0_param`, then call `X509_verify_cert` once per
 initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
+
+### PEM public keys and encrypted PKCS#8
+
+Include `<openssl/pem.h>`. Use `PEM_write_bio_PUBKEY` and `PEM_read_bio_PUBKEY`
+for SubjectPublicKeyInfo in a `PUBLIC KEY` block. The supported keys are RSA-2048,
+P-256, P-384, Ed25519 and X25519. The corresponding `FILE *` functions are
+`PEM_write_PUBKEY` and `PEM_read_PUBKEY`.
+
+Pass `EVP_aes_128_cbc()`, `EVP_aes_192_cbc()` or `EVP_aes_256_cbc()` to
+`PEM_write_bio_PrivateKey` or `PEM_write_bio_PKCS8PrivateKey` to write
+`ENCRYPTED PRIVATE KEY`. Use `PEM_read_bio_PrivateKey` to read it. For encrypted
+DER, use `i2d_PKCS8PrivateKey_bio` and `d2i_PKCS8PrivateKey_bio`. A null cipher
+writes unencrypted PKCS#8. The file variants use the caller's open stream.
+
+Writers use PBES2 with PBKDF2-HMAC-SHA256, 100,000 iterations, a random
+16-byte salt and a random 16-byte IV. Readers accept PBKDF2 with HMAC-SHA1,
+SHA256, SHA384 or SHA512, up to 1,000,000 iterations and 1,024 salt bytes.
+The encrypted DER object must fit within 8,192 bytes. AES-CBC provides
+confidentiality without authentication.
+
+Pass password bytes and their length when writing, or supply a callback.
+The callback receives a 1,024-byte buffer and a flag of 1 for writing or 0
+for reading. Return the byte count or a negative value to cancel. With no
+callback, use a NUL-terminated password as userdata. There is no interactive
+prompt. A failed read preserves the caller's existing key.
 
 ### X25519 key generation and agreement
 

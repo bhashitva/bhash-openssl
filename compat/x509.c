@@ -1,15 +1,16 @@
 #include "internal.h"
 
-static const unsigned char *field(const unsigned char **cursor, const unsigned char *end,
-                                  int tag, size_t *length) {
+const unsigned char *compat_der_field(const unsigned char **cursor, const unsigned char *end,
+                                      int tag, size_t *length) {
     const unsigned char *p = *cursor;
     if (end - p < 2 || *p++ != tag) return NULL;
     size_t n = *p++;
     if (n >= 128) {
         size_t count = n - 128;
-        if (!count || count > 4 || count > (size_t)(end - p)) return NULL;
+        if (!count || count > 4 || count > (size_t)(end - p) || !*p) return NULL;
         n = 0;
         while (count--) n = n * 256 + *p++;
+        if (n < 128) return NULL;
     }
     if (n > (size_t)(end - p)) return NULL;
     *length = n;
@@ -21,7 +22,7 @@ X509 *d2i_X509(X509 **out, const unsigned char **data, long length) {
     if (!data || !*data || length <= 0) goto invalid;
     const unsigned char *end = *data;
     size_t contents;
-    if (!field(&end, *data + length, 48, &contents)) goto invalid;
+    if (!compat_der_field(&end, *data + length, 48, &contents)) goto invalid;
     size_t size = (size_t)(end - *data);
     uint64_t view[20] = {0};
     if (!bhash_compat_cert((uintptr_t)view, (uintptr_t)*data, size)) goto invalid;
@@ -78,10 +79,10 @@ X509_CRL *d2i_X509_CRL(X509_CRL **out, const unsigned char **data, long length) 
     if (!data || !*data || length <= 0) goto invalid;
     const unsigned char *end = *data;
     size_t size;
-    const unsigned char *p = field(&end, *data + length, 48, &size);
+    const unsigned char *p = compat_der_field(&end, *data + length, 48, &size);
     if (!p || end - *data > 120000) goto invalid;
-    if (!field(&p, end, 48, &size) || !field(&p, end, 48, &size)) goto invalid;
-    const unsigned char *signature = field(&p, end, 3, &size);
+    if (!compat_der_field(&p, end, 48, &size) || !compat_der_field(&p, end, 48, &size)) goto invalid;
+    const unsigned char *signature = compat_der_field(&p, end, 3, &size);
     if (!signature || size < 2 || *signature || p != end) goto invalid;
     size = (size_t)(end - *data);
     X509_CRL *crl = malloc(sizeof(*crl) + size);
@@ -140,18 +141,18 @@ int X509_NAME_get_text_by_NID(const X509_NAME *name, int nid, char *buf, int len
     if (!name || nid != NID_commonName) return -1;
     const unsigned char *cursor = name->der;
     size_t size;
-    const unsigned char *p = field(&cursor, name->der + name->length, 48, &size);
+    const unsigned char *p = compat_der_field(&cursor, name->der + name->length, 48, &size);
     if (!p) return -1;
     while (p < cursor) {
-        const unsigned char *set = field(&p, cursor, 49, &size);
+        const unsigned char *set = compat_der_field(&p, cursor, 49, &size);
         if (!set) return -1;
         while (set < p) {
-            const unsigned char *item = field(&set, p, 48, &size);
+            const unsigned char *item = compat_der_field(&set, p, 48, &size);
             if (!item) return -1;
-            const unsigned char *oid = field(&item, set, 6, &size);
+            const unsigned char *oid = compat_der_field(&item, set, 6, &size);
             if (!oid || size != 3 || memcmp(oid, "\x55\x04\x03", 3)) continue;
             if (item == set) return -1;
-            const unsigned char *value = field(&item, set, *item, &size);
+            const unsigned char *value = compat_der_field(&item, set, *item, &size);
             if (!value) return -1;
             if (!buf) return (int)size;
             if (length <= 0) return -1;
@@ -225,28 +226,4 @@ X509 *PEM_read_bio_X509(BIO *bio, X509 **out, pem_password_cb *callback, void *u
         *out = cert;
     }
     return cert;
-}
-
-EVP_PKEY *PEM_read_bio_PrivateKey(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, void *userdata) {
-    (void)callback;
-    (void)userdata;
-    bhash_pem pem = compat_read_pem(bio);
-    EVP_PKEY *key = NULL;
-    if (pem) {
-        const char *label = (const char *)bhash_pem_name(pem);
-        const char *header = (const char *)bhash_pem_header(pem);
-        unsigned char *data = (unsigned char *)bhash_pem_data(pem);
-        size_t length = bhash_pem_length(pem);
-        if ((!header || !*header) && (!strcmp(label, "PRIVATE KEY") ||
-            !strcmp(label, "EC PRIVATE KEY") || !strcmp(label, "RSA PRIVATE KEY")))
-            key = compat_key(data, length);
-        compat_clear(data, length);
-        bhash_pem_free(pem);
-    }
-    if (!key) compat_error(BAD_KEY);
-    else if (out) {
-        EVP_PKEY_free(*out);
-        *out = key;
-    }
-    return key;
 }
