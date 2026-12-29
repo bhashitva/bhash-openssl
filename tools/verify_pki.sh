@@ -1025,6 +1025,76 @@ trap 'rm -rf -- "$stage"' EXIT
     echo 'Linux s_server to OpenSSL passed two connections, mTLS, IP SAN, ALPN and AES-128-GCM'
 
     for command in s_client s_server; do
+        "$pki" "$command" -help | grep -q -- '-quic'
+        if "$pki" "$command" -quic -cert compat-chain.pem -key compat-key.pem; then exit 1; fi
+        for invalid in '-tls1_2' '-dtls1_2' '-mtu 1200' '-groups unsupported' '-cipher ECDHE-RSA-AES128-GCM-SHA256'; do
+            read -ra args <<<"$invalid"
+            if "$pki" "$command" -quic -alpn bhash-test "${args[@]}" -cert compat-chain.pem -key compat-key.pem; then exit 1; fi
+        done
+    done
+    for profile in ec rsa; do
+        site=server.example.test
+        cert=compat-chain.pem
+        key=compat-key.pem
+        suite=TLS_AES_256_GCM_SHA384
+        if [[ $profile == rsa ]]; then
+            site=other.example.test
+            cert=compat-site.pem
+            key=compat-site.key
+            suite=TLS_CHACHA20_POLY1305_SHA256
+        fi
+        for group in X25519 MLKEM512 MLKEM768 MLKEM1024 X25519MLKEM768 SecP256r1MLKEM768 SecP384r1MLKEM1024; do
+            args=("$cert" "$key" "$group")
+            groups=(-groups "$group")
+            if [[ $group == X25519 ]]; then
+                args+=(drop)
+                groups=()
+            fi
+            timeout 20 "$quic_reference" "${args[@]}" >cli-quic-port 2>cli-quic-reference.err &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if [[ -s cli-quic-port ]]; then break; fi
+                sleep .05
+            done
+            port=$(head -1 cli-quic-port)
+            [[ $port =~ ^[1-9][0-9]*$ ]]
+            if ! printf 'bhash-quic\n' | timeout 20 "$pki" s_client -quic -connect "127.0.0.1:$port" \
+                -alpn bhash-test "${groups[@]}" -servername "$site" -verify_hostname "$site" -CAfile compat-ca.pem \
+                -showcerts -no_ign_eof >cli-quic-out 2>cli-quic-err || ! wait "$listener"; then
+                cat cli-quic-reference.err cli-quic-err
+                exit 1
+            fi
+            grep -q 'openssl-quic' cli-quic-out
+            grep -q 'Protocol version: QUICv1' cli-quic-err
+            grep -q 'Ciphersuite: TLS_AES_128_GCM_SHA256' cli-quic-err
+            grep -q 'ALPN protocol: bhash-test' cli-quic-err
+            grep -q 'Verification: OK' cli-quic-err
+            grep -q 'BEGIN CERTIFICATE' cli-quic-err
+
+            timeout 20 "$pki" s_server -quic -accept 127.0.0.1:0 -naccept 1 -www -alpn bhash-test \
+                -cert "$cert" -key "$key" "${groups[@]}" -ciphersuites "$suite" >cli-quic-listener.log 2>cli-quic-listener.err &
+            listener=$!
+            for ((i=0; i<100; i++)); do
+                if grep -q '^ACCEPT ' cli-quic-listener.err; then break; fi
+                sleep .05
+            done
+            port=$(awk '/^ACCEPT /{print $2; exit}' cli-quic-listener.err)
+            [[ $port =~ ^[1-9][0-9]*$ ]]
+            if ! timeout 20 "$reference" s_client -quic -connect "127.0.0.1:$port" -alpn bhash-test \
+                -groups "$group" -ciphersuites "$suite" -verify_return_error -CAfile compat-ca.pem -servername "$site" \
+                -verify_hostname "$site" -quiet -ign_eof <cli-request >cli-quic-response || ! wait "$listener"; then
+                cat cli-quic-listener.err cli-quic-response
+                exit 1
+            fi
+            grep -q 'HTTP/1.0 200' cli-quic-response
+            grep -q 'Protocol version: QUICv1' cli-quic-response
+            grep -q "Ciphersuite: $suite" cli-quic-response
+            grep -q 'ALPN protocol: bhash-test' cli-quic-response
+            echo "QUIC CLI $profile $group passed in both directions"
+        done
+    done
+
+    for command in s_client s_server; do
         "$pki" "$command" -help | grep -q -- '-dtls1_2'
         for invalid in '-tls1_2' '-tls1_3' '-mtu 255' '-mtu 1201' '-cipher ECDHE-RSA-AES256-GCM-SHA384'; do
             read -ra args <<<"$invalid"
