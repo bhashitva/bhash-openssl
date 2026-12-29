@@ -13,7 +13,19 @@ int compat_same_name(const char *a, const char *b) {
 }
 
 struct evp_md_st { int size, block; };
+static const EVP_MD sha1 = {20, 64};
 static const EVP_MD sha256 = {32, 64}, sha384 = {48, 128}, sha512 = {64, 128};
+
+const EVP_MD *compat_digest_by_name(const char *name) {
+    if (compat_same_name(name, "SHA1") || compat_same_name(name, "SHA-1")) return &sha1;
+    if (compat_same_name(name, "SHA256") || compat_same_name(name, "SHA-256") ||
+        compat_same_name(name, "SHA2-256")) return EVP_sha256();
+    if (compat_same_name(name, "SHA384") || compat_same_name(name, "SHA-384") ||
+        compat_same_name(name, "SHA2-384")) return EVP_sha384();
+    if (compat_same_name(name, "SHA512") || compat_same_name(name, "SHA-512") ||
+        compat_same_name(name, "SHA2-512")) return EVP_sha512();
+    return NULL;
+}
 
 const EVP_MD *EVP_sha256(void) { return &sha256; }
 const EVP_MD *EVP_sha384(void) { return &sha384; }

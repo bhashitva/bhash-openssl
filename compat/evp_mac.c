@@ -101,17 +101,7 @@ int EVP_MAC_CTX_get_params(EVP_MAC_CTX *ctx, OSSL_PARAM params[]) {
     return 1;
 }
 
-static const EVP_MD *find_digest(const char *name) {
-    if (compat_same_name(name, "SHA256") || compat_same_name(name, "SHA-256") ||
-        compat_same_name(name, "SHA2-256")) return EVP_sha256();
-    if (compat_same_name(name, "SHA384") || compat_same_name(name, "SHA-384") ||
-        compat_same_name(name, "SHA2-384")) return EVP_sha384();
-    if (compat_same_name(name, "SHA512") || compat_same_name(name, "SHA-512") ||
-        compat_same_name(name, "SHA2-512")) return EVP_sha512();
-    return NULL;
-}
-
-static int set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char *key, size_t keylen) {
+int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char *key, size_t keylen) {
     if (!md || !key || keylen > INT_MAX) return compat_error(BAD_MAC);
     unsigned char block[128] = {0};
     size_t size = (size_t)EVP_MD_get_block_size(md);
@@ -149,7 +139,7 @@ static int configure(EVP_MAC_CTX *ctx, const unsigned char *key, size_t keylen, 
             if (length >= sizeof(name)) return compat_error(BAD_MAC);
             memcpy(name, p->data, length);
             name[length] = 0;
-            md = find_digest(name);
+            md = compat_digest_by_name(name);
             if (!md) return compat_error(BAD_MAC);
         } else if (!strcmp(p->key, OSSL_MAC_PARAM_KEY)) {
             if (p->data_type != OSSL_PARAM_OCTET_STRING || !p->data) return compat_error(BAD_MAC);
@@ -162,7 +152,7 @@ static int configure(EVP_MAC_CTX *ctx, const unsigned char *key, size_t keylen, 
                 return compat_error(BAD_MAC);
         } else return compat_error(BAD_MAC);
     }
-    if (key) return set_key(ctx, md, key, keylen);
+    if (key) return compat_hmac_set_key(ctx, md, key, keylen);
     if (ctx->digest != md) {
         compat_clear(ctx, sizeof(*ctx));
         ctx->digest = md;
@@ -214,7 +204,7 @@ unsigned char *EVP_Q_mac(OSSL_LIB_CTX *libctx, const char *name, const char *pro
     EVP_MAC_CTX *ctx = EVP_MAC_CTX_new(mac);
     EVP_MAC_free(mac);
     if (!ctx) return NULL;
-    if (subalg) ctx->digest = find_digest(subalg);
+    if (subalg) ctx->digest = compat_digest_by_name(subalg);
     int ok = (!subalg || ctx->digest) && EVP_MAC_init(ctx, key, keylen, params) && EVP_MAC_update(ctx, data, datalen);
     unsigned char *allocated = NULL;
     if (ok && !out) {
