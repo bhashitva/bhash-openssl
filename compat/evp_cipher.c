@@ -173,10 +173,12 @@ int EVP_CipherInit_ex2(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher, const unsi
     if (!ctx || (!cipher && !ctx->cipher) || enc < -1 || enc > 1) return compat_error(BAD_CIPHER);
     if (enc == -1) enc = ctx->encrypt;
     if (cipher) {
+        // EVP reinitialization preserves the padding flag until an explicit reset.
+        int padding = ctx->cipher ? ctx->padding : 1;
         EVP_CIPHER_CTX_reset(ctx);
         ctx->cipher = cipher;
         ctx->iv_length = EVP_CIPHER_get_iv_length(cipher);
-        ctx->padding = 1;
+        ctx->padding = padding;
     } else if (ctx->started || ctx->finished || ctx->encrypt != enc) {
         // Reuse the key if requested, but never carry a consumed nonce into a new message.
         compat_clear(ctx->work, sizeof(ctx->work));

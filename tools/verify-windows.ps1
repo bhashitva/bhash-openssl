@@ -135,7 +135,7 @@ $gcmReference = Join-Path $output 'evp-aead-reference.exe'
 $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIPHER_CTX_new',
     'EVP_CIPHER_CTX_free','EVP_CipherInit_ex','EVP_CipherUpdate','EVP_CipherFinal_ex','EVP_CIPHER_CTX_ctrl',
     'EVP_aes_128_cbc','EVP_aes_192_cbc','EVP_aes_256_cbc','EVP_CIPHER_CTX_set_padding','EVP_CipherInit_ex2',
-    'EVP_aes_192_gcm','EVP_aes_256_gcm','EVP_chacha20_poly1305','EVP_EncryptInit_ex2','EVP_CIPHER_get_key_length','EVP_CIPHER_get_iv_length','EVP_CIPHER_get_mode',
+    'EVP_aes_192_gcm','EVP_aes_256_gcm','EVP_chacha20_poly1305','EVP_EncryptInit_ex2','EVP_CIPHER_get_key_length','EVP_CIPHER_get_iv_length','EVP_CIPHER_get_block_size','EVP_CIPHER_get_mode',
     'EVP_CIPHER_CTX_copy','EVP_CIPHER_CTX_reset','EVP_CIPHER_CTX_get_key_length','EVP_CIPHER_CTX_get_iv_length',
     'EVP_CIPHER_CTX_get_block_size','EVP_CIPHER_CTX_is_encrypting','EVP_CIPHER_CTX_set_params','EVP_CIPHER_CTX_get_params',
     'EVP_EncryptInit_ex','EVP_EncryptUpdate','EVP_EncryptFinal_ex','EVP_DecryptInit_ex','EVP_DecryptInit_ex2',

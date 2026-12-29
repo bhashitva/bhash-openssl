@@ -83,6 +83,9 @@ static void bad_inputs(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher,
         ERR_clear_error();
     }
     CHECK(EVP_DecryptInit_ex(ctx, cipher, NULL, key, iv));
+    CHECK(EVP_DecryptFinal_ex(ctx, output, &n) && n == 0);
+    CHECK(EVP_DecryptInit_ex(ctx, cipher, NULL, key, iv));
+    CHECK(EVP_CIPHER_CTX_set_padding(ctx, 1));
     CHECK(!EVP_DecryptFinal_ex(ctx, output, &n) && n == 0);
     ERR_clear_error();
     CHECK(EVP_DecryptInit_ex(ctx, cipher, NULL, key, iv));
