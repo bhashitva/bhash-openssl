@@ -86,6 +86,7 @@ src/mldsa_poly.bhash
 src/mldsa.bhash
 src/evp_mldsa.bhash
 src/evp_rsa.bhash
+src/evp_ec.bhash
 src/slh_dsa.bhash
 src/tls_mldsa.bhash
 src/tls_hybrid.bhash

@@ -128,6 +128,8 @@ $dsa = Join-Path $output 'evp-mldsa.exe'
 $dsaReference = Join-Path $output 'evp-mldsa-reference.exe'
 $slh = Join-Path $output 'evp-slh_dsa.exe'
 $slhReference = Join-Path $output 'evp-slh_dsa-reference.exe'
+$ecEvp = Join-Path $output 'evp-ec.exe'
+$ecReference = Join-Path $output 'evp-ec-reference.exe'
 $rsaEvp = Join-Path $output 'evp-rsa.exe'
 $rsaReference = Join-Path $output 'evp-rsa-reference.exe'
 $rand = Join-Path $output 'evp-rand.exe'
@@ -146,6 +148,8 @@ $gcm = Join-Path $output 'evp-aead.exe'
 $gcmReference = Join-Path $output 'evp-aead-reference.exe'
 $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIPHER_CTX_new',
     'EVP_CIPHER_CTX_free','EVP_CipherInit_ex','EVP_CipherUpdate','EVP_CipherFinal_ex','EVP_CIPHER_CTX_ctrl',
+    'EVP_PKEY_CTX_set_ec_paramgen_curve_nid','EVP_PKEY_get_group_name','EVP_PKEY_derive_init',
+    'EVP_PKEY_derive_set_peer','EVP_PKEY_derive',
     'EVP_PKEY_CTX_set_rsa_keygen_bits','EVP_PKEY_CTX_set_rsa_padding','EVP_PKEY_CTX_set_rsa_pss_saltlen',
     'EVP_PKEY_CTX_set_rsa_mgf1_md','EVP_PKEY_CTX_set_signature_md','EVP_PKEY_get_bits',
     'EVP_PKEY_sign_init','EVP_PKEY_verify_init','EVP_DigestSignUpdate','EVP_DigestVerifyUpdate',
@@ -189,7 +193,7 @@ Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @($quicSource,
     (Join-Path $output 'bhashopenssl-compat.lib'),'-o',$quicCompat) + $controlLibs)
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @('-DBHASH_REFERENCE',$quicSource,
     $importLibrary,$evpLibrary,'-o',$quicCompatReference) + $controlLibs)
-foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf','rand','rsa')) {
+foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf','rand','rsa','ec')) {
     Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
         '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
         (Join-Path $PSScriptRoot "../tests/evp_$algorithm.c"),$evpLibrary,'-o',(Join-Path $output "evp-$algorithm-reference.exe"))
@@ -217,6 +221,10 @@ try {
     Invoke-Checked $dsaReference @('generate','openssl')
     Invoke-Checked $dsa @('verify','openssl')
     Invoke-Checked $dsaReference @('verify','bhash')
+    foreach ($action in 'generate','derive','verify') {
+        Invoke-Checked $ecEvp @($action,'bhash')
+        Invoke-Checked $ecReference @($action,'openssl')
+    }
     Invoke-Checked $rsaEvp @('generate','bhash')
     Invoke-Checked $rsaReference @('generate','openssl')
     Invoke-Checked $rsaEvp @('verify','openssl')

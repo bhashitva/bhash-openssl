@@ -104,7 +104,7 @@ static int digest_signature_init(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, OSSL_LIB_
     EVP_PKEY_CTX *next = EVP_PKEY_CTX_new_from_pkey(libctx, key, propq);
     if (!next) return 0;
     int ok;
-    if (key->type == EVP_PKEY_RSA) {
+    if (key->type == EVP_PKEY_RSA || key->type == EVP_PKEY_EC) {
         ok = sign ? EVP_PKEY_sign_init(next) : EVP_PKEY_verify_init(next);
         ok = ok && EVP_PKEY_CTX_set_signature_md(next, md ? md : EVP_sha256()) &&
              (!params || EVP_PKEY_CTX_set_params(next, params)) &&
@@ -148,18 +148,18 @@ int EVP_DigestVerifyInit_ex(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const char *md
 }
 
 int EVP_DigestSignUpdate(EVP_MD_CTX *ctx, const void *data, size_t length) {
-    if (!ctx || !compat_rsa_operation(ctx->pctx, 1)) return compat_error(BAD_ARGUMENT);
+    if (!ctx || !compat_digest_operation(ctx->pctx, 1)) return compat_error(BAD_ARGUMENT);
     return EVP_DigestUpdate(ctx, data, length);
 }
 
 int EVP_DigestVerifyUpdate(EVP_MD_CTX *ctx, const void *data, size_t length) {
-    if (!ctx || !compat_rsa_operation(ctx->pctx, 0)) return compat_error(BAD_ARGUMENT);
+    if (!ctx || !compat_digest_operation(ctx->pctx, 0)) return compat_error(BAD_ARGUMENT);
     return EVP_DigestUpdate(ctx, data, length);
 }
 
 // Finalize a copy so callers can continue updating the original digest.
 static int digest_signature_final(EVP_MD_CTX *ctx, unsigned char *sig, size_t *siglen, int sign) {
-    if (!ctx || !compat_rsa_operation(ctx->pctx, sign)) return compat_error(BAD_ARGUMENT);
+    if (!ctx || !compat_digest_operation(ctx->pctx, sign)) return compat_error(BAD_ARGUMENT);
     if (sign && !sig) return EVP_PKEY_sign(ctx->pctx, NULL, siglen, NULL, 0);
     EVP_MD_CTX copy = *ctx;
     copy.pctx = NULL;
@@ -208,7 +208,8 @@ EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
         return NULL;
     }
     if (type >= 4) return compat_mldsa_key(types[type], (const unsigned char *)bhash_compat_mldsa_seed((uintptr_t)der, length));
-    EVP_PKEY *key = malloc(sizeof(*key) + length);
+    if (type == 2) return compat_ec_private(der, length);
+    EVP_PKEY *key = calloc(1, sizeof(*key) + length);
     if (!key) {
         compat_error(NO_MEMORY);
         return NULL;

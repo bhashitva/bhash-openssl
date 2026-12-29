@@ -68,7 +68,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `rsa.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA-2048 key generation and signatures, P-256, P-384 and Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA |
+| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -108,6 +108,27 @@ on `X509_STORE_CTX_get0_param`, then call `X509_verify_cert` once per
 initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
+
+### EC key generation, ECDSA and ECDH
+
+Include `<openssl/ec.h>` and `<openssl/evp.h>`. Use `EVP_EC_gen("prime256v1")`
+or `EVP_EC_gen("secp384r1")`. The names `P-256` and `P-384` also work.
+With an EC key generation context, select the group with `EVP_PKEY_CTX_set_group_name`,
+the `group` parameter or `EVP_PKEY_CTX_set_ec_paramgen_curve_nid` before generating.
+
+Use `EVP_DigestSign` and `EVP_DigestVerify` or their streaming forms with SHA-256,
+SHA-384 or SHA-512. Use `EVP_PKEY_sign` and `EVP_PKEY_verify` for precomputed hashes.
+ECDSA signatures are DER encoded. Allocate `EVP_PKEY_get_size(key)` bytes and use
+the actual length returned by signing.
+
+Import a public point with `EVP_PKEY_fromdata` using `group` and `pub` or exchange
+DER keys using `i2d_PUBKEY` and `d2i_PUBKEY`. The supported points are uncompressed.
+Private keys use SEC1 DER or unencrypted PKCS#8 on input and SEC1 DER on output.
+
+For ECDH, create a context from the private key, call `EVP_PKEY_derive_init` and
+set the peer with `EVP_PKEY_derive_set_peer`. Both keys must use the same curve.
+Call `EVP_PKEY_derive` with a null buffer to query the size, then with a buffer
+of that size. The raw shared secret is 32 bytes for P-256 or 48 for P-384.
 
 ### RSA key generation and signatures
 
