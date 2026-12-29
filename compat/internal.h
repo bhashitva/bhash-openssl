@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+int64_t bhash_compat_random(uintptr_t dest, int64_t length);
 int64_t bhash_compat_file(uintptr_t path, uintptr_t dest, int64_t capacity);
 uintptr_t bhash_compat_bio_data(bhash_bio bio);
 bhash_bio bhash_compat_bio_stream(uintptr_t context, uintptr_t read, uintptr_t write);
@@ -82,7 +83,7 @@ int64_t bhash_compat_chacha_final(uintptr_t work, int64_t length, int64_t aad_le
 
 enum compat_error {
     BAD_ARGUMENT = 1, NO_MEMORY, BAD_BIO, BAD_CERT, BAD_KEY, BAD_TRUST,
-    BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD, BAD_REVOCATION, BAD_CIPHER, BAD_MAC, BAD_KDF
+    BAD_DIGEST, BAD_CONFIGURATION, BAD_HANDSHAKE, BAD_RECORD, BAD_REVOCATION, BAD_CIPHER, BAD_MAC, BAD_KDF, BAD_RANDOM
 };
 
 int compat_error_at(enum compat_error code, const char *file, int line, const char *function);

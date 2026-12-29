@@ -1,5 +1,13 @@
 // Native adapter helpers. Keep the English ABI and object ownership in
 // compat/ and the TLS, certificate and key operations in the Bhash core.
+// Never leave a partially filled output buffer on an OS entropy failure.
+फलन संगतयादृच्छिक(निर्गत: पूर्णांक, आकार: पूर्णांक) -> पूर्णांक {
+    यदि (निर्गत == 0 || आकार < 0) { लौटाओ 0; }
+    यदि (पीकेयादृच्छिक(निर्गत, आकार)) { लौटाओ 1; }
+    साफकरो(निर्गत, आकार);
+    लौटाओ 0;
+}
+
 फलन स्मृतिडेटापता(स्मृति: पूर्णांक) -> पूर्णांक {
     यदि (स्मृति == 0 || टीसीपीस्मृतिहै(स्मृति) || शब्दपढ़ो(स्मृति) == 0) { लौटाओ 0; }
     लौटाओ शब्दपढ़ो(स्मृति) + शब्दपढ़ो(स्मृति + 0x08);

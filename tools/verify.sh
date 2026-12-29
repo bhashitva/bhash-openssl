@@ -35,12 +35,17 @@ cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude tests/tls13_control
 cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" -Iinclude \
     tests/tls13_controls.c tests/openssl_compat_tcp.c build/libbhashopenssl.a \
     "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o build/tls13-controls-reference
-for algorithm in mlkem mldsa slh_dsa aead cbc hmac kdf; do
+for algorithm in mlkem mldsa slh_dsa aead cbc hmac kdf rand; do
     cc -std=c17 -Wall -Wextra -Werror -Icompat/include -Iinclude "tests/evp_$algorithm.c" \
         build/libbhashopenssl_compat.a -o "build/evp-$algorithm"
     cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" "tests/evp_$algorithm.c" \
         "$OPENSSL_REFERENCE/libcrypto.a" -pthread -ldl -o "build/evp-$algorithm-reference"
 done
+
+# Use the original library core with a test-only syscall boundary.
+cc -std=c17 -Wall -Wextra -Werror -Icompat/include tests/rand_failure.c \
+    build/bhashopenssl-core.o build/libbhashopenssl_compat.a -o build/rand-failure
+timeout 15s build/rand-failure
 
 cc -std=c17 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -fno-pie \
     -nostdlib -static -no-pie -Iinclude tests/smoke.c tests/smoke_start.S build/libbhashopenssl.a \
