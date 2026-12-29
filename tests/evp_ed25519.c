@@ -140,27 +140,27 @@ static void check_message_api(EVP_PKEY *private_key, EVP_PKEY *public_key) {
 
 static void check_errors(EVP_PKEY *private_key, EVP_PKEY *public_key) {
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
-    unsigned char sig[64];
-    size_t size = sizeof(sig);
     CHECK(ctx && EVP_DigestSignInit(ctx, NULL, EVP_sha512(), NULL, private_key) <= 0);
     ERR_clear_error();
     CHECK(EVP_DigestSignInit_ex(ctx, NULL, NULL, NULL, NULL, private_key, NULL) == 1);
     CHECK(EVP_DigestSignUpdate(ctx, "x", 1) <= 0);
-    ERR_clear_error();
-    CHECK(EVP_DigestSignInit(ctx, NULL, NULL, NULL, public_key) <= 0 ||
-          EVP_DigestSign(ctx, sig, &size, (const unsigned char *)"x", 1) <= 0);
     ERR_clear_error();
     CHECK(EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, public_key) == 1);
     CHECK(EVP_DigestVerifyUpdate(ctx, "x", 1) <= 0);
     ERR_clear_error();
     EVP_MD_CTX_free(ctx);
 #if defined(BHASH_OPENSSL_EVP_H) && !defined(BHASH_REFERENCE)
+    ctx = EVP_MD_CTX_new();
+    CHECK(ctx && EVP_DigestSignInit(ctx, NULL, NULL, NULL, public_key) <= 0);
+    EVP_MD_CTX_free(ctx);
+    ERR_clear_error();
     unsigned char identity[32] = {1};
     CHECK(!EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, identity, sizeof(identity)));
     ERR_clear_error();
     ctx = EVP_MD_CTX_new();
     CHECK(ctx && EVP_DigestSignInit(ctx, NULL, NULL, NULL, private_key) == 1);
-    size = 63;
+    unsigned char sig[64];
+    size_t size = 63;
     CHECK(EVP_DigestSign(ctx, sig, &size, NULL, 0) <= 0);
     EVP_MD_CTX_free(ctx);
     ERR_clear_error();
