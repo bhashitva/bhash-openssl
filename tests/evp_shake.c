@@ -52,7 +52,7 @@ static void metadata(const struct variant *v, EVP_MD *md) {
 }
 
 static void one_shot(FILE *file, int write, EVP_MD_CTX *ctx, const EVP_MD *md, size_t input, size_t length) {
-    CHECK(EVP_DigestInit_ex(ctx, md, NULL) == 1 && EVP_MD_CTX_get_size(ctx) == -1);
+    CHECK(EVP_DigestInit_ex(ctx, md, NULL) == 1);
     CHECK(EVP_DigestUpdate(ctx, input ? message : NULL, input) == 1);
     output[length] = 0xa5;
     CHECK(EVP_DigestFinalXOF(ctx, output, length) == 1 && output[length] == 0xa5);
@@ -102,7 +102,7 @@ static void parameters(FILE *file, int write, EVP_MD_CTX *ctx, const EVP_MD *md)
     CHECK(EVP_DigestFinal_ex(ctx, output, &count) == 1 && count == length);
     compare(file, write, count);
 
-    CHECK(EVP_DigestInit_ex(ctx, md, NULL) == 1);
+    CHECK(EVP_DigestInit_ex(ctx, md, NULL) == 1 && EVP_MD_CTX_get_size(ctx) == (int)length);
     length = 231;
     params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_SIZE, &length);
     CHECK(EVP_MD_CTX_set_params(ctx, params) == 1);
@@ -118,7 +118,8 @@ static void parameters(FILE *file, int write, EVP_MD_CTX *ctx, const EVP_MD *md)
 }
 
 static void errors(EVP_MD_CTX *ctx, const EVP_MD *md) {
-    CHECK(EVP_DigestInit_ex(ctx, md, NULL) == 1);
+    CHECK(EVP_MD_CTX_reset(ctx) == 1);
+    CHECK(EVP_DigestInit_ex(ctx, md, NULL) == 1 && EVP_MD_CTX_get_size(ctx) == -1);
     CHECK(!EVP_DigestFinal_ex(ctx, output, NULL));
     ERR_clear_error();
     CHECK(EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) == 1);

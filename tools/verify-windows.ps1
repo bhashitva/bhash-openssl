@@ -168,7 +168,7 @@ $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIP
     'EVP_DigestSignFinal','EVP_DigestVerifyFinal','EVP_DigestSignInit_ex','EVP_sha384','EVP_sha512',
     'EVP_shake128','EVP_shake256','EVP_MD_xof','EVP_MD_get_flags','EVP_MD_get_params',
     'EVP_MD_gettable_ctx_params','EVP_MD_settable_ctx_params','EVP_MD_CTX_get_params','EVP_MD_CTX_set_params',
-    'EVP_MD_CTX_ctrl','EVP_DigestFinalXOF','EVP_DigestSqueeze',
+    'EVP_MD_CTX_reset','EVP_MD_CTX_ctrl','EVP_DigestFinalXOF','EVP_DigestSqueeze',
     'EVP_sha3_224','EVP_sha3_256','EVP_sha3_384','EVP_sha3_512','EVP_get_digestbyname','EVP_Q_digest',
     'EVP_MD_fetch','EVP_MD_free','EVP_MD_up_ref','EVP_MD_is_a','EVP_MD_get0_name','EVP_MD_get_type',
     'EVP_MD_get_size','EVP_MD_get_block_size','EVP_MD_CTX_get_size_ex','EVP_MD_CTX_get0_md','EVP_MD_CTX_dup',

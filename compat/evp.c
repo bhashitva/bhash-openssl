@@ -221,6 +221,7 @@ EVP_MD_CTX *EVP_MD_CTX_dup(const EVP_MD_CTX *in) {
 }
 
 int EVP_DigestInit(EVP_MD_CTX *ctx, const EVP_MD *md) {
+    EVP_MD_CTX_reset(ctx);
     return EVP_DigestInit_ex(ctx, md, NULL);
 }
 
@@ -235,10 +236,12 @@ int EVP_DigestInit_ex(EVP_MD_CTX *ctx, const EVP_MD *md, ENGINE *engine) {
     if (!ctx || engine) return compat_error(BAD_DIGEST);
     if (!md) md = ctx->md;
     if (!md) return compat_error(BAD_DIGEST);
+    // Reinitializing the same XOF clears the sponge but preserves its configured length.
+    size_t xoflen = ctx->md == md ? ctx->xoflen : SIZE_MAX;
     EVP_MD_CTX_reset(ctx);
     ctx->md = md;
     if (EVP_MD_xof(md)) {
-        ctx->xoflen = SIZE_MAX;
+        ctx->xoflen = xoflen;
         return (int)bhash_compat_shake((uintptr_t)ctx->work, md->block, 0, 0, 0, 0);
     }
     return (int)md->hash((uintptr_t)ctx->work, md->size, 0, 0, 0, 0);
