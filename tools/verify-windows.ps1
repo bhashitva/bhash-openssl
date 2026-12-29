@@ -130,6 +130,8 @@ $slh = Join-Path $output 'evp-slh_dsa.exe'
 $slhReference = Join-Path $output 'evp-slh_dsa-reference.exe'
 $xEvp = Join-Path $output 'evp-x25519.exe'
 $xReference = Join-Path $output 'evp-x25519-reference.exe'
+$sha3Evp = Join-Path $output 'evp-sha3.exe'
+$sha3Reference = Join-Path $output 'evp-sha3-reference.exe'
 $pkcs8Evp = Join-Path $output 'evp-pkcs8.exe'
 $pkcs8Reference = Join-Path $output 'evp-pkcs8-reference.exe'
 $edEvp = Join-Path $output 'evp-ed25519.exe'
@@ -162,7 +164,11 @@ $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIP
     'EVP_PKEY_CTX_set_rsa_mgf1_md','EVP_PKEY_CTX_set_signature_md','EVP_PKEY_get_bits',
     'EVP_PKEY_sign_init','EVP_PKEY_verify_init','EVP_DigestSignUpdate','EVP_DigestVerifyUpdate',
     'EVP_DigestSignFinal','EVP_DigestVerifyFinal','EVP_DigestSignInit_ex','EVP_sha384','EVP_sha512',
-    'EVP_Digest','i2d_PrivateKey','i2d_PUBKEY','d2i_AutoPrivateKey','d2i_PUBKEY',
+    'EVP_sha3_224','EVP_sha3_256','EVP_sha3_384','EVP_sha3_512','EVP_get_digestbyname','EVP_Q_digest',
+    'EVP_MD_fetch','EVP_MD_free','EVP_MD_up_ref','EVP_MD_is_a','EVP_MD_get0_name','EVP_MD_get_type',
+    'EVP_MD_get_size','EVP_MD_get_block_size','EVP_MD_CTX_get_size_ex','EVP_MD_CTX_get0_md','EVP_MD_CTX_dup',
+    'EVP_DigestInit_ex','EVP_DigestInit_ex2','EVP_DigestUpdate','EVP_DigestFinal_ex','EVP_DigestFinal',
+    'OSSL_PARAM_construct_uint','EVP_Digest','i2d_PrivateKey','i2d_PUBKEY','d2i_AutoPrivateKey','d2i_PUBKEY',
     'RAND_bytes','RAND_priv_bytes','ERR_peek_error','ERR_get_error','ERR_error_string',
     'EVP_KDF_fetch','EVP_KDF_is_a','EVP_KDF_get0_name','EVP_KDF_free','EVP_KDF_CTX_new','EVP_KDF_CTX_free',
     'EVP_KDF_CTX_kdf','EVP_KDF_CTX_dup','EVP_KDF_CTX_reset','EVP_KDF_CTX_get_params','EVP_KDF_CTX_set_params',
@@ -204,7 +210,7 @@ Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @($quicSource,
     (Join-Path $output 'bhashopenssl-compat.lib'),'-o',$quicCompat) + $controlLibs)
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @('-DBHASH_REFERENCE',$quicSource,
     $importLibrary,$evpLibrary,'-o',$quicCompatReference) + $controlLibs)
-foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf','rand','rsa','ec','ed25519','x25519','pkcs8')) {
+foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf','rand','rsa','ec','ed25519','x25519','pkcs8','sha3')) {
     Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
         '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
         (Join-Path $PSScriptRoot "../tests/evp_$algorithm.c"),$evpLibrary,'-o',(Join-Path $output "evp-$algorithm-reference.exe"))
@@ -232,6 +238,10 @@ try {
     Invoke-Checked $dsaReference @('generate','openssl')
     Invoke-Checked $dsa @('verify','openssl')
     Invoke-Checked $dsaReference @('verify','bhash')
+    Invoke-Checked $sha3Evp @('generate','bhash.sha3')
+    Invoke-Checked $sha3Reference @('generate','openssl.sha3')
+    Invoke-Checked $sha3Evp @('verify','openssl.sha3')
+    Invoke-Checked $sha3Reference @('verify','bhash.sha3')
     Invoke-Checked $pkcs8Evp @('generate','bhash')
     Invoke-Checked $pkcs8Reference @('generate','openssl')
     foreach ($digest in 'SHA1','SHA384','SHA512') {

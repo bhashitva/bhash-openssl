@@ -83,6 +83,8 @@ int64_t bhash_compat_staple(bhash_tls13 tls, uintptr_t file, uintptr_t directory
     int64_t count, uintptr_t response, int64_t length, int64_t leaf_only);
 int64_t bhash_compat_crls(bhash_tls13 tls, uintptr_t file, uintptr_t paths, int64_t count,
     uintptr_t lists, int64_t list_count, int64_t leaf_only);
+int64_t bhash_compat_sha3(uintptr_t work, int64_t size, uintptr_t source, int64_t count,
+    int64_t total, uintptr_t out);
 int64_t bhash_compat_hash(uintptr_t work, int64_t size, uintptr_t source, int64_t count,
     int64_t total, uintptr_t out);
 
@@ -109,11 +111,13 @@ int compat_same_name(const char *a, const char *b);
 const EVP_MD *compat_digest_by_name(const char *name);
 int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char *key, size_t keylen);
 
+enum { MAX_DIGEST_BLOCK = 144 };
 struct evp_md_ctx_st {
     const EVP_MD *md;
     EVP_PKEY_CTX *pctx;
     uint64_t work[208];
-    unsigned char tail[128];
+    unsigned char tail[MAX_DIGEST_BLOCK];
+    int finalized;
     size_t used, total;
 };
 int64_t bhash_compat_quic_match_id(bhash_quic conn, uintptr_t id);
