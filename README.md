@@ -2320,10 +2320,10 @@ deadline expires first, `bhash_epoll_wait` reports
 deadline still caps an unfinished handshake. Use `bhash_epoll_tls_pending`
 to check when the loop has no remaining TLS watches. [OpenSSL TLS shutdown](https://docs.openssl.org/3.5/man3/SSL_shutdown/)
 
-## TLS 1.3 command line
+## TLS 1.2 and TLS 1.3 command line
 
 Use `bhash-openssl s_client -help` and `bhash-openssl s_server -help` for
-the supported options. Both commands use the native TLS implementation.
+the supported options. Both commands default to TLS 1.3.
 For a local HTTP test, start a listener with a certificate whose DNS SAN
 includes `server.example.test`.
 
@@ -2340,6 +2340,13 @@ printf 'GET / HTTP/1.0\r\n\r\n' | build/bhash-openssl s_client \
     -alpn http/1.1 -ign_eof -showcerts
 ```
 
+To repeat this test with TLS 1.2, add `-tls1_2` to both commands.
+For a P-256 server certificate, add `-cipher ECDHE-ECDSA-AES128-GCM-SHA256`
+to select one suite. The TLS 1.2 `-cipher` option accepts a colon-separated
+list. Combine either `ECDHE-RSA-` or `ECDHE-ECDSA-` with
+`AES128-GCM-SHA256`, `AES256-GCM-SHA384` or `CHACHA20-POLY1305`.
+Omitting `-cipher` enables all six suites. Use `-ciphersuites` for TLS 1.3.
+
 Both commands default to loopback port 4433. Use IPv4, bracketed IPv6, or
 `localhost`. For other DNS names, give the client a TCP resolver with
 `-dns address:port`. The server accepts a port alone or an address and port.
@@ -2355,13 +2362,13 @@ trust store. `-status` requires a valid OCSP staple. The server can send a
 DER response supplied with `-status_file`.
 
 Use `-cert` for a PEM leaf followed by any intermediates. `-cert_chain`
-appends a separate PEM chain. Supply an unencrypted RSA, P-256 or Ed25519
-key with `-key`. For mutual TLS, give the client its own certificate and
+appends a separate PEM chain. Supply an unencrypted RSA, P-256 or P-384
+key with `-key`. TLS 1.3 also supports Ed25519. For mutual TLS, give the client its own certificate and
 key and use `-Verify depth` on the server. The client's `-verify depth`
 and the server's `-Verify depth` limit the number of intermediate CAs.
 Verification failures return a nonzero exit status.
 
-Use `-alpn` with comma-separated protocol names. `-ciphersuites` selects
+Use `-alpn` with comma-separated protocol names. For TLS 1.3, `-ciphersuites` selects
 one of `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384` or
 `TLS_CHACHA20_POLY1305_SHA256`. Without it, all three are available.
 The commands relay application bytes between stdin, the connection and
