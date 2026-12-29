@@ -1,4 +1,4 @@
-"""Check the CLI's TLS 1.3 and QUIC group negotiation with OpenSSL 3.5."""
+"""Check CLI group negotiation and session diagnostics with OpenSSL 3.5."""
 
 import re
 import socket
@@ -89,6 +89,30 @@ def check_trace(label, expected):
     count = trace.count("ClientHello")
     if count != expected or "ServerHello" not in trace:
         raise RuntimeError(f"{label} expected {expected} ClientHellos, saw {count}")
+    return trace.count("NewSessionTicket")
+
+
+def check_session(label, protocol, details, role, hellos, read, written, tickets):
+    lines = details.decode("ascii").splitlines()
+    retry = "yes" if hellos == 2 else "no"
+    direction = "received" if role == "connect" else "sent"
+    expected = [
+        f"SSL_{role}: handshake started", "Handshake complete", "Session: New",
+        f"HelloRetryRequest: {retry}", "Early data: not sent", "Session closed",
+        f"Application bytes read: {read}", f"Application bytes written: {written}",
+        f"Session tickets {direction}: {tickets}",
+    ]
+    if protocol == "QUIC":
+        expected.extend(["QUIC Retry: no", "QUIC packets lost: 0", "QUIC probes sent: 0"])
+    else:
+        expected.extend(["Key updates received: 0", "Key updates sent: 0"])
+    for line in expected:
+        if lines.count(line) != 1:
+            raise RuntimeError(f"{label} expected {line!r}: {lines}")
+    if not any(re.fullmatch(r"Handshake time \(ms\): \d+", line) for line in lines):
+        raise RuntimeError(f"{label} missing handshake timing: {lines}")
+    if tickets and not any(re.fullmatch(r"Last ticket lifetime \(s\): [1-9]\d*", line) for line in lines):
+        raise RuntimeError(f"{label} missing ticket lifetime: {lines}")
 
 
 def check_client(protocol, options, case):
@@ -103,11 +127,12 @@ def check_client(protocol, options, case):
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         server = [openssl, "s_server", *options, "-accept", f"127.0.0.1:{port}",
-                  "-www", "-naccept", "1", "-groups", selected, "-cert", leaf,
+                  "-www", "-naccept", "1", "-num_tickets", "2", "-groups", selected, "-cert", leaf,
                   "-cert_chain", issuer, "-key", "compat-key.pem",
                   "-msg", "-msgfile", label + ".msg"]
         data = request
-    client = [pki, "s_client", *options, "-groups", groups, *trust,
+    client = [pki, "s_client", *options, "-groups", groups, *trust, "-state",
+              "-quiet" if name == "preset" else "-brief",
               "-no_ign_eof" if protocol == "QUIC" else "-ign_eof"]
     reply, details = exchange(label, server, client, data, port)
     expected = b"openssl-quic" if protocol == "QUIC" else b"HTTP/1.0 200"
@@ -117,14 +142,20 @@ def check_client(protocol, options, case):
         reference = Path(label + ".err").read_text().lower().splitlines()
         if f"clienthellos: {hellos}" not in reference or f"group: {selected.lower()}" not in reference:
             raise RuntimeError(f"{label} incorrect OpenSSL handshake: {reference}")
+        tickets = int(next(line.split(": ")[1] for line in reference if line.startswith("tickets: ")))
     else:
-        check_trace(label, hellos)
+        tickets = check_trace(label, hellos)
+        if tickets != 2:
+            raise RuntimeError(f"{label} expected two OpenSSL tickets, saw {tickets}")
+    check_session(label, protocol, details, "connect", hellos, len(reply), len(data), tickets)
+    if b"Handshake time" in reply or b"Application bytes" in reply:
+        raise RuntimeError(f"{label} state output leaked into application data")
 
 
 def check_server(protocol, options, case):
     name, groups, offered, selected, hellos = case
     label = f"groups-{protocol}-server-{name}"
-    server = [pki, "s_server", *options, "-accept", "127.0.0.1:0", "-naccept", "1",
+    server = [pki, "s_server", *options, "-state", "-accept", "127.0.0.1:0", "-naccept", "1",
               "-www", "-groups", groups, *identity]
     client = [openssl, "s_client", *options, "-groups", offered, *trust,
               "-quiet", "-ign_eof", "-msg", "-msgfile", label + ".msg"]
@@ -132,6 +163,10 @@ def check_server(protocol, options, case):
     if b"HTTP/1.0 200" not in reply or f"Group: {selected}".encode() not in reply.splitlines():
         raise RuntimeError(f"{label} unexpected response: {reply!r}")
     check_trace(label, hellos)
+    details = Path(label + ".err").read_bytes()
+    check_session(label, protocol, details, "accept", hellos, len(request), len(reply), 0)
+    if b"Session: New" not in reply.splitlines() or b"Application bytes" in reply:
+        raise RuntimeError(f"{label} incorrect HTTP session summary: {reply!r}")
 
 
 for protocol, option in (("TLS 1.3", "-tls1_3"), ("QUIC", "-quic")):
@@ -142,3 +177,4 @@ for protocol, option in (("TLS 1.3", "-tls1_3"), ("QUIC", "-quic")):
     for case in server_cases:
         check_server(protocol, options, case)
     print(f"{protocol} CLI group lists passed in both directions", flush=True)
+    print(f"{protocol} CLI session diagnostics passed in both directions", flush=True)

@@ -22,6 +22,7 @@ extern void SSL_CTX_set_msg_callback(SSL_CTX *,
 extern const char *SSL_get0_group_name(SSL *);
 #define SSL3_RT_HANDSHAKE 22
 #define SSL3_MT_CLIENT_HELLO 1
+#define SSL3_MT_NEWSESSION_TICKET 4
 extern int SSL_CTX_use_certificate_chain_file(SSL_CTX *, const char *);
 extern int SSL_CTX_use_PrivateKey_file(SSL_CTX *, const char *, int);
 extern int SSL_CTX_set_ciphersuites(SSL_CTX *, const char *);
@@ -60,15 +61,17 @@ static int fail(int line) {
 
 // Count TLS ClientHellos, independently of QUIC packet retransmissions.
 static unsigned client_hellos;
+static unsigned tickets;
 
 static void observe_handshake(int sent, int version, int type, const void *message,
                               size_t size, SSL *ssl, void *arg) {
     (void)version;
     (void)ssl;
     (void)arg;
-    if (!sent && type == SSL3_RT_HANDSHAKE && size &&
-        ((const unsigned char *)message)[0] == SSL3_MT_CLIENT_HELLO)
-        ++client_hellos;
+    if (type != SSL3_RT_HANDSHAKE || !size) return;
+    unsigned char kind = ((const unsigned char *)message)[0];
+    if (!sent && kind == SSL3_MT_CLIENT_HELLO) ++client_hellos;
+    if (sent && kind == SSL3_MT_NEWSESSION_TICKET) ++tickets;
 }
 
 static int select_protocol(SSL *ssl, const unsigned char **out, unsigned char *length,
@@ -122,7 +125,7 @@ int main(int argc, char **argv) {
     CHECK(SSL_read(conn, buf, sizeof(buf)) == 11 && !memcmp(buf, "bhash-quic\n", 11));
     const char *group = SSL_get0_group_name(conn);
     CHECK(group);
-    fprintf(stderr, "Group: %s\nClientHellos: %u\n", group, client_hellos);
+    fprintf(stderr, "Group: %s\nClientHellos: %u\nTickets: %u\n", group, client_hellos, tickets);
     CHECK(SSL_write(conn, "openssl-quic\n", 13) == 13);
     CHECK(SSL_stream_conclude(conn, 0));
     CHECK(SSL_shutdown(conn) >= 0);

@@ -1961,6 +1961,11 @@ try {
     $referenceServer = Start-Process @launch
     Wait-OpenSslListener $referenceServer $port
     $request = "GET / HTTP/1.0`r`n`r`n"
+    $rejected = $request | & $pki s_client -connect "127.0.0.1:$port" -CAfile cms-sign-ca.pem `
+        -verify_hostname wrong.example.test -quiet -state 2>cli-rejected.err
+    $failure = Get-Content cli-rejected.err -Raw
+    Assert-Condition ($LASTEXITCODE -ne 0 -and !$rejected -and $failure -match 'Handshake failed' -and
+        $failure -notmatch 'Handshake complete') "Incorrect failed handshake diagnostics. $failure"
     $response = $request | & $pki s_client -connect "127.0.0.1:$port" -servername server.example.test `
         -CAfile cms-sign-ca.pem -cert client-chain.pem -key client.key -alpn h2,http/1.1 `
         -ciphersuites $suite -quiet
@@ -2037,13 +2042,18 @@ try {
             }
             Assert-Condition ($udpPort -gt 0) "OpenSSL QUIC listener failed. $(Get-Content cli-quic-reference.err)"
             $clientArgs = @('s_client','-quic','-connect',"127.0.0.1:$udpPort",'-alpn','bhash-test',
-                '-servername',$site,'-verify_hostname',$site,'-CAfile','compat-ca.pem','-showcerts','-no_ign_eof') + $groups
+                '-servername',$site,'-verify_hostname',$site,'-CAfile','compat-ca.pem','-showcerts','-state','-no_ign_eof') + $groups
             $nativeClient = Start-Process -FilePath $pki -WorkingDirectory $stage -WindowStyle Hidden -PassThru `
                 -ArgumentList $clientArgs -RedirectStandardInput $quicInput `
                 -RedirectStandardOutput (Join-Path $stage 'cli-quic-out') -RedirectStandardError (Join-Path $stage 'cli-quic-err')
             Wait-Success $nativeClient
             Wait-Success $referenceServer
             $details = Get-Content cli-quic-err -Raw
+            if ($group -eq 'X25519') {
+                # The reference listener intentionally drops the first Initial.
+                Assert-Condition ($details -match 'QUIC probes sent: [1-9][0-9]*' -and
+                    $details -match 'HelloRetryRequest: no') "QUIC probe diagnostics missing. $details"
+            }
             Assert-Condition ((Get-Content cli-quic-out -Raw) -match 'openssl-quic' -and
                 $details -match 'Protocol version: QUICv1' -and $details -match 'Ciphersuite: TLS_AES_128_GCM_SHA256' -and
                 $details -match 'ALPN protocol: bhash-test' -and $details -match 'Verification: OK' -and

@@ -990,8 +990,10 @@ trap 'rm -rf -- "$stage"' EXIT
         sleep .05
     done
     if timeout 20 "$pki" s_client -connect "127.0.0.1:$port" -CAfile cli-ca.pem \
-        -verify_hostname wrong.example.test -quiet <cli-request >cli-rejected; then exit 1; fi
+        -verify_hostname wrong.example.test -quiet -state <cli-request >cli-rejected 2>cli-rejected.err; then exit 1; fi
     test ! -s cli-rejected
+    grep -q '^Handshake failed$' cli-rejected.err
+    if grep -q 'Handshake complete' cli-rejected.err; then exit 1; fi
     timeout 20 "$pki" s_client -connect "127.0.0.1:$port" -CAfile cli-ca.pem \
         -servername server.example.test -cert cli-client.pem -key cli-client.key -showcerts \
         -alpn h2,http/1.1 -ciphersuites "$suite" -ign_eof <cli-request >cli-out 2>cli-err
@@ -1064,7 +1066,7 @@ trap 'rm -rf -- "$stage"' EXIT
             if [[ ! $port =~ ^[1-9][0-9]*$ ]]; then cat cli-quic-reference.err; exit 1; fi
             if ! printf 'bhash-quic\n' | timeout 20 "$pki" s_client -quic -connect "127.0.0.1:$port" \
                 -alpn bhash-test "${groups[@]}" -servername "$site" -verify_hostname "$site" -CAfile compat-ca.pem \
-                -showcerts -no_ign_eof >cli-quic-out 2>cli-quic-err || ! wait "$listener"; then
+                -showcerts -state -no_ign_eof >cli-quic-out 2>cli-quic-err || ! wait "$listener"; then
                 cat cli-quic-reference.err cli-quic-err
                 exit 1
             fi
@@ -1074,6 +1076,11 @@ trap 'rm -rf -- "$stage"' EXIT
             grep -q 'ALPN protocol: bhash-test' cli-quic-err
             grep -q 'Verification: OK' cli-quic-err
             grep -q 'BEGIN CERTIFICATE' cli-quic-err
+            if [[ $group == X25519 ]]; then
+                # The reference listener intentionally drops the first Initial.
+                grep -Eq '^QUIC probes sent: [1-9][0-9]*$' cli-quic-err
+                grep -q '^HelloRetryRequest: no$' cli-quic-err
+            fi
 
             listener_err="cli-quic-$profile-$group.err"
             timeout 20 "$pki" s_server -quic -accept 127.0.0.1:0 -naccept 1 -www -alpn bhash-test \
