@@ -82,6 +82,7 @@ int EVP_DecryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl);
 #define EVP_MAX_MD_SIZE 64
 #define EVP_PKEY_RSA 6
 #define EVP_PKEY_EC 408
+#define EVP_PKEY_X25519 1034
 #define EVP_PKEY_ED25519 1087
 #define EVP_PKEY_ML_KEM_512 1454
 #define EVP_PKEY_ML_KEM_768 1455

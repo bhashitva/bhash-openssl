@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+int64_t bhash_compat_x25519(uintptr_t out, uintptr_t secret, uintptr_t peer);
 int64_t bhash_compat_ed25519_public(uintptr_t out, uintptr_t seed);
 int64_t bhash_compat_ed25519_point(uintptr_t key);
 int64_t bhash_compat_ed25519_sign(uintptr_t out, uintptr_t seed, uintptr_t message, int64_t length);
@@ -283,9 +284,8 @@ struct rsa_options {
     const EVP_MD *digest, *mgf;
     int padding, saltlen;
 };
-EVP_PKEY *compat_ed25519_private(const unsigned char *der, size_t length);
-EVP_PKEY *compat_ed25519_spki(const unsigned char *der, size_t length);
-int compat_ed25519_encode(const EVP_PKEY *key, unsigned char *der, int public_only);
+EVP_PKEY *compat_25519_decode(const unsigned char *der, size_t length, int public_only);
+int compat_25519_encode(const EVP_PKEY *key, unsigned char *der, int public_only);
 EVP_PKEY *compat_ec_generate(size_t width);
 EVP_PKEY *compat_ec_private(const unsigned char *der, size_t length);
 EVP_PKEY *compat_ec_public(const unsigned char *point, size_t length, size_t width);
