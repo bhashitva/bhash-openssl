@@ -68,7 +68,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates and unencrypted keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA, P-256, P-384 and Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA |
+| `evp.h`, `rsa.h`, `params.h`, `core_names.h` | SHA-256, SHA-384 and SHA-512 digests, RSA-2048 key generation and signatures, P-256, P-384 and Ed25519 private key handles, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -108,6 +108,29 @@ on `X509_STORE_CTX_get0_param`, then call `X509_verify_cert` once per
 initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
+
+### RSA key generation and signatures
+
+Include `<openssl/evp.h>` and `<openssl/rsa.h>`. Generate an RSA-2048 key with
+`EVP_RSA_gen(2048)` or use `EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL)`,
+`EVP_PKEY_keygen_init`, `EVP_PKEY_CTX_set_rsa_keygen_bits` and `EVP_PKEY_generate`.
+The supported profile uses public exponent 65537. Release the key with `EVP_PKEY_free`.
+
+Use `EVP_DigestSignInit` and `EVP_DigestVerifyInit` with SHA-256, SHA-384 or SHA-512.
+The default padding is PKCS#1 v1.5. For PSS, set `RSA_PKCS1_PSS_PADDING` on the
+returned key context with `EVP_PKEY_CTX_set_rsa_padding`. Set the salt length and
+MGF1 digest with `EVP_PKEY_CTX_set_rsa_pss_saltlen` and `EVP_PKEY_CTX_set_rsa_mgf1_md`.
+The default uses the message digest for MGF1, a digest-length salt when signing
+and automatic salt detection when verifying.
+
+Use `EVP_DigestSign` and `EVP_DigestVerify` for a single buffer or the corresponding
+`Update` and `Final` calls for streaming. For a precomputed digest, use `EVP_PKEY_sign`
+or `EVP_PKEY_verify` after initialization and `EVP_PKEY_CTX_set_signature_md`.
+A signature occupies 256 bytes. Verification succeeds only when the return value is 1.
+
+The RSA DER helpers `i2d_PrivateKey` and `d2i_AutoPrivateKey` handle PKCS#1 private
+keys. The decoder also accepts unencrypted PKCS#8. Include `<openssl/x509.h>` for
+`i2d_PUBKEY` and `d2i_PUBKEY` to exchange SubjectPublicKeyInfo public keys.
 
 ### Random bytes
 

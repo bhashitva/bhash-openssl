@@ -66,6 +66,8 @@ STACK_OF(X509) *X509_STORE_CTX_get0_chain(const X509_STORE_CTX *ctx);
 STACK_OF(X509) *X509_STORE_CTX_get1_chain(const X509_STORE_CTX *ctx);
 void *X509_STORE_CTX_get_ex_data(const X509_STORE_CTX *ctx, int index);
 
+EVP_PKEY *d2i_PUBKEY(EVP_PKEY **out, const unsigned char **data, long length);
+int i2d_PUBKEY(const EVP_PKEY *key, unsigned char **out);
 X509 *d2i_X509(X509 **out, const unsigned char **data, long length);
 int i2d_X509(const X509 *cert, unsigned char **out);
 int X509_up_ref(X509 *cert);

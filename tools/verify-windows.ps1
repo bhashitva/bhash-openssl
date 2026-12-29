@@ -128,6 +128,8 @@ $dsa = Join-Path $output 'evp-mldsa.exe'
 $dsaReference = Join-Path $output 'evp-mldsa-reference.exe'
 $slh = Join-Path $output 'evp-slh_dsa.exe'
 $slhReference = Join-Path $output 'evp-slh_dsa-reference.exe'
+$rsaEvp = Join-Path $output 'evp-rsa.exe'
+$rsaReference = Join-Path $output 'evp-rsa-reference.exe'
 $rand = Join-Path $output 'evp-rand.exe'
 $randReference = Join-Path $output 'evp-rand-reference.exe'
 $randFailure = Join-Path $output 'rand-failure.exe'
@@ -144,7 +146,12 @@ $gcm = Join-Path $output 'evp-aead.exe'
 $gcmReference = Join-Path $output 'evp-aead-reference.exe'
 $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIPHER_CTX_new',
     'EVP_CIPHER_CTX_free','EVP_CipherInit_ex','EVP_CipherUpdate','EVP_CipherFinal_ex','EVP_CIPHER_CTX_ctrl',
-    'RAND_bytes','RAND_priv_bytes','ERR_peek_error',
+    'EVP_PKEY_CTX_set_rsa_keygen_bits','EVP_PKEY_CTX_set_rsa_padding','EVP_PKEY_CTX_set_rsa_pss_saltlen',
+    'EVP_PKEY_CTX_set_rsa_mgf1_md','EVP_PKEY_CTX_set_signature_md','EVP_PKEY_get_bits',
+    'EVP_PKEY_sign_init','EVP_PKEY_verify_init','EVP_DigestSignUpdate','EVP_DigestVerifyUpdate',
+    'EVP_DigestSignFinal','EVP_DigestVerifyFinal','EVP_DigestSignInit_ex','EVP_sha384','EVP_sha512',
+    'EVP_Digest','i2d_PrivateKey','i2d_PUBKEY','d2i_AutoPrivateKey','d2i_PUBKEY',
+    'RAND_bytes','RAND_priv_bytes','ERR_peek_error','ERR_get_error','ERR_error_string',
     'EVP_KDF_fetch','EVP_KDF_is_a','EVP_KDF_get0_name','EVP_KDF_free','EVP_KDF_CTX_new','EVP_KDF_CTX_free',
     'EVP_KDF_CTX_kdf','EVP_KDF_CTX_dup','EVP_KDF_CTX_reset','EVP_KDF_CTX_get_params','EVP_KDF_CTX_set_params',
     'EVP_KDF_CTX_get_kdf_size','EVP_KDF_derive','OSSL_PARAM_construct_uint64',
@@ -182,7 +189,7 @@ Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @($quicSource,
     (Join-Path $output 'bhashopenssl-compat.lib'),'-o',$quicCompat) + $controlLibs)
 Invoke-Checked (Join-Path $LlvmBin 'clang.exe') ($controlFlags + @('-DBHASH_REFERENCE',$quicSource,
     $importLibrary,$evpLibrary,'-o',$quicCompatReference) + $controlLibs)
-foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf','rand')) {
+foreach ($algorithm in @('mlkem','mldsa','slh_dsa','aead','cbc','hmac','kdf','rand','rsa')) {
     Invoke-Checked (Join-Path $LlvmBin 'clang.exe') @('--target=x86_64-pc-windows-msvc','-std=c17','-O2',
         '-Wall','-Wextra','-Werror','-fuse-ld=lld','-DBHASH_REFERENCE',('-I' + (Join-Path $PSScriptRoot '../compat/include')),
         (Join-Path $PSScriptRoot "../tests/evp_$algorithm.c"),$evpLibrary,'-o',(Join-Path $output "evp-$algorithm-reference.exe"))
@@ -210,6 +217,10 @@ try {
     Invoke-Checked $dsaReference @('generate','openssl')
     Invoke-Checked $dsa @('verify','openssl')
     Invoke-Checked $dsaReference @('verify','bhash')
+    Invoke-Checked $rsaEvp @('generate','bhash')
+    Invoke-Checked $rsaReference @('generate','openssl')
+    Invoke-Checked $rsaEvp @('verify','openssl')
+    Invoke-Checked $rsaReference @('verify','bhash')
     Invoke-Checked $randFailure @()
     Invoke-Checked $rand @('generate','bhash.rand')
     Invoke-Checked $randReference @('generate','openssl.rand')

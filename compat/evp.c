@@ -99,49 +99,103 @@ int EVP_Digest(const void *data, size_t length, unsigned char *out, unsigned int
 }
 
 static int digest_signature_init(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, OSSL_LIB_CTX *libctx,
-                                 const char *propq, EVP_PKEY *key, const OSSL_PARAM params[], int sign) {
+                                 const char *propq, EVP_PKEY *key, const EVP_MD *md, const OSSL_PARAM params[], int sign) {
     if (!ctx) return compat_error(BAD_ARGUMENT);
     EVP_PKEY_CTX *next = EVP_PKEY_CTX_new_from_pkey(libctx, key, propq);
     if (!next) return 0;
-    int ok = sign ? EVP_PKEY_sign_message_init(next, NULL, params) : EVP_PKEY_verify_message_init(next, NULL, params);
+    int ok;
+    if (key->type == EVP_PKEY_RSA) {
+        ok = sign ? EVP_PKEY_sign_init(next) : EVP_PKEY_verify_init(next);
+        ok = ok && EVP_PKEY_CTX_set_signature_md(next, md ? md : EVP_sha256()) &&
+             (!params || EVP_PKEY_CTX_set_params(next, params)) &&
+             EVP_PKEY_CTX_get_signature_md(next, &md) && EVP_DigestInit_ex(ctx, md, NULL);
+    } else {
+        ok = !md && (sign ? EVP_PKEY_sign_message_init(next, NULL, params)
+                          : EVP_PKEY_verify_message_init(next, NULL, params));
+        if (ok) EVP_MD_CTX_reset(ctx);
+    }
     if (!ok) {
         EVP_PKEY_CTX_free(next);
         return 0;
     }
-    EVP_MD_CTX_reset(ctx);
     ctx->pctx = next;
     if (pctx) *pctx = next;
     return 1;
 }
 
 int EVP_DigestSignInit(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const EVP_MD *md, ENGINE *engine, EVP_PKEY *key) {
-    if (md || engine) return compat_error(BAD_DIGEST);
-    return digest_signature_init(ctx, pctx, NULL, NULL, key, NULL, 1);
+    if (engine) return compat_error(BAD_DIGEST);
+    return digest_signature_init(ctx, pctx, NULL, NULL, key, md, NULL, 1);
 }
 
 int EVP_DigestVerifyInit(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const EVP_MD *md, ENGINE *engine, EVP_PKEY *key) {
-    if (md || engine) return compat_error(BAD_DIGEST);
-    return digest_signature_init(ctx, pctx, NULL, NULL, key, NULL, 0);
+    if (engine) return compat_error(BAD_DIGEST);
+    return digest_signature_init(ctx, pctx, NULL, NULL, key, md, NULL, 0);
 }
 
 int EVP_DigestSignInit_ex(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const char *mdname, OSSL_LIB_CTX *libctx,
                           const char *propq, EVP_PKEY *key, const OSSL_PARAM params[]) {
-    if (mdname) return compat_error(BAD_DIGEST);
-    return digest_signature_init(ctx, pctx, libctx, propq, key, params, 1);
+    const EVP_MD *md = mdname ? compat_digest_by_name(mdname) : NULL;
+    if (mdname && !md) return compat_error(BAD_DIGEST);
+    return digest_signature_init(ctx, pctx, libctx, propq, key, md, params, 1);
 }
 
 int EVP_DigestVerifyInit_ex(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const char *mdname, OSSL_LIB_CTX *libctx,
                             const char *propq, EVP_PKEY *key, const OSSL_PARAM params[]) {
-    if (mdname) return compat_error(BAD_DIGEST);
-    return digest_signature_init(ctx, pctx, libctx, propq, key, params, 0);
+    const EVP_MD *md = mdname ? compat_digest_by_name(mdname) : NULL;
+    if (mdname && !md) return compat_error(BAD_DIGEST);
+    return digest_signature_init(ctx, pctx, libctx, propq, key, md, params, 0);
+}
+
+int EVP_DigestSignUpdate(EVP_MD_CTX *ctx, const void *data, size_t length) {
+    if (!ctx || !compat_rsa_operation(ctx->pctx, 1)) return compat_error(BAD_ARGUMENT);
+    return EVP_DigestUpdate(ctx, data, length);
+}
+
+int EVP_DigestVerifyUpdate(EVP_MD_CTX *ctx, const void *data, size_t length) {
+    if (!ctx || !compat_rsa_operation(ctx->pctx, 0)) return compat_error(BAD_ARGUMENT);
+    return EVP_DigestUpdate(ctx, data, length);
+}
+
+// Finalize a copy so callers can continue updating the original digest.
+static int digest_signature_final(EVP_MD_CTX *ctx, unsigned char *sig, size_t *siglen, int sign) {
+    if (!ctx || !compat_rsa_operation(ctx->pctx, sign)) return compat_error(BAD_ARGUMENT);
+    if (sign && !sig) return EVP_PKEY_sign(ctx->pctx, NULL, siglen, NULL, 0);
+    EVP_MD_CTX copy = *ctx;
+    copy.pctx = NULL;
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int size;
+    int ok = EVP_DigestFinal_ex(&copy, digest, &size);
+    if (ok) {
+        ok = sign ? EVP_PKEY_sign(ctx->pctx, sig, siglen, digest, size)
+                  : EVP_PKEY_verify(ctx->pctx, sig, *siglen, digest, size);
+    }
+    compat_clear(digest, sizeof(digest));
+    return ok;
+}
+
+int EVP_DigestSignFinal(EVP_MD_CTX *ctx, unsigned char *sig, size_t *siglen) {
+    return digest_signature_final(ctx, sig, siglen, 1);
+}
+
+int EVP_DigestVerifyFinal(EVP_MD_CTX *ctx, const unsigned char *sig, size_t siglen) {
+    return digest_signature_final(ctx, (unsigned char *)sig, &siglen, 0);
 }
 
 int EVP_DigestSign(EVP_MD_CTX *ctx, unsigned char *sig, size_t *siglen, const unsigned char *msg, size_t msglen) {
+    if (ctx && ctx->md) {
+        if (sig && !EVP_DigestSignUpdate(ctx, msg, msglen)) return 0;
+        return EVP_DigestSignFinal(ctx, sig, siglen);
+    }
     return EVP_PKEY_sign(ctx ? ctx->pctx : NULL, sig, siglen, msg, msglen);
 }
 
 int EVP_DigestVerify(EVP_MD_CTX *ctx, const unsigned char *sig, size_t siglen,
                      const unsigned char *msg, size_t msglen) {
+    if (ctx && ctx->md) {
+        if (!EVP_DigestVerifyUpdate(ctx, msg, msglen)) return 0;
+        return EVP_DigestVerifyFinal(ctx, sig, siglen);
+    }
     return EVP_PKEY_verify(ctx ? ctx->pctx : NULL, sig, siglen, msg, msglen);
 }
 
