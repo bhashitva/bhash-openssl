@@ -1060,11 +1060,13 @@ trap 'rm -rf -- "$stage"' EXIT
         done
         exec 8>&-
         if ! wait "$client" || ! wait "$listener"; then
-            cat cli-dtls-err cli-dtls-server.err
+            cat cli-dtls-err cli-dtls-server.err cli-dtls-out cli-dtls-server.log
             exit 1
         fi
-        grep -q 'openssl-dtls' cli-dtls-out
-        grep -q 'bhash-dtls' cli-dtls-server.log
+        if ! grep -q 'openssl-dtls' cli-dtls-out || ! grep -q 'bhash-dtls' cli-dtls-server.log; then
+            cat cli-dtls-err cli-dtls-server.err cli-dtls-out cli-dtls-server.log
+            exit 1
+        fi
         grep -q 'Protocol version: DTLSv1.2' cli-dtls-err
         grep -q "Ciphersuite: $suite" cli-dtls-err
         grep -q 'ALPN protocol: http/1.1' cli-dtls-err

@@ -2020,6 +2020,7 @@ try {
             -WindowStyle Hidden -PassThru -RedirectStandardInput (Join-Path $stage 'dtls-input') `
             -RedirectStandardOutput (Join-Path $stage 'cli-dtls-server.log') -RedirectStandardError (Join-Path $stage 'cli-dtls-server.err')
         $nativeClient = [Diagnostics.Process]::new()
+        $started = $false
         try {
             Start-Sleep -Milliseconds 300
             $start = $nativeClient.StartInfo
@@ -2034,7 +2035,7 @@ try {
                 '-CAfile','compat-ca.pem','-servername',$site,'-verify_hostname',$site,'-alpn','h2,http/1.1',
                 '-showcerts','-no_ign_eof')
             foreach ($item in $clientArgs) { $start.ArgumentList.Add($item) }
-            [void]$nativeClient.Start()
+            $started = $nativeClient.Start()
             $diagnostics = $nativeClient.StandardError.ReadToEndAsync()
             $reply = $nativeClient.StandardOutput.ReadLineAsync()
             $nativeClient.StandardInput.WriteLine('bhash-dtls')
@@ -2049,8 +2050,9 @@ try {
                 $details -match 'BEGIN CERTIFICATE') "DTLS s_client $suite failed. $details"
         } finally {
             if (!$referenceServer.HasExited) { $referenceServer.Kill() }
-            if ($nativeClient.Id -and !$nativeClient.HasExited) { $nativeClient.Kill() }
+            if ($started -and !$nativeClient.HasExited) { $nativeClient.Kill(); $nativeClient.WaitForExit() }
             $nativeClient.Dispose()
+            $nativeClient = $null
         }
 
         $cliError = Join-Path $stage 'cli-dtls-listener.err'
@@ -2183,7 +2185,7 @@ try {
     if ($nativeServer -and $nativeServer.HasExited) {
         "Bhash listener exited with status $($nativeServer.ExitCode)"
     }
-    foreach ($log in @('server.err','client.err')) {
+    foreach ($log in @('server.err','client.err','cli-dtls-server.err','cli-dtls-listener.err','cli-dtls-openssl.err')) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 12 }
     }
     throw
