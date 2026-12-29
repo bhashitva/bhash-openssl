@@ -44,6 +44,19 @@ struct evp_pkey_ctx_st {
     unsigned char context[258];
 };
 
+OSSL_PARAM OSSL_PARAM_construct_utf8_string(const char *key, char *data, size_t length) {
+    if (!length && data) length = strlen(data);
+    return (OSSL_PARAM)OSSL_PARAM_utf8_string(key, data, length);
+}
+
+OSSL_PARAM OSSL_PARAM_construct_size_t(const char *key, size_t *data) {
+    return (OSSL_PARAM)OSSL_PARAM_size_t(key, data);
+}
+
+OSSL_PARAM OSSL_PARAM_construct_uint(const char *key, unsigned int *data) {
+    return (OSSL_PARAM)OSSL_PARAM_uint(key, data);
+}
+
 OSSL_PARAM OSSL_PARAM_construct_octet_string(const char *key, void *data, size_t length) {
     return (OSSL_PARAM)OSSL_PARAM_octet_string(key, data, length);
 }
@@ -62,18 +75,6 @@ static const struct variant *by_id(int id) {
     return NULL;
 }
 
-static int same_name(const char *a, const char *b) {
-    if (!a || !b) return 0;
-    while (*a && *b) {
-        char c = *a++;
-        char d = *b++;
-        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-        if (d >= 'a' && d <= 'z') d -= 'a' - 'A';
-        if (c != d) return 0;
-    }
-    return *a == *b;
-}
-
 const char *EVP_PKEY_get0_type_name(const EVP_PKEY *key) {
     if (!key) return NULL;
     const struct variant *v = by_id(key->type);
@@ -87,7 +88,7 @@ const char *EVP_PKEY_get0_type_name(const EVP_PKEY *key) {
 }
 
 int EVP_PKEY_is_a(const EVP_PKEY *key, const char *name) {
-    return same_name(name, EVP_PKEY_get0_type_name(key));
+    return compat_same_name(name, EVP_PKEY_get0_type_name(key));
 }
 
 int EVP_PKEY_get_size(const EVP_PKEY *key) {
@@ -115,7 +116,7 @@ static EVP_PKEY_CTX *new_context(const struct variant *v, EVP_PKEY *key) {
 EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_name(OSSL_LIB_CTX *libctx, const char *name, const char *propq) {
     if (!libctx && (!propq || !*propq)) {
         for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++)
-            if (same_name(name, variants[i].name)) return new_context(&variants[i], NULL);
+            if (compat_same_name(name, variants[i].name)) return new_context(&variants[i], NULL);
     }
     compat_error(BAD_ARGUMENT);
     return NULL;
@@ -418,7 +419,7 @@ struct evp_signature_st {
 EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *propq) {
     if (!libctx && (!propq || !*propq)) {
         for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
-            if (variants[i].family != ML_KEM && same_name(name, variants[i].name)) {
+            if (variants[i].family != ML_KEM && compat_same_name(name, variants[i].name)) {
                 EVP_SIGNATURE *sig = malloc(sizeof(*sig));
                 if (sig) sig->variant = &variants[i];
                 else compat_error(NO_MEMORY);
