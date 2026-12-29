@@ -1,0 +1,61 @@
+name: BhashOpenSSL binary release
+
+on:
+  push:
+    tags: ['binaries-*', 'v*']
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: "!startsWith(github.ref_name, 'guides-')"
+    uses: ./.github/workflows/linux.yml
+  windows:
+    if: "!startsWith(github.ref_name, 'guides-')"
+    uses: ./.github/workflows/windows.yml
+  guides:
+    if: "!startsWith(github.ref_name, 'guides-')"
+    uses: ./.github/workflows/hindi-guides.yml
+    with:
+      binary_release: true
+
+  publish:
+    name: Publish verified downloads
+    needs: [linux, windows, guides]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          merge-multiple: true
+          path: downloads
+      - name: Check the asset set and publish
+        working-directory: downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          set -euo pipefail
+          files=(
+            bhash-openssl-linux-x86_64
+            bhash-openssl-windows-x86_64.exe
+            bhash-openssl-lib-linux-x86_64.zip
+            bhash-openssl-lib-windows-x86_64.zip
+            CLI-HI.pdf API-HI.pdf
+          )
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            gh release upload "$TAG" "${files[@]}" SHA256SUMS
+          else
+            gh release create "$TAG" --verify-tag --title "BhashOpenSSL $TAG" \
+              --notes "Download the standalone CLI for Linux or Windows x86-64. On Linux, run chmod +x bhash-openssl-linux-x86_64 before starting it. Each library ZIP includes the native and English OpenSSL-compatible static libraries, headers, C examples and linking instructions. Both Hindi guides and SHA-256 checksums are included." \
+              "${files[@]}" SHA256SUMS
+          fi
