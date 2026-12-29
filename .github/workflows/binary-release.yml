@@ -17,6 +17,10 @@ jobs:
     if: "!startsWith(github.ref_name, 'guides-')"
     uses: ./.github/workflows/windows.yml
   guides:
+    # The reusable workflow's standalone publish job requests write access.
+    # Its PDF build retains read-only permissions and skips that publish job here.
+    permissions:
+      contents: write
     if: "!startsWith(github.ref_name, 'guides-')"
     uses: ./.github/workflows/hindi-guides.yml
     with:
