@@ -182,7 +182,7 @@ static void exchange(FILE *file, int encrypt, int chacha) {
                 }
                 // Bhash requires an explicit tag. The OpenSSL ChaCha20-Poly1305
                 // provider expects the caller to supply one before finalization.
-#ifndef BHASH_OPENSSL_EVP_H
+#if !defined(BHASH_OPENSSL_EVP_H) || defined(BHASH_REFERENCE)
                 if (chacha) continue;
 #endif
                 memcpy(data, wire, length);
