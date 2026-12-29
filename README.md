@@ -87,6 +87,20 @@ initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
 
+### AES-CBC with EVP
+
+Select `EVP_aes_128_cbc()`, `EVP_aes_192_cbc()` or `EVP_aes_256_cbc()`
+with a 16-byte IV. Use a fresh, unpredictable IV for each encryption.
+The EVP context applies PKCS#7 padding by default. To process only whole
+blocks, call `EVP_CIPHER_CTX_set_padding(ctx, 0)` after initialization or
+set the unsigned `padding` parameter to zero with `EVP_CipherInit_ex2`.
+
+Reserve space for the input plus one 16-byte block per update and a block
+for finalization. Use separate buffers when an earlier update left a partial
+block. Check the final return value and discard the plaintext on failure.
+CBC padding checks provide no message authentication. See the
+[OpenSSL interoperability fixture](tests/evp_cbc.c).
+
 ### AES-GCM with EVP
 
 Use `EVP_CIPHER_CTX_new` with `EVP_aes_128_gcm`, `EVP_aes_192_gcm` or

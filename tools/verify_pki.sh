@@ -34,6 +34,8 @@ dsa=$PWD/build/evp-mldsa
 dsa_reference=$PWD/build/evp-mldsa-reference
 slh=$PWD/build/evp-slh_dsa
 slh_reference=$PWD/build/evp-slh_dsa-reference
+cbc=$PWD/build/evp-cbc
+cbc_reference=$PWD/build/evp-cbc-reference
 gcm=$PWD/build/evp-aead
 gcm_reference=$PWD/build/evp-aead-reference
 gcm_fixture=$PWD/tests/enc_gcm.b64
@@ -332,6 +334,11 @@ trap 'rm -rf -- "$stage"' EXIT
     timeout 20 "$dsa_reference" generate openssl
     timeout 20 "$dsa" verify openssl
     timeout 20 "$dsa_reference" verify bhash
+    timeout 20 "$cbc" encrypt bhash.cbc
+    timeout 20 "$cbc_reference" encrypt openssl.cbc
+    cmp bhash.cbc openssl.cbc
+    timeout 20 "$cbc" decrypt openssl.cbc
+    timeout 20 "$cbc_reference" decrypt bhash.cbc
     timeout 20 "$gcm" encrypt bhash.gcm
     timeout 20 "$gcm_reference" encrypt openssl.gcm
     cmp bhash.gcm openssl.gcm

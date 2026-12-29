@@ -20,6 +20,7 @@ struct ossl_param_st {
 #define OSSL_PARAM_OCTET_STRING 5
 #define OSSL_PARAM_UNMODIFIED ((size_t)-1)
 #define OSSL_PARAM_size_t(key, ptr) { (key), OSSL_PARAM_UNSIGNED_INTEGER, (ptr), sizeof(size_t), OSSL_PARAM_UNMODIFIED }
+#define OSSL_PARAM_uint(key, ptr) { (key), OSSL_PARAM_UNSIGNED_INTEGER, (ptr), sizeof(unsigned int), OSSL_PARAM_UNMODIFIED }
 #define OSSL_PARAM_int(key, ptr) { (key), OSSL_PARAM_INTEGER, (ptr), sizeof(int), OSSL_PARAM_UNMODIFIED }
 #define OSSL_PARAM_octet_string(key, ptr, size) \
     { (key), OSSL_PARAM_OCTET_STRING, (ptr), (size), OSSL_PARAM_UNMODIFIED }
