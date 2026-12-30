@@ -2902,8 +2902,32 @@ bhash-openssl verify -CAfile root_ca.pem -untrusted intermediate.pem \
     -CRLfile intermediate.crl -crl_check server-intermediate.crt
 ```
 
-The CLI supports RSA-2048 with SHA-256, unencrypted PEM private keys, a
-`/CN=...` subject, and explicit chains of up to one intermediate. Private keys
+### Mixed-key issuance
+
+The subject and issuing CA can independently use RSA-2048, ECDSA P-256,
+ECDSA P-384 or Ed25519. Use unencrypted PEM keys. The signing key selects
+SHA-256 for RSA and P-256, SHA-384 for P-384, or Ed25519 without a
+separate digest. The CLI verifies the CSR with its subject key before
+issuing the certificate and checks that the CA key matches the issuer.
+For an external CA, use a currently valid CA certificate with
+`keyCertSign` permission.
+
+```sh
+bhash-openssl genpkey -algorithm ED25519 -out ed-root.key
+bhash-openssl req -new -x509 -key ed-root.key -subj /CN=EdRoot -out ed-root.pem
+bhash-openssl genpkey -algorithm EC -pkeyopt group:P-256 -out leaf.key
+bhash-openssl req -new -key leaf.key -subj /CN=example.com -out leaf.csr
+bhash-openssl x509 -req -in leaf.csr -CA ed-root.pem -CAkey ed-root.key -out leaf.pem
+bhash-openssl req -new -x509 -key leaf.key -subj /CN=example.com \
+    -CA ed-root.pem -CAkey ed-root.key -out direct.pem
+bhash-openssl verify -CAfile ed-root.pem leaf.pem
+```
+
+The second `req -x509` example issues directly from the subject key
+without an intermediate CSR. Both issuance paths support `-extfile`
+for SANs and CA constraints. The CA database and CRL commands use
+RSA-2048 with SHA-256. The CLI accepts a `/CN=...` subject and explicit
+chains of up to one intermediate. Private keys
 are created with mode `0600` and output files must be new. The
 `-CAcreateserial` option uses random certificate serial numbers and creates no
 serial file. The extension file supports `basicConstraints` and

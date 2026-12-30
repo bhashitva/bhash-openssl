@@ -249,6 +249,22 @@ bhash-openssl verify -CAfile root.pem -verify_hostname example.test -verify_ip 1
 
 `-CAcreateserial` यादृच्छिक क्रमांक चुनता है। कोई क्रमांक फ़ाइल नहीं बनती। `-days` वैधता अवधि है। `-subj` में इस प्रोफ़ाइल का रूप `/CN=नाम` है। DNS और IP पहचान के लिए Subject Alternative Name (SAN) जोड़ें। `root.pem` सार्वजनिक विश्वास आधार है। `root.key` केवल जारी करने वाले के पास रहे। TLS सर्वर को `server.pem` और `server.key` चाहिए।
 
+### अलग-अलग प्रकार की कुंजियों से प्रमाणपत्र जारी करना
+
+विषय और जारीकर्ता के लिए अलग-अलग कुंजियाँ चुन सकते हैं। RSA-2048, P-256, P-384 और Ed25519 की बिना एन्क्रिप्शन वाली PEM कुंजियाँ समर्थित हैं। हस्ताक्षर की विधि जारीकर्ता की कुंजी से तय होती है। RSA और P-256 में SHA-256, P-384 में SHA-384 और Ed25519 में बिना अलग डाइजेस्ट के हस्ताक्षर होते हैं।
+
+```text
+bhash-openssl genpkey -algorithm ED25519 -out ed-root.key
+bhash-openssl req -new -x509 -key ed-root.key -subj /CN=EdRoot -out ed-root.pem
+bhash-openssl genpkey -algorithm EC -pkeyopt group:P-256 -out leaf.key
+bhash-openssl req -new -key leaf.key -subj /CN=example.com -out leaf.csr
+bhash-openssl x509 -req -in leaf.csr -CA ed-root.pem -CAkey ed-root.key -out leaf.pem
+bhash-openssl req -new -x509 -key leaf.key -subj /CN=example.com -CA ed-root.pem -CAkey ed-root.key -out direct.pem
+bhash-openssl verify -CAfile ed-root.pem leaf.pem
+```
+
+`x509 -req` पहले CSR के हस्ताक्षर की जाँच करता है। `req -x509` में `-CA` और `-CAkey` देने पर अलग CSR बनाए बिना प्रमाणपत्र जारी होता है। दोनों में जारीकर्ता का प्रमाणपत्र और उसकी निजी कुंजी मेल खानी चाहिए। CA रिकॉर्ड और CRL के लिए RSA-2048 और SHA-256 का उपयोग करें।
+
 ### मध्यवर्ती CA
 
 `issuer.ext` में `basicConstraints=critical,CA:TRUE,pathlen:0` लिखें। इससे मध्यवर्ती CA अंतिम प्रमाणपत्र जारी कर सकता है। नीचे पहले से बना `server.csr` और `server.ext` फिर उपयोग होता है।
@@ -261,7 +277,7 @@ bhash-openssl x509 -req -in server.csr -CA issuer.pem -CAkey issuer.key -days 36
 bhash-openssl verify -CAfile root.pem -untrusted issuer.pem -verify_hostname example.test issued.pem
 ```
 
-`-untrusted` से श्रृंखला बनाने के लिए मध्यवर्ती प्रमाणपत्र मिलता है। विश्वास `-CAfile` से आता है। इस CLI के जारी करने वाले कार्यप्रवाह में RSA-2048, SHA-256 और अधिकतम एक मध्यवर्ती CA रखें। `verify` में नाम की जाँच के लिए स्पष्ट DNS SAN दें। TLS में एक पूरे बाएँ DNS खंड का वाइल्डकार्ड भी स्वीकार होता है।
+`-untrusted` से श्रृंखला बनाने के लिए मध्यवर्ती प्रमाणपत्र मिलता है। विश्वास `-CAfile` से आता है। श्रृंखला में अधिकतम एक मध्यवर्ती CA रखें। `verify` में नाम की जाँच के लिए स्पष्ट DNS SAN दें। TLS में एक पूरे बाएँ DNS खंड का वाइल्डकार्ड भी स्वीकार होता है।
 
 ## 5. प्रमाणपत्र पढ़ना, बदलना और जाँचना
 

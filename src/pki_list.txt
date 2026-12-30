@@ -14,7 +14,7 @@
 @pkey help- check- pubcheck- ins informf pubin- out> outformF traditional- pubout- noout- text- text_pub-
 @pkeyutl help- sign- verify- decap- encap- in< inkeys pubin- sigfile< keyformE out> secret> rawin- pkeyopts
 @rand help- out> base64- hex-
-@req out> keys daysp subjs extfile< new- nodes- sha256- x509- passins
+@req out> keys daysp subjs CA< CAkeys extfile< new- nodes- sha256- sha384- x509- passins
 @s_client help- connects certs keys cert_chain< CAfile< CApath< servernames verify_hostnames verify_ips alpns ciphersuitess status- quiet- brief- showcerts- ign_eof- no_ign_eof- tls1_3- verify_return_error- noservername- dnss verifyp tls1_2- ciphers dtls1_2- mtup quic- groupss state-
 @s_server help- accepts certs keys cert_chain< CAfile< CApath< alpns ciphersuitess nacceptp Verifyp status_file< quiet- brief- ign_eof- no_ign_eof- tls1_3- www- rev- verifyp tls1_2- ciphers dtls1_2- mtup quic- groupss state-
 @verify in< CAfile< untrusted< CRLfile< crl_check- crl_check_all- verify_hostnames verify_ips CApath<
