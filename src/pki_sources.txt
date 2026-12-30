@@ -1,4 +1,6 @@
 src/pki_cli.bhash
+src/pki_ocsp_request.bhash
+src/pki_ocsp_cli.bhash
 src/pki_commands.bhash
 src/pki_ca.bhash
 src/pki_pfx_crypto.bhash

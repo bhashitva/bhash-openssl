@@ -2687,6 +2687,42 @@ names and validity fields. It accepts expired certificates. Use
 `verify` for chain and identity validation and `x509 -req` for issuance.
 Input must contain a single PEM or DER certificate under 64 KiB.
 
+## OCSP client
+
+Use `bhash-openssl ocsp` to query one certificate at a time. Supply its
+issuing CA in `-issuer` and the certificate in `-cert`, both in PEM.
+Alternatively, give a positive decimal or `0x`-prefixed hexadecimal
+`-serial` of up to 20 bytes. The default CertID digest is SHA-1.
+Use `-sha256` for SHA-256. New requests include a nonce unless you
+specify `-no_nonce`.
+
+```sh
+bhash-openssl ocsp -issuer issuer.pem -sha256 -cert leaf.pem -reqout request.der
+bhash-openssl ocsp -reqin request.der -req_text
+bhash-openssl ocsp -issuer issuer.pem -reqin request.der -respin response.der -CAfile root.pem -resp_text
+bhash-openssl ocsp -issuer issuer.pem -cert leaf.pem -respin saved.der -CAfile root.pem -no_nonce
+bhash-openssl ocsp -issuer issuer.pem -cert leaf.pem -url http://127.0.0.1:8888/ -CAfile root.pem -timeout 10
+```
+
+Use `-reqin` to bind a saved response to its original request and nonce.
+When checking a response by certificate alone, the CLI checks the
+certificate ID and signature without a saved nonce. It verifies the
+issuer chain using `-CAfile`, `-CApath` or the default trust store, and
+requires a current signed `nextUpdate`. A directly delegated responder
+must have OCSP signing authorization and the OCSP no-check extension.
+
+For HTTP or HTTPS, use an IP address, localhost or a hostname with
+`-dns address:port`. The timeout accepts 1–60 seconds. Use `-reqout`
+and `-respout` to save DER files, `-req_text` and `-resp_text` to inspect
+the request and response, or `-text` for both. Use `-out` for the text
+report. `-respin response.der -text -noverify` labels a local response
+as unverified and is for inspection only.
+
+Exit status 0 means the response was verified when verification was
+requested. Read the status line for `good`, `revoked` or `unknown`.
+Invalid, stale or mismatched responses return 1. This command implements
+the client workflow. Use an external responder to issue responses.
+
 ## Certificate authority CLI
 
 Build the Linux x86-64 `bhash-openssl` executable with the same toolchain as
