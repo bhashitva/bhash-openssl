@@ -455,7 +455,7 @@ try {
     Assert-Condition (!(Test-Path -LiteralPath cms-absent.dec)) 'Failed CMS decryption published output.'
     'Windows CMS AES-256-GCM interoperated with OpenSSL both ways and rejected tampering'
 
-    Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_mlkem.py'),$pki,$OpenSsl)
+    Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_ml.py'),$pki,$OpenSsl)
 
     foreach ($algorithm in 'RSA','EC','ED25519') {
         "Windows key CLI testing $algorithm"

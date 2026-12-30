@@ -68,6 +68,7 @@ bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem
 bhash-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.pem
 bhash-openssl genpkey -algorithm ED25519 -out ed.pem
 bhash-openssl genpkey -algorithm ML-KEM-768 -out kem.pem
+bhash-openssl genpkey -algorithm ML-DSA-65 -outform DER -out signing.der
 bhash-openssl genrsa -out ca.key 2048
 ```
 
@@ -75,9 +76,12 @@ RSA में 2048 बिट और सार्वजनिक घातां�
 
 ### pkey
 
-ML-KEM के लिए `ML-KEM-512`, `ML-KEM-768` या `ML-KEM-1024` चुनें। इन विकल्पों के साथ `-pkeyopt` की आवश्यकता नहीं है। `pkey` बिना पासवर्ड वाली PKCS#8 निजी कुंजी में बीज, विस्तारित कुंजी या दोनों पढ़ता है। दोनों मिलने पर यह जाँचता है कि बीज से वही विस्तारित कुंजी बनती है। बीज उपलब्ध होने पर आउटपुट में दोनों शामिल होते हैं। सार्वजनिक कुंजी SubjectPublicKeyInfo प्रारूप में मिलती है।
+हस्ताक्षर की कुंजी बनाने के लिए `ML-DSA-44`, `ML-DSA-65` या `ML-DSA-87` चुनें। ML-KEM के लिए `ML-KEM-512`, `ML-KEM-768` या `ML-KEM-1024` चुनें। इन विकल्पों के साथ `-pkeyopt` की आवश्यकता नहीं है। `pkey` बिना पासवर्ड वाली PKCS#8 निजी कुंजी में बीज, विस्तारित कुंजी या दोनों पढ़ता है। दोनों मिलने पर यह जाँचता है कि बीज से वही विस्तारित कुंजी बनती है। बीज उपलब्ध होने पर आउटपुट में दोनों शामिल होते हैं। सार्वजनिक कुंजी SubjectPublicKeyInfo प्रारूप में मिलती है।
 
 ```text
+bhash-openssl pkey -inform DER -in signing.der -check -noout
+bhash-openssl pkey -inform DER -in signing.der -pubout -out signing-public.pem
+bhash-openssl pkey -pubin -in signing-public.pem -pubcheck -noout
 bhash-openssl pkey -in kem.pem -check -noout
 bhash-openssl pkey -in kem.pem -pubout -outform DER -out kem-public.der
 bhash-openssl pkey -pubin -inform DER -in kem-public.der -pubcheck -text_pub -noout
