@@ -1,4 +1,5 @@
 #include <openssl/core_names.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
@@ -35,9 +36,9 @@ static size_t exchange(size_t width, const char *peer, const char *name, unsigne
     return length;
 }
 
-static EVP_PKEY *generate(size_t width) {
+static EVP_PKEY *generate(OSSL_LIB_CTX *libctx, size_t width) {
     if (width == 32) return EVP_EC_gen("prime256v1");
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL);
     EVP_PKEY *key = NULL;
     CHECK(ctx && EVP_PKEY_keygen_init(ctx) == 1);
     CHECK(EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx, NID_secp384r1) == 1);
@@ -71,14 +72,14 @@ static EVP_PKEY *key_file(size_t width, const char *peer, EVP_PKEY *key, int pub
     return key;
 }
 
-static void signatures(size_t width, const char *peer, EVP_PKEY *key, int sign) {
+static void signatures(OSSL_LIB_CTX *libctx, size_t width, const char *peer, EVP_PKEY *key, int sign) {
     const EVP_MD *md = width == 32 ? EVP_sha256() : EVP_sha384();
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     unsigned char sig[105], digest[EVP_MAX_MD_SIZE];
     unsigned int digest_len;
     size_t length = 0;
     CHECK(ctx && EVP_Digest(message, sizeof(message), digest, &digest_len, md, NULL) == 1);
-    EVP_PKEY_CTX *raw = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
+    EVP_PKEY_CTX *raw = EVP_PKEY_CTX_new_from_pkey(libctx, key, NULL);
     CHECK(raw);
     if (sign) {
         CHECK(EVP_DigestSignInit(ctx, NULL, md, NULL, key) == 1);
@@ -119,7 +120,7 @@ static void signatures(size_t width, const char *peer, EVP_PKEY *key, int sign) 
     EVP_MD_CTX_free(ctx);
 }
 
-static EVP_PKEY *import_point(size_t width, EVP_PKEY *peer) {
+static EVP_PKEY *import_point(OSSL_LIB_CTX *libctx, size_t width, EVP_PKEY *peer) {
     unsigned char point[97];
     size_t length;
     CHECK(EVP_PKEY_get_octet_string_param(peer, OSSL_PKEY_PARAM_PUB_KEY, point, sizeof(point), &length) == 1);
@@ -131,7 +132,7 @@ static EVP_PKEY *import_point(size_t width, EVP_PKEY *peer) {
         OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, point, length),
         OSSL_PARAM_END
     };
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL);
     EVP_PKEY *key = NULL;
     CHECK(ctx && EVP_PKEY_fromdata_init(ctx) == 1);
     CHECK(EVP_PKEY_fromdata(ctx, &key, EVP_PKEY_PUBLIC_KEY, params) == 1);
@@ -143,15 +144,15 @@ static EVP_PKEY *import_point(size_t width, EVP_PKEY *peer) {
     return key;
 }
 
-static void derive(size_t width, const char *self, const char *peer, int compare) {
+static void derive(OSSL_LIB_CTX *libctx, size_t width, const char *self, const char *peer, int compare) {
     EVP_PKEY *local = key_file(width, self, NULL, 0);
     EVP_PKEY *remote = key_file(width, peer, NULL, 1);
     EVP_PKEY *wrong = key_file(width == 32 ? 48 : 32, peer, NULL, 1);
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, local, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, local, NULL);
     CHECK(ctx && EVP_PKEY_derive_init(ctx) == 1);
     CHECK(EVP_PKEY_derive_set_peer(ctx, wrong) <= 0);
     ERR_clear_error();
-    EVP_PKEY *point = import_point(width, remote);
+    EVP_PKEY *point = import_point(libctx, width, remote);
     CHECK(EVP_PKEY_derive_set_peer(ctx, point) == 1);
     EVP_PKEY_free(point);
     unsigned char secret[48];
@@ -180,23 +181,26 @@ int main(int argc, char **argv) {
     const char *peer = !strcmp(self, "bhash") ? "openssl" : "bhash";
     int sign = !strcmp(argv[1], "generate");
     CHECK(sign || !strcmp(argv[1], "derive") || !strcmp(argv[1], "verify"));
+    OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
     for (size_t width = 32; width <= 48; width += 16) {
         if (sign) {
-            EVP_PKEY *key = generate(width);
+            EVP_PKEY *key = generate(libctx, width);
             CHECK(key);
             key_file(width, self, key, 0);
             key_file(width, self, key, 1);
-            signatures(width, self, key, 1);
+            signatures(libctx, width, self, key, 1);
             EVP_PKEY_free(key);
         } else if (!strcmp(argv[1], "derive")) {
-            derive(width, self, peer, 0);
+            derive(libctx, width, self, peer, 0);
         } else {
             EVP_PKEY *key = key_file(width, peer, NULL, 1);
-            signatures(width, peer, key, 0);
+            signatures(libctx, width, peer, key, 0);
             EVP_PKEY_free(key);
-            derive(width, self, peer, 1);
+            derive(libctx, width, self, peer, 1);
         }
         printf("EVP EC P-%zu %s %s passed\n", width * 8, argv[1], self);
     }
+    OSSL_LIB_CTX_free(libctx);
     return 0;
 }

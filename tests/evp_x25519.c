@@ -17,12 +17,12 @@ static void reject_low_order(EVP_PKEY_CTX *ctx, unsigned char value) {
     EVP_PKEY_free(peer);
 }
 
-static void derive(const char *self, const char *other) {
+static void derive(OSSL_LIB_CTX *libctx, const char *self, const char *other) {
     EVP_PKEY *local = NULL, *own_public = NULL, *remote = NULL, *peer = NULL;
     check_imports(self, &local, &own_public);
     check_imports(other, &remote, &peer);
     EVP_PKEY_free(remote);
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, local, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, local, NULL);
     CHECK(ctx && EVP_PKEY_get_bits(local) == 253);
     CHECK(EVP_PKEY_derive_init_ex(ctx, NULL) == 1);
     EVP_PKEY_free(local);
@@ -79,16 +79,19 @@ static void compare(const char *self, const char *other) {
 
 int main(int argc, char **argv) {
     CHECK(argc == 3);
+    OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
     const char *self = argv[2];
     const char *other = !strcmp(self, "bhash") ? "openssl" : "bhash";
     if (!strcmp(argv[1], "generate")) {
-        EVP_PKEY_free(generate_key(self));
+        EVP_PKEY_free(generate_key(libctx, self));
     } else if (!strcmp(argv[1], "derive")) {
-        derive(self, other);
+        derive(libctx, self, other);
     } else {
         CHECK(!strcmp(argv[1], "verify"));
         compare(self, other);
     }
+    OSSL_LIB_CTX_free(libctx);
     printf("EVP X25519 %s %s passed\n", argv[1], self);
     return 0;
 }

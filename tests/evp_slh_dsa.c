@@ -15,7 +15,7 @@ static EVP_PKEY *seeded_key(const struct variant *v) {
     for (size_t i = 0; i < v->seed_size; i++) seed[i] = (unsigned char)i;
     OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_SLH_DSA_SEED, seed, v->seed_size),
                            OSSL_PARAM_construct_end()};
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, v->name, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(libctx, v->name, NULL);
     EVP_PKEY *key = NULL;
     CHECK(ctx && EVP_PKEY_keygen_init(ctx) > 0);
     CHECK(EVP_PKEY_CTX_set_params(ctx, params) > 0 && EVP_PKEY_generate(ctx, &key) > 0);
@@ -29,7 +29,7 @@ static EVP_PKEY *seeded_key(const struct variant *v) {
 }
 
 static void sign_message(const struct variant *v, EVP_PKEY *key, unsigned char *sig) {
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, key, NULL);
     EVP_SIGNATURE *algo = EVP_SIGNATURE_fetch(NULL, v->name, NULL);
     int deterministic = 1;
     OSSL_PARAM params[] = {
@@ -52,7 +52,7 @@ static void sign_message(const struct variant *v, EVP_PKEY *key, unsigned char *
 }
 
 static void verify_message(const struct variant *v, EVP_PKEY *key, unsigned char *sig) {
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, key, NULL);
     EVP_SIGNATURE *algo = EVP_SIGNATURE_fetch(NULL, v->name, NULL);
     OSSL_PARAM params[] = {
         OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, context, sizeof(context)),
@@ -109,7 +109,7 @@ static void generate(const struct variant *v, const char *prefix) {
     EVP_PKEY_free(key);
 
     fprintf(stderr, "%s %s random key generation\n", prefix, v->name);
-    key = EVP_PKEY_Q_keygen(NULL, NULL, v->name);
+    key = EVP_PKEY_Q_keygen(libctx, NULL, v->name);
     CHECK(key && EVP_PKEY_is_a(key, v->name));
     extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, v->public_size);
     EVP_MD_CTX *md = EVP_MD_CTX_new();
@@ -156,6 +156,8 @@ static void verify(const struct variant *v, const char *peer, const char *local)
 }
 
 int main(int argc, char **argv) {
+    libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
     for (size_t i = 0; i < sizeof(message); i++) message[i] = (unsigned char)i;
     for (size_t i = 0; i < sizeof(context); i++) context[i] = (unsigned char)(255 - i);
     static const struct variant variants[] = {
@@ -175,7 +177,11 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
         if (argc == 3 && !strcmp(argv[1], "generate")) generate(&variants[i], argv[2]);
         else if (argc == 4 && !strcmp(argv[1], "verify")) verify(&variants[i], argv[2], argv[3]);
-        else return 1;
+        else {
+            OSSL_LIB_CTX_free(libctx);
+            return 1;
+        }
     }
+    OSSL_LIB_CTX_free(libctx);
     return 0;
 }

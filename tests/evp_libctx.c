@@ -183,6 +183,50 @@ static void check_fetch_errors(OSSL_LIB_CTX *ctx) {
     ERR_clear_error();
 }
 
+static void check_key_contexts(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second) {
+    EVP_PKEY_CTX *gen = EVP_PKEY_CTX_new_from_name(first, "X25519", "");
+    CHECK(gen && EVP_PKEY_CTX_get0_libctx(gen) == first);
+    EVP_PKEY *key = NULL;
+    CHECK(EVP_PKEY_keygen_init(gen) == 1 && EVP_PKEY_generate(gen, &key) == 1);
+    EVP_PKEY_CTX_free(gen);
+
+    EVP_PKEY *peer = EVP_PKEY_Q_keygen(second, NULL, "X25519");
+    CHECK(peer);
+    EVP_PKEY_CTX *left = EVP_PKEY_CTX_new_from_pkey(second, key, "");
+    EVP_PKEY_CTX *right = EVP_PKEY_CTX_new_from_pkey(first, peer, NULL);
+    EVP_PKEY_CTX *builtin = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
+    CHECK(left && EVP_PKEY_CTX_get0_libctx(left) == second);
+    CHECK(right && EVP_PKEY_CTX_get0_libctx(right) == first);
+    CHECK(builtin && !EVP_PKEY_CTX_get0_libctx(builtin));
+    EVP_PKEY_CTX_free(builtin);
+    CHECK(EVP_PKEY_derive_init(left) == 1 && EVP_PKEY_derive_set_peer(left, peer) == 1);
+    CHECK(EVP_PKEY_derive_init(right) == 1 && EVP_PKEY_derive_set_peer(right, key) == 1);
+    ERR_clear_error();
+    CHECK(!EVP_PKEY_CTX_new_from_name(first, "missing-key", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_PKEY_CTX_new_from_name(first, "X25519", "provider=missing") && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_PKEY_Q_keygen(second, "provider=missing", "X25519") && ERR_get_error());
+    ERR_clear_error();
+#if defined(BHASH_OPENSSL_EVP_H) && !defined(BHASH_REFERENCE)
+    // OpenSSL can defer property selection until the operation is initialized.
+    CHECK(!EVP_PKEY_CTX_new_from_pkey(second, key, "provider=missing") && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_PKEY_CTX_new_from_pkey(first, NULL, NULL) && ERR_get_error());
+    ERR_clear_error();
+#endif
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(peer);
+    unsigned char a[32], b[32];
+    size_t a_len = sizeof(a), b_len = sizeof(b);
+    CHECK(EVP_PKEY_derive(left, a, &a_len) == 1 && a_len == sizeof(a));
+    CHECK(EVP_PKEY_derive(right, b, &b_len) == 1 && b_len == sizeof(b));
+    CHECK(!memcmp(a, b, sizeof(a)));
+    EVP_PKEY_CTX_free(left);
+    EVP_PKEY_CTX_free(right);
+    puts("EVP public key contexts passed");
+}
+
 static void check_lifetime(OSSL_LIB_CTX *ctx, FILE *file, int write) {
     EVP_MD *md = EVP_MD_fetch(ctx, "SHA256", NULL);
     EVP_MD_CTX *active = EVP_MD_CTX_new();
@@ -238,6 +282,7 @@ int main(int argc, char **argv) {
     CHECK(!EVP_MD_fetch(first, "SHA256", "provider=missing") && ERR_get_error());
     ERR_clear_error();
     check_methods(first);
+    check_key_contexts(first, second);
     check_fetch_errors(first);
     check_ciphers(first, second, file, write);
     check_mac(first, second, file, write);

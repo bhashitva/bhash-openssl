@@ -1,4 +1,5 @@
 #include <openssl/core_names.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
@@ -102,14 +103,14 @@ static void check_imports(const char *peer, EVP_PKEY **private_key, EVP_PKEY **p
 }
 
 
-static EVP_PKEY *generate_key(const char *peer) {
+static EVP_PKEY *generate_key(OSSL_LIB_CTX *libctx, const char *peer) {
     EVP_PKEY *private_key = NULL;
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, KEY_ALGORITHM, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(libctx, KEY_ALGORITHM, NULL);
     CHECK(ctx && EVP_PKEY_keygen_init(ctx) == 1 && EVP_PKEY_generate(ctx, &private_key) == 1);
     EVP_PKEY_CTX_free(ctx);
     check_key(private_key, 1);
     export_key(peer, private_key);
-    EVP_PKEY *quick = EVP_PKEY_Q_keygen(NULL, NULL, KEY_ALGORITHM);
+    EVP_PKEY *quick = EVP_PKEY_Q_keygen(libctx, NULL, KEY_ALGORITHM);
     check_key(quick, 1);
     EVP_PKEY_free(quick);
     return private_key;

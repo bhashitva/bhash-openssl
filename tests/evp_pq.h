@@ -1,6 +1,7 @@
 #ifndef BHASH_TEST_EVP_PQ_H
 #define BHASH_TEST_EVP_PQ_H
 
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/core_names.h>
 #include <openssl/params.h>
@@ -8,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static OSSL_LIB_CTX *libctx;
 
 static void check(int ok, int line) {
     if (ok) return;
@@ -39,7 +42,7 @@ static void extract(EVP_PKEY *key, const char *name, unsigned char *data, size_t
 }
 
 static EVP_PKEY *import_key(const char *name, int selection, const char *param, unsigned char *data, size_t size) {
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, name, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(libctx, name, NULL);
     OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(param, data, size), OSSL_PARAM_construct_end()};
     EVP_PKEY *key = NULL;
     CHECK(ctx && EVP_PKEY_fromdata_init(ctx) > 0);

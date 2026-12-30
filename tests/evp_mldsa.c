@@ -8,7 +8,7 @@ struct variant {
 static unsigned char message[16387], context[255];
 
 static void sign_message(const struct variant *v, EVP_PKEY *key, unsigned char *sig) {
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, key, NULL);
     EVP_SIGNATURE *algo = EVP_SIGNATURE_fetch(NULL, v->name, NULL);
     OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
                                                             context, sizeof(context)), OSSL_PARAM_construct_end()};
@@ -21,7 +21,7 @@ static void sign_message(const struct variant *v, EVP_PKEY *key, unsigned char *
 }
 
 static void verify_message(const struct variant *v, EVP_PKEY *key, unsigned char *sig) {
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, key, NULL);
     EVP_SIGNATURE *algo = EVP_SIGNATURE_fetch(NULL, v->name, NULL);
     OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
                                                             context, sizeof(context)), OSSL_PARAM_construct_end()};
@@ -73,7 +73,7 @@ static void rejection_tests(const struct variant *v, EVP_PKEY *key, unsigned cha
     CHECK(EVP_PKEY_sign(ctx, sig, &length, NULL, 0) > 0 && length == v->sig);
     CHECK(EVP_PKEY_verify_init(ctx) > 0 && EVP_PKEY_verify(ctx, sig, length, NULL, 0) == 1);
     EVP_PKEY_CTX_free(ctx);
-    ctx = EVP_PKEY_CTX_new_from_name(NULL, v->name, NULL);
+    ctx = EVP_PKEY_CTX_new_from_name(libctx, v->name, NULL);
     CHECK(ctx && EVP_PKEY_fromdata_init(ctx) > 0);
     EVP_PKEY *invalid = NULL;
     params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, priv, v->priv);
@@ -89,7 +89,7 @@ static void rejection_tests(const struct variant *v, EVP_PKEY *key, unsigned cha
 
 static void generate(const struct variant *v, const char *prefix) {
     unsigned char seed[32], pub[2592], priv[4896], sig[4627];
-    EVP_PKEY *key = EVP_PKEY_Q_keygen(NULL, NULL, v->name);
+    EVP_PKEY *key = EVP_PKEY_Q_keygen(libctx, NULL, v->name);
     CHECK(key && EVP_PKEY_is_a(key, v->name) && EVP_PKEY_get_size(key) == (int)v->sig);
     extract(key, OSSL_PKEY_PARAM_ML_DSA_SEED, seed, sizeof(seed));
     extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, v->pub);
@@ -113,7 +113,7 @@ static void verify(const struct variant *v, const char *peer) {
     fixture(peer, v->name, "pub", pub, v->pub, 0);
     fixture(peer, v->name, "priv", priv, v->priv, 0);
     fixture(peer, v->name, "sig", sig, v->sig, 0);
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, v->name, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(libctx, v->name, NULL);
     OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, seed, sizeof(seed)),
                            OSSL_PARAM_construct_end()};
     EVP_PKEY *key = NULL;
@@ -142,6 +142,8 @@ static void verify(const struct variant *v, const char *peer) {
 }
 
 int main(int argc, char **argv) {
+    libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
     static const struct variant variants[] = {
         {"ML-DSA-44", 1312, 2560, 2420}, {"ML-DSA-65", 1952, 4032, 3309}, {"ML-DSA-87", 2592, 4896, 4627}
     };
@@ -151,7 +153,11 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
         if (!strcmp(argv[1], "generate")) generate(&variants[i], argv[2]);
         else if (!strcmp(argv[1], "verify")) verify(&variants[i], argv[2]);
-        else return 1;
+        else {
+            OSSL_LIB_CTX_free(libctx);
+            return 1;
+        }
     }
+    OSSL_LIB_CTX_free(libctx);
     return 0;
 }

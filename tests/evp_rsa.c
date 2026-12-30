@@ -1,4 +1,5 @@
 #include <openssl/core_names.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
@@ -35,8 +36,8 @@ static size_t exchange(const char *peer, const char *name, unsigned char *data, 
     return length;
 }
 
-static EVP_PKEY *generate(void) {
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL);
+static EVP_PKEY *generate(OSSL_LIB_CTX *libctx) {
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(libctx, "RSA", NULL);
     EVP_PKEY *key = NULL;
     CHECK(ctx && EVP_PKEY_keygen_init(ctx) == 1);
 #if defined(BHASH_OPENSSL_EVP_H) && !defined(BHASH_REFERENCE)
@@ -95,7 +96,7 @@ static void pkcs1(const char *peer, EVP_PKEY *key, int sign) {
     EVP_MD_CTX_free(ctx);
 }
 
-static void pss(const char *peer, EVP_PKEY *key, int sign) {
+static void pss(OSSL_LIB_CTX *libctx, const char *peer, EVP_PKEY *key, int sign) {
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     EVP_PKEY_CTX *pctx = NULL;
     unsigned char sig[257];
@@ -110,7 +111,8 @@ static void pss(const char *peer, EVP_PKEY *key, int sign) {
     };
     CHECK(ctx);
     if (sign) {
-        CHECK(EVP_DigestSignInit_ex(ctx, NULL, "SHA384", NULL, NULL, key, params) == 1);
+        CHECK(EVP_DigestSignInit_ex(ctx, &pctx, "SHA384", libctx, NULL, key, params) == 1);
+        CHECK(EVP_PKEY_CTX_get0_libctx(pctx) == libctx);
         CHECK(EVP_DigestSignUpdate(ctx, message, 9) == 1);
         CHECK(EVP_DigestSignUpdate(ctx, message + 9, sizeof(message) - 9) == 1);
         CHECK(EVP_DigestSignFinal(ctx, NULL, &size) == 1 && size == 256);
@@ -120,8 +122,6 @@ static void pss(const char *peer, EVP_PKEY *key, int sign) {
         CHECK(exchange(peer, "pss", sig, sizeof(sig), 0) == 256);
         CHECK(EVP_DigestVerifyInit(ctx, &pctx, EVP_sha384(), NULL, key) == 1);
         CHECK(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) == 1);
-        OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
-        CHECK(libctx);
         EVP_MD *mgf_md = EVP_MD_fetch(libctx, "SHA-256", NULL);
         CHECK(mgf_md && EVP_PKEY_CTX_set_rsa_mgf1_md(pctx, mgf_md) == 1);
         EVP_MD_free(mgf_md);
@@ -133,22 +133,21 @@ static void pss(const char *peer, EVP_PKEY *key, int sign) {
         CHECK(EVP_DigestVerifyFinal(ctx, sig, 256) == 0);
         sig[0] ^= 1;
         salt++;
-        CHECK(EVP_DigestVerifyInit_ex(ctx, NULL, "SHA384", NULL, NULL, key, params) == 1);
+        CHECK(EVP_DigestVerifyInit_ex(ctx, &pctx, "SHA384", libctx, NULL, key, params) == 1);
         CHECK(EVP_DigestVerify(ctx, sig, 256, message, sizeof(message)) == 0);
         EVP_MD_CTX_reset(ctx);
-        OSSL_LIB_CTX_free(libctx);
     }
     EVP_MD_CTX_free(ctx);
 }
 
-static void prehashed(const char *peer, EVP_PKEY *private_key, EVP_PKEY *public_key) {
+static void prehashed(OSSL_LIB_CTX *libctx, const char *peer, EVP_PKEY *private_key, EVP_PKEY *public_key) {
     unsigned char digest[EVP_MAX_MD_SIZE], sig[257];
     unsigned int length;
     size_t size = 256;
     CHECK(EVP_Digest(message, sizeof(message), digest, &length, EVP_sha512(), NULL) == 1);
     EVP_PKEY_CTX *ctx;
     if (private_key) {
-        ctx = EVP_PKEY_CTX_new_from_pkey(NULL, private_key, NULL);
+        ctx = EVP_PKEY_CTX_new_from_pkey(libctx, private_key, NULL);
         CHECK(ctx && EVP_PKEY_sign_init(ctx) == 1);
         CHECK(EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha512()) == 1);
         CHECK(EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PSS_PADDING) == 1);
@@ -156,7 +155,7 @@ static void prehashed(const char *peer, EVP_PKEY *private_key, EVP_PKEY *public_
         CHECK(EVP_PKEY_sign(ctx, sig, &size, digest, length) == 1 && size == 256);
         EVP_PKEY_CTX_free(ctx);
     }
-    ctx = EVP_PKEY_CTX_new_from_pkey(NULL, public_key, NULL);
+    ctx = EVP_PKEY_CTX_new_from_pkey(libctx, public_key, NULL);
     CHECK(ctx && EVP_PKEY_verify_init(ctx) == 1);
     CHECK(EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha512()) == 1);
     CHECK(EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PSS_PADDING) == 1);
@@ -172,24 +171,27 @@ int main(int argc, char **argv) {
     const char *peer = argv[2];
     int sign = !strcmp(argv[1], "generate");
     CHECK(sign || !strcmp(argv[1], "verify"));
+    OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
     if (sign) {
-        EVP_PKEY *key = generate();
+        EVP_PKEY *key = generate(libctx);
         key_file(peer, key, 0);
         key_file(peer, key, 1);
-        prehashed(peer, key, key);
+        prehashed(libctx, peer, key, key);
         pkcs1(peer, key, 1);
-        pss(peer, key, 1);
+        pss(libctx, peer, key, 1);
         EVP_PKEY_free(key);
     } else {
         EVP_PKEY *public_key = key_file(peer, NULL, 1);
         EVP_PKEY *private_key = key_file(peer, NULL, 0);
         pkcs1(peer, public_key, 0);
-        pss(peer, public_key, 0);
-        prehashed(peer, NULL, public_key);
-        prehashed(peer, private_key, public_key);
+        pss(libctx, peer, public_key, 0);
+        prehashed(libctx, peer, NULL, public_key);
+        prehashed(libctx, peer, private_key, public_key);
         EVP_PKEY_free(private_key);
         EVP_PKEY_free(public_key);
     }
+    OSSL_LIB_CTX_free(libctx);
     printf("EVP RSA %s %s passed\n", argv[1], peer);
     return 0;
 }

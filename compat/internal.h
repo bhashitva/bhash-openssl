@@ -127,6 +127,8 @@ struct evp_kdf_st {
 };
 
 int compat_same_name(const char *a, const char *b);
+int compat_libctx_up_ref(OSSL_LIB_CTX *ctx);
+EVP_MD *compat_digest_in_context(OSSL_LIB_CTX *ctx, const char *name);
 const EVP_MD *compat_digest_by_name(const char *name);
 int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char *key, size_t keylen);
 

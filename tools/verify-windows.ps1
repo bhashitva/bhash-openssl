@@ -193,7 +193,7 @@ $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIP
     'EVP_CIPHER_CTX_get_block_size','EVP_CIPHER_CTX_is_encrypting','EVP_CIPHER_CTX_set_params','EVP_CIPHER_CTX_get_params',
     'EVP_EncryptInit_ex','EVP_EncryptUpdate','EVP_EncryptFinal_ex','EVP_DecryptInit_ex','EVP_DecryptInit_ex2',
     'EVP_DecryptUpdate','EVP_DecryptFinal_ex','ERR_clear_error',
-    'EVP_PKEY_CTX_new_from_name','EVP_PKEY_CTX_new_from_pkey','EVP_PKEY_CTX_free',
+    'EVP_PKEY_CTX_new_from_name','EVP_PKEY_CTX_new_from_pkey','EVP_PKEY_CTX_free','EVP_PKEY_CTX_get0_libctx',
     'EVP_PKEY_CTX_set_params','EVP_PKEY_fromdata_init','EVP_PKEY_fromdata','EVP_PKEY_keygen_init',
     'EVP_PKEY_generate','EVP_PKEY_Q_keygen','EVP_PKEY_is_a','EVP_PKEY_get_size',
     'EVP_PKEY_get_octet_string_param','EVP_PKEY_encapsulate_init','EVP_PKEY_encapsulate',
