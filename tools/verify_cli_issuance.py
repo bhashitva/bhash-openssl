@@ -382,6 +382,11 @@ def check_cms():
             raise RuntimeError(f"Wrong CMS payload in {path}")
         return path
 
+    for name in keys:
+        for extra in ([], ["-certfile", "issue-middle.pem"]):
+            trial = subprocess.run([bhash, "cms", "-sign", "-binary", "-in", message, *signers[name],
+                                    *extra, "-out", "trial-" + name + str(len(extra)) + ".der"], capture_output=True)
+            print(f"CMS diagnostic {name} {len(extra)}: {trial.returncode} {trial.stderr!r}", flush=True)
     for name, md in (("p256", "sha256"), ("p384", "sha384"), ("ed", "sha512")):
         exchange(bhash, name + "-native", [name], "DER")
         exchange(openssl, name + "-peer", [name], "DER", "-md", md, "-nodetach")
