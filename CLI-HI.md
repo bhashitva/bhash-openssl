@@ -40,7 +40,7 @@ bhash-openssl rand -hex 16
 | --- | --- | --- |
 | यादृच्छिक बाइट और कुंजियाँ | `rand`, `genpkey`, `genrsa`, `pkey`, `pkeyutl` | 2 |
 | हैश, HMAC और हस्ताक्षर | `dgst` | 3 |
-| प्रमाणपत्र अनुरोध, जारी करना, निरीक्षण और जाँच | `req`, `x509`, `verify` | 4–5 |
+| प्रमाणपत्र अनुरोध, जारी करना, निरीक्षण और जाँच | `req`, `x509`, `verify`, `ocsp` | 4–5 |
 | निरस्तीकरण और जारी किए गए प्रमाणपत्रों का रिकॉर्ड | `crl`, `ca` | 6 |
 | TLS, DTLS और QUIC परीक्षण | `s_server`, `s_client` | 7 |
 | पासवर्ड से सुरक्षित पहचान फ़ाइल | `pkcs12` | 8 |
@@ -231,6 +231,21 @@ bhash-openssl verify -CAfile root.pem -verify_hostname wrong.test server.pem
 ```
 
 यह जाँच विफल होनी चाहिए। सही नाम के साथ भी विफलता हो तो तारीख, मशीन की घड़ी, जारी करने वाले का प्रमाणपत्र और SAN जाँचें। [PR #49](https://github.com/bhashitva/bhash-openssl/pull/49) और उसके बाद के संस्करणों में P-384/SHA-384 जारीकर्ता से हस्ताक्षरित श्रृंखला की जाँच भी समर्थित है। यह सुविधा P-384 सर्वर कुंजी बनाने से अलग है।
+
+### ocsp
+
+एक बार में एक प्रमाणपत्र की स्थिति जाँचें। `-issuer` में जारीकर्ता का और `-cert` में जाँचे जाने वाले प्रमाणपत्र का PEM फ़ाइल नाम दें। `-cert` की जगह `-serial` में दशमलव या `0x` से शुरू होने वाला हेक्साडेसिमल क्रमांक भी दे सकते हैं। पहचान के लिए डिफ़ॉल्ट SHA-1 है। SHA-256 के लिए `-sha256` दें।
+
+```text
+bhash-openssl ocsp -issuer issuer.pem -sha256 -cert leaf.pem -reqout request.der
+bhash-openssl ocsp -reqin request.der -req_text
+bhash-openssl ocsp -issuer issuer.pem -reqin request.der -respin response.der -CAfile root.pem -resp_text
+bhash-openssl ocsp -issuer issuer.pem -cert leaf.pem -url http://127.0.0.1:8888/ -CAfile root.pem -timeout 10
+```
+
+नए अनुरोध में यादृच्छिक नॉन्स जुड़ता है। इसे हटाने के लिए `-no_nonce` दें। सहेजे गए उत्तर को मूल अनुरोध से मिलाने के लिए `-reqin` और `-respin` साथ दें। मूल अनुरोध उपलब्ध न हो तो उत्तर में इस्तेमाल की गई पहचान विधि चुनें। `-respout` से DER उत्तर सहेजें और `-text` से विवरण देखें। स्थानीय उत्तर का केवल निरीक्षण करने के लिए `-respin response.der -text -noverify` दें। इस स्थिति में सत्यापन नहीं होता।
+
+सत्यापन में जारीकर्ता की श्रृंखला, उत्तर के हस्ताक्षर और `nextUpdate` की जाँच होती है। सत्यापित उत्तर में `good` वैध स्थिति, `revoked` निरस्तीकरण और `unknown` अज्ञात स्थिति दर्शाता है। निकास स्थिति 0 का अर्थ है कि उत्तर का सत्यापन सफल हुआ। प्रमाणपत्र की स्थिति अलग से पढ़ें। गलत या समय से बाहर के उत्तर पर स्थिति 1 मिलती है।
 
 ## 6. निरस्तीकरण और CA रिकॉर्ड
 

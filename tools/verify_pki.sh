@@ -61,6 +61,7 @@ gcm_reference=$PWD/build/evp-aead-reference
 gcm_fixture=$PWD/tests/enc_gcm.b64
 cli_groups=$PWD/tools/verify_cli_groups.py
 cli_pq=$PWD/tools/verify_cli_pq.py
+cli_ocsp=$PWD/tools/verify_cli_ocsp.py
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 (
@@ -1597,6 +1598,7 @@ trap 'rm -rf -- "$stage"' EXIT
     ocsp_response good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-badsig -ndays 1 -badsig
     ocsp_response good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-no-expiry
     ocsp_response good cms-sign-issuer2 cms-signer2 cms-signer2 cms-wrong-rsa cms-ocsp-unauthorized -ndays 1
+    python3 "$cli_ocsp" "$pki" "$reference"
 
     ocsp_base=(-OCSPfile cms-ocsp-root.der -OCSPfile cms-ocsp-root2.der -OCSPfile cms-ocsp-signer.der)
     "$pki" "${verified[@]}" -out cms-ocsp.dec -CAfile cms-sign-roots.pem -in cms-sign-DER-detached-openssl \

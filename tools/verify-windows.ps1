@@ -805,6 +805,7 @@ try {
     Write-OcspResponse good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-badsig @('-ndays','1','-badsig')
     Write-OcspResponse good cms-sign-issuer2 cms-signer2 cms-sign-issuer2 cms-sign-issuer2 cms-ocsp-no-expiry @()
     Write-OcspResponse good cms-sign-issuer2 cms-signer2 cms-signer2 cms-wrong-rsa cms-ocsp-unauthorized @('-ndays','1')
+    Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_ocsp.py'),$pki,$OpenSsl)
 
     $ocspVerify = $verifyCrl + @('-out','cms-ocsp.dec','-CAfile','cms-sign-roots.pem','-in','cms-sign-DER-detached-openssl')
     $ocspBase = @('-OCSPfile','cms-ocsp-root.der','-OCSPfile','cms-ocsp-root2.der','-OCSPfile','cms-ocsp-signer.der')
