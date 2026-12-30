@@ -16,7 +16,8 @@ src/pki_tls_state.bhash
 src/pki_udp.bhash
 src/pki_key_cli.bhash
 src/pki_key_format.bhash
-src/pki_ml.bhash
+src/pki_pq.bhash
+src/pki_slh.bhash
 src/pki_dgst.bhash
 src/pki_rand.bhash
 src/pki_x509_cli.bhash

@@ -1,4 +1,4 @@
-"""Exercise the ML-KEM and ML-DSA genpkey and pkey commands against OpenSSL 3.5."""
+"""Exercise the post-quantum genpkey and pkey commands against OpenSSL 3.5."""
 
 import subprocess
 import sys
@@ -44,47 +44,62 @@ def exchange(name, producer, consumer, fmt):
     if (name.encode() + b" Public-Key:" not in view or public_label not in view
             or any(label in view for label in (b"dk:", b"priv:", b"seed:"))):
         raise RuntimeError(f"{name} incorrect public view")
+    return key, reference
 
 
 def der(tag, data):
     length = len(data)
-    size = bytes([length]) if length < 128 else b"\x82" + length.to_bytes(2, "big")
+    if length < 128:
+        size = bytes([length])
+    elif length < 256:
+        size = b"\x81" + bytes([length])
+    else:
+        size = b"\x82" + length.to_bytes(2, "big")
     return bytes([tag]) + size + data
 
 
-def check_formats(name, oid, private_size, public_size):
-    # Use the OpenSSL-generated key to exercise the three standardized PKCS#8 forms.
-    key = run(openssl, "genpkey", "-algorithm", name, "-outform", "DER")
+def check_formats(name, oid, private_size, public_size, key, reference):
+    # SLH-DSA has a raw PKCS#8 payload. ML-KEM and ML-DSA use three tagged forms.
     is_kem = name.startswith("ML-KEM")
-    seed_size = 64 if is_kem else 32
+    is_slh = name.startswith("SLH-DSA")
     alg = bytes.fromhex("300b060960864801650304") + bytes([4 if is_kem else 3, oid])
     prefix = b"\x02\x01\x00" + alg
-    seed = key[-private_size - 4 - seed_size:-private_size - 4]
     expanded = key[-private_size:]
-    combined = der(48, der(4, seed) + der(4, expanded))
-    if key != der(48, prefix + der(4, combined)):
-        raise RuntimeError(f"{name} unexpected OpenSSL PKCS#8 layout")
-    reference = convert(openssl, key, "DER", "DER", "-pubout")
-    for form in (der(0x80, seed), der(4, expanded), combined):
-        private = der(48, prefix + der(4, form))
-        result = convert(bhash, private, "DER", "DER", "-check")
-        if convert(openssl, result, "DER", "DER", "-pubout") != reference:
-            raise RuntimeError(f"{name} incorrect PKCS#8 import")
-        expected = private if form[0] == 4 else key
-        if result != expected:
-            raise RuntimeError(f"{name} unexpected private key conversion")
-    # Reject inconsistent pairs and invalid encodings without creating output.
-    invalid = [
-        key[:-1], key + b"\x00", key[:-1] + bytes([key[-1] ^ 1]),
-        der(48, prefix + der(4, der(0x80, seed[:-1]))),
-        der(48, prefix + der(4, der(4, expanded[:-1]))),
-        der(48, prefix + der(4, der(4, expanded[:-33] + bytes([expanded[-33] ^ 1]) + expanded[-32:]))),
-        der(48, prefix + der(4, der(48, der(4, bytes([seed[0] ^ 1]) + seed[1:]) + der(4, expanded)))),
-        der(48, prefix + der(4, der(48, der(4, seed) + der(4, expanded) + b"\x00"))),
-    ]
+    invalid = [key[:-1], key + b"\x00", key[:-1] + bytes([key[-1] ^ 1])]
+    if is_slh:
+        expected_public = der(48, alg + der(3, b"\x00" + expanded[-public_size:]))
+        if key != der(48, prefix + der(4, expanded)) or reference != expected_public:
+            raise RuntimeError(f"{name} incorrect PKCS#8 or SubjectPublicKeyInfo layout")
+        invalid.extend([
+            der(48, prefix + der(4, expanded[:-1])),
+            der(48, prefix + der(4, expanded + b"\x00")),
+            der(48, prefix + der(4, der(4, expanded))),
+            der(48, b"\x02\x01\x00" + der(48, alg[2:] + b"\x05\x00") + der(4, expanded)),
+        ])
+    else:
+        seed_size = 64 if is_kem else 32
+        seed = key[-private_size - 4 - seed_size:-private_size - 4]
+        combined = der(48, der(4, seed) + der(4, expanded))
+        if key != der(48, prefix + der(4, combined)):
+            raise RuntimeError(f"{name} unexpected OpenSSL PKCS#8 layout")
+        for form in (der(0x80, seed), der(4, expanded), combined):
+            private = der(48, prefix + der(4, form))
+            result = convert(bhash, private, "DER", "DER", "-check")
+            if convert(openssl, result, "DER", "DER", "-pubout") != reference:
+                raise RuntimeError(f"{name} incorrect PKCS#8 import")
+            expected = private if form[0] == 4 else key
+            if result != expected:
+                raise RuntimeError(f"{name} unexpected private key conversion")
+        invalid.extend([
+            der(48, prefix + der(4, der(0x80, seed[:-1]))),
+            der(48, prefix + der(4, der(4, expanded[:-1]))),
+            der(48, prefix + der(4, der(4, expanded[:-33] + bytes([expanded[-33] ^ 1]) + expanded[-32:]))),
+            der(48, prefix + der(4, der(48, der(4, bytes([seed[0] ^ 1]) + seed[1:]) + der(4, expanded)))),
+            der(48, prefix + der(4, der(48, der(4, seed) + der(4, expanded) + b"\x00"))),
+        ])
     for bad in invalid:
-        run(bhash, "pkey", "-inform", "DER", "-out", "rejected-mlkem.pem", data=bad, reject=True)
-    if Path("rejected-mlkem.pem").exists():
+        run(bhash, "pkey", "-inform", "DER", "-out", "rejected-pq.pem", data=bad, reject=True)
+    if Path("rejected-pq.pem").exists():
         raise RuntimeError(f"{name} published a rejected private key")
     public = reference[-public_size:]
     invalid_public = [
@@ -94,16 +109,20 @@ def check_formats(name, oid, private_size, public_size):
     ]
     if is_kem:
         invalid_public.append(der(48, alg + der(3, b"\x00\xff\xff" + public[2:])))
-    else:
+    elif not is_slh:
         # ML-DSA stores the hash of its public key at offset 64.
         corrupt = expanded[:64] + bytes([expanded[64] ^ 1]) + expanded[65:]
         run(bhash, "pkey", "-inform", "DER", "-check", "-noout",
             data=der(48, prefix + der(4, der(4, corrupt))), reject=True)
+    if not is_kem:
         view = run(bhash, "pkey", "-inform", "DER", "-text", "-noout", data=key)
         if not view.startswith(name.encode() + b" Private-Key:\n"):
             raise RuntimeError(f"{name} incorrect private view")
         fields = view.splitlines()[1:]
-        for label, material in ((b"seed:", seed), (b"priv:", expanded), (b"pub:", public)):
+        expected_fields = [(b"priv:", expanded), (b"pub:", public)]
+        if not is_slh:
+            expected_fields.insert(0, (b"seed:", seed))
+        for label, material in expected_fields:
             count = (len(material) + 15) // 16
             if fields[0] != label or b":".join(fields[1:count + 1]) != material.hex(":").encode():
                 raise RuntimeError(f"{name} incorrect {label!r} field")
@@ -116,6 +135,7 @@ def check_formats(name, oid, private_size, public_size):
     run(bhash, "genpkey", "-algorithm", name, "-pkeyopt", "rsa_keygen_bits:2048", reject=True)
 
 
+help_text = run(bhash, "genpkey", "-help")
 for name, oid, private_size, public_size in (
     ("ML-KEM-512", 1, 1632, 800),
     ("ML-KEM-768", 2, 2400, 1184),
@@ -123,9 +143,28 @@ for name, oid, private_size, public_size in (
     ("ML-DSA-44", 17, 2560, 1312),
     ("ML-DSA-65", 18, 4032, 1952),
     ("ML-DSA-87", 19, 4896, 2592),
+    ("SLH-DSA-SHA2-128s", 20, 64, 32),
+    ("SLH-DSA-SHA2-128f", 21, 64, 32),
+    ("SLH-DSA-SHA2-192s", 22, 96, 48),
+    ("SLH-DSA-SHA2-192f", 23, 96, 48),
+    ("SLH-DSA-SHA2-256s", 24, 128, 64),
+    ("SLH-DSA-SHA2-256f", 25, 128, 64),
+    ("SLH-DSA-SHAKE-128s", 26, 64, 32),
+    ("SLH-DSA-SHAKE-128f", 27, 64, 32),
+    ("SLH-DSA-SHAKE-192s", 28, 96, 48),
+    ("SLH-DSA-SHAKE-192f", 29, 96, 48),
+    ("SLH-DSA-SHAKE-256s", 30, 128, 64),
+    ("SLH-DSA-SHAKE-256f", 31, 128, 64),
 ):
+    if name.encode() not in help_text:
+        raise RuntimeError(f"{name} missing from genpkey help")
     for fmt in ("PEM", "DER"):
         exchange(name, bhash, openssl, fmt)
-        exchange(name, openssl, bhash, fmt)
-    check_formats(name, oid, private_size, public_size)
+        key, reference = exchange(name, openssl, bhash, fmt)
+        if fmt == "DER":
+            check_formats(name, oid, private_size, public_size, key, reference)
     print(f"{name} CLI PEM and DER interoperability passed in both directions", flush=True)
+
+for invalid in ("SLH-DSA-SHA2-128", "SLH-DSA-SHAKE-256x", "SLH-DSA-SHA3-128f",
+                "SLH-DSA-SHA2-512s", "SLH-DSA-SHAKE-192s-extra"):
+    run(bhash, "genpkey", "-algorithm", invalid, reject=True)

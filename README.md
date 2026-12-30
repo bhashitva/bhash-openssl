@@ -2467,6 +2467,10 @@ the supported options. These commands use unencrypted private keys.
 bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem
 bhash-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.pem
 bhash-openssl genpkey -algorithm ED25519 -out ed.pem
+bhash-openssl genpkey -algorithm SLH-DSA-SHAKE-128f -out slh.pem
+bhash-openssl pkey -in slh.pem -check -noout
+bhash-openssl pkey -in slh.pem -pubout -outform DER -out slh-public.der
+bhash-openssl pkey -pubin -inform DER -in slh-public.der -pubcheck -noout
 bhash-openssl genpkey -algorithm ML-DSA-65 -outform DER -out signing.der
 bhash-openssl pkey -inform DER -in signing.der -check -noout
 bhash-openssl pkey -inform DER -in signing.der -pubout -out signing-public.pem
@@ -2485,6 +2489,14 @@ named curve with `ec_paramgen_curve` or `group`. The names `P-256`,
 parameters. Each command writes to stdout unless you give it a new
 file with `-out`. Private output files use owner-only permissions on
 Linux and protected ACLs on Windows. Existing files are preserved.
+
+For SLH-DSA, choose `SLH-DSA-SHA2-` or `SLH-DSA-SHAKE-` followed by
+`128s`, `128f`, `192s`, `192f`, `256s` or `256f`. All 12 variants use
+unencrypted PKCS#8 private keys and SubjectPublicKeyInfo public keys
+in PEM or DER. The private key contains the public key. On import,
+`pkey` recomputes the public root and rejects a mismatch. For public
+keys, `-pubcheck` checks the algorithm identifier, length and BIT STRING
+encoding. Use `-text_pub -noout` to display only the public key.
 
 Choose `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, `ML-KEM-512`, `ML-KEM-768`
 or `ML-KEM-1024` without additional parameters. For both families,

@@ -69,12 +69,21 @@ bhash-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.pem
 bhash-openssl genpkey -algorithm ED25519 -out ed.pem
 bhash-openssl genpkey -algorithm ML-KEM-768 -out kem.pem
 bhash-openssl genpkey -algorithm ML-DSA-65 -outform DER -out signing.der
+bhash-openssl genpkey -algorithm SLH-DSA-SHAKE-128f -out slh.pem
 bhash-openssl genrsa -out ca.key 2048
 ```
 
 RSA में 2048 बिट और सार्वजनिक घातांक 65537 हैं। EC के लिए `P-256`, `prime256v1` और `secp256r1` एक ही वक्र के नाम हैं। Ed25519 को अतिरिक्त विकल्प नहीं चाहिए। `genrsa` पुराने RSA कार्यप्रवाह के लिए उपयोगी है। निजी कुंजियाँ बिना पासवर्ड के लिखी जाती हैं। `genpkey` में `-outform DER` बाइनरी फ़ाइल देता है। निजी कुंजी की फ़ाइल किसी दूसरे व्यक्ति को न भेजें।
 
 ### pkey
+
+SLH-DSA के लिए `SLH-DSA-SHA2-` या `SLH-DSA-SHAKE-` के बाद `128s`, `128f`, `192s`, `192f`, `256s` या `256f` लिखें। सभी 12 विकल्पों में निजी कुंजी बिना पासवर्ड के PKCS#8 प्रारूप में और सार्वजनिक कुंजी SubjectPublicKeyInfo प्रारूप में मिलती है। दोनों के लिए PEM और DER उपलब्ध हैं। निजी कुंजी पढ़ते समय `pkey` सार्वजनिक मूल मान की दोबारा गणना करता है और अंतर मिलने पर कुंजी अस्वीकार करता है।
+
+```text
+bhash-openssl pkey -in slh.pem -check -noout
+bhash-openssl pkey -in slh.pem -pubout -outform DER -out slh-public.der
+bhash-openssl pkey -pubin -inform DER -in slh-public.der -pubcheck -text_pub -noout
+```
 
 हस्ताक्षर की कुंजी बनाने के लिए `ML-DSA-44`, `ML-DSA-65` या `ML-DSA-87` चुनें। ML-KEM के लिए `ML-KEM-512`, `ML-KEM-768` या `ML-KEM-1024` चुनें। इन विकल्पों के साथ `-pkeyopt` की आवश्यकता नहीं है। `pkey` बिना पासवर्ड वाली PKCS#8 निजी कुंजी में बीज, विस्तारित कुंजी या दोनों पढ़ता है। दोनों मिलने पर यह जाँचता है कि बीज से वही विस्तारित कुंजी बनती है। बीज उपलब्ध होने पर आउटपुट में दोनों शामिल होते हैं। सार्वजनिक कुंजी SubjectPublicKeyInfo प्रारूप में मिलती है।
 
