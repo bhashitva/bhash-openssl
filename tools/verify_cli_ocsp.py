@@ -93,8 +93,9 @@ def check_responses():
                  "good", "1")
     for fixture in ("badsig", "no-expiry", "unauthorized", "signer"):
         ocsp(bhash, *other, "-respin", f"cms-ocsp-{fixture}.der", "-respout", "rejected.der", reject=True)
-    ocsp(bhash, *target, "-respin", "ocsp-copy.der", "-CAfile", "cms-sign-ca2.pem", reject=True)
-    ocsp(bhash, "-issuer", issuer, "-serial", "2", "-respin", "ocsp-copy.der", *trust, reject=True)
+    ocsp(bhash, "-issuer", issuer, "-reqin", "ocsp-sha1-leaf.ref", "-respin", "ocsp-copy.der", *trust, reject=True)
+    ocsp(bhash, *target, "-sha256", "-respin", "ocsp-copy.der", "-CAfile", "cms-sign-ca2.pem", reject=True)
+    ocsp(bhash, "-issuer", issuer, "-serial", "2", "-sha256", "-respin", "ocsp-copy.der", *trust, reject=True)
     if Path("rejected.der").exists():
         raise RuntimeError("Published an unverified response")
 

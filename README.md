@@ -2705,6 +2705,7 @@ bhash-openssl ocsp -issuer issuer.pem -cert leaf.pem -url http://127.0.0.1:8888/
 ```
 
 Use `-reqin` to bind a saved response to its original request and nonce.
+Without `-reqin`, select the same CertID digest as the response.
 When checking a response by certificate alone, the CLI checks the
 certificate ID and signature without a saved nonce. It verifies the
 issuer chain using `-CAfile`, `-CApath` or the default trust store, and
