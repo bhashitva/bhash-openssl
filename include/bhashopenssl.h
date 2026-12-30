@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-/* Linux and Windows x86-64. Addresses are exact uintptr_t casts of C pointers. */
+/* Linux x86-64 and ARM64, Windows x86-64. Addresses are exact uintptr_t casts of C pointers. */
 typedef uintptr_t bhash_bio;
 typedef uintptr_t bhash_pem;
 typedef uintptr_t bhash_tls13;

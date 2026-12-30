@@ -47,8 +47,10 @@ jobs:
           set -euo pipefail
           files=(
             bhash-openssl-linux-x86_64
+            bhash-openssl-linux-arm64
             bhash-openssl-windows-x86_64.exe
             bhash-openssl-lib-linux-x86_64.zip
+            bhash-openssl-lib-linux-arm64.zip
             bhash-openssl-lib-windows-x86_64.zip
             CLI-HI.pdf API-HI.pdf
           )
@@ -60,6 +62,6 @@ jobs:
             gh release upload "$TAG" "${files[@]}" SHA256SUMS
           else
             gh release create "$TAG" --verify-tag --title "BhashOpenSSL $TAG" \
-              --notes "Download the standalone CLI for Linux or Windows x86-64. On Linux, run chmod +x bhash-openssl-linux-x86_64 before starting it. Each library ZIP includes the native and English OpenSSL-compatible static libraries, headers, C examples and linking instructions. Both Hindi guides and SHA-256 checksums are included." \
+              --notes "Download the standalone CLI for Linux x86-64, Linux ARM64 or Windows x86-64. On Linux, use chmod +x on the downloaded CLI before starting it. Each library ZIP includes the native and English OpenSSL-compatible static libraries, headers, C examples and linking instructions. Both Hindi guides and SHA-256 checksums are included." \
               "${files[@]}" SHA256SUMS
           fi

@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "tools" / "release"
 WINDOWS = sys.platform == "win32"
-PLATFORM = "windows-x86_64" if WINDOWS else "linux-x86_64"
+PLATFORM = "windows-x86_64" if WINDOWS else {"x86_64": "linux-x86_64", "aarch64": "linux-arm64"}[os.uname().machine]
 SUFFIX = ".exe" if WINDOWS else ""
 BUILD = ROOT / "build" / "windows" if WINDOWS else ROOT / "build"
 LIBRARIES = {

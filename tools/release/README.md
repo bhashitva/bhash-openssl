@@ -1,6 +1,6 @@
 # BhashOpenSSL static libraries
 
-Use the archive for your operating system on x86-64. The `include` directory
+Use the archive for your operating system and architecture. The `include` directory
 contains the native C header and the English OpenSSL-compatible headers.
 The `lib` directory contains two static libraries. The compatibility library
 includes the native core. Link one library per application and use the
@@ -9,7 +9,7 @@ included headers ahead of any system OpenSSL headers.
 The examples below use only files from this ZIP and the host C toolchain.
 The `BUILD.txt` file identifies the source revision.
 
-## Linux x86-64
+## Linux x86-64 and ARM64
 
 From the extracted directory, use a C17 compiler and the system C runtime.
 

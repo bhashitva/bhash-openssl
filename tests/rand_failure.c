@@ -25,9 +25,11 @@ static int32_t fake_random(void *algorithm, unsigned char *dest, uint32_t length
 // LLVM's Windows backend imports BCryptGenRandom through this IAT entry.
 int32_t (*__imp_BCryptGenRandom)(void *, unsigned char *, uint32_t, uint32_t) = fake_random;
 #else
+#include <sys/syscall.h>
+
 int64_t bhash_linux_syscall(int64_t number, int64_t address, int64_t length, int64_t flags,
                             int64_t d, int64_t e, int64_t f) {
-    CHECK(number == 318 && flags == 0 && d == 0 && e == 0 && f == 0);
+    CHECK(number == SYS_getrandom && flags == 0 && d == 0 && e == 0 && f == 0);
     unsigned char *dest = (unsigned char *)(uintptr_t)address;
     ++calls;
     if (calls == 1) {

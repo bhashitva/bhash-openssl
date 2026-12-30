@@ -14,7 +14,8 @@ import java.util.stream.Collectors;
 
 /** Adapts the Bhash scalar LLVM backend to freestanding native objects. */
 class EmitStatic {
-    private static final String TARGET = "x86_64-unknown-linux-gnu";
+    private static final String LINUX_X64 = "x86_64-unknown-linux-gnu";
+    private static final String LINUX_ARM64 = "aarch64-unknown-linux-gnu";
     private static final String WINDOWS = "x86_64-pc-windows-msvc";
     private static final Pattern FUNCTION = Pattern.compile(
             "(?ms)^define internal (?:i64|i1|void) @bfn(\\d+)\\([^\\n]*\\n.*?^}");
@@ -22,7 +23,7 @@ class EmitStatic {
     private static final Pattern GLOBAL = Pattern.compile("@([A-Za-z0-9_.]+)");
 
     // Target lowering for the signatures in memory.bhash. The clock primitive
-    // uses Linux x86-64's two 64-bit timespec fields and CLOCK_REALTIME = 0.
+    // uses Linux's two 64-bit timespec fields and CLOCK_REALTIME = 0.
     private static final Map<String, String> PRIMITIVES = Map.ofEntries(
         Map.entry("पीकेभाग", """
             i64 (i64 %a, i64 %b) {
@@ -134,8 +135,14 @@ class EmitStatic {
             sources.add(new SourceFile(path, Files.readString(Path.of(path))));
         }
         boolean windows = args.length == 4 && args[3].equals("windows");
+        String arch = System.getProperty("os.arch");
+        boolean arm64 = !windows && (arch.equals("aarch64") || arch.equals("arm64"));
+        String target = windows ? WINDOWS : arm64 ? LINUX_ARM64 : LINUX_X64;
         var primitives = new HashMap<>(PRIMITIVES);
         var declarations = new StringBuilder();
+        if (arm64) {
+            primitives.put("एपोलघटनाचौड़ाई", "i64 () { ret i64 16 }\n");
+        }
         if (windows) {
             addWindowsImports(sources, primitives, declarations);
             primitives.put("विंडोजहै", "i1 () { ret i1 true }\n");
@@ -186,8 +193,10 @@ class EmitStatic {
         }
         var library = ManagedEmitter.libraryCore(sources, NativeExports.read(Path.of(args[1])));
         var ir = LlvmEmitter.emit(library.program(), "", false, "{}");
-        if (!ir.contains("target triple = \"x86_64-")) {
-            throw new IllegalStateException("Run the Bhash compiler on an x86-64 host");
+        // Bhash 0.34.0 emits the Linux x86-64 triple even on ARM64. Only the
+        // target-independent scalar bodies are copied into the native module.
+        if (!ir.contains("target triple = \"x86_64-") && !ir.contains("target triple = \"aarch64-")) {
+            throw new IllegalStateException("Expected a 64-bit Linux or Windows LLVM module");
         }
 
         var functions = new HashMap<Integer, String>();
@@ -229,7 +238,7 @@ class EmitStatic {
         }
 
         var output = new StringBuilder("target triple = \"")
-            .append(windows ? WINDOWS : TARGET).append("\"\n");
+            .append(target).append("\"\n");
         if (windows) output.append(declarations);
         else output.append("declare hidden i64 @bhash_linux_syscall(i64, i64, i64, i64, i64, i64, i64)\n");
         // Embed the CLI inventory as read-only ASCII. Library-only builds
@@ -274,6 +283,8 @@ class EmitStatic {
             String symbol = symbols.get(Integer.parseInt(match.group(1)));
             return symbol == null ? match.group() : "@" + symbol;
         });
+        // The adapter translates the logical Linux calls, including clock_gettime.
+        if (arm64) result = result.replace("@bhash_linux_syscall", "@bhash_linux_arm64");
         Files.writeString(Path.of(args[2]), result);
     }
 

@@ -58,7 +58,13 @@ int64_t __wrap_bhash_linux_syscall(int64_t number, int64_t a, int64_t b, int64_t
         b = (uintptr_t)system_ca_fixture;
     if (number == SYS_sendto && a == blocked_send_fd)
         return -EAGAIN;
-    if (number == SYS_poll && connect_poll_pending_once && c == 0) {
+#ifdef SYS_poll
+    int poll_now = number == SYS_poll && c == 0;
+#else
+    const struct timespec *timeout = (const struct timespec *)(uintptr_t)c;
+    int poll_now = number == SYS_ppoll && timeout && !timeout->tv_sec && !timeout->tv_nsec;
+#endif
+    if (poll_now && connect_poll_pending_once) {
         connect_poll_pending_once = 0;
         return 0;
     }
