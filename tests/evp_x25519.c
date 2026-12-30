@@ -5,7 +5,7 @@
 
 static void reject_low_order(EVP_PKEY_CTX *ctx, unsigned char value) {
     unsigned char point[32] = {value}, secret[32];
-    EVP_PKEY *peer = EVP_PKEY_new_raw_public_key_ex(NULL, "X25519", NULL, point, sizeof(point));
+    EVP_PKEY *peer = EVP_PKEY_new_raw_public_key_ex(EVP_PKEY_CTX_get0_libctx(ctx), "X25519", NULL, point, sizeof(point));
     CHECK(peer);
     memset(secret, 0xa5, sizeof(secret));
     size_t length = sizeof(secret);
@@ -19,8 +19,8 @@ static void reject_low_order(EVP_PKEY_CTX *ctx, unsigned char value) {
 
 static void derive(OSSL_LIB_CTX *libctx, const char *self, const char *other) {
     EVP_PKEY *local = NULL, *own_public = NULL, *remote = NULL, *peer = NULL;
-    check_imports(self, &local, &own_public);
-    check_imports(other, &remote, &peer);
+    check_imports(libctx, self, &local, &own_public);
+    check_imports(libctx, other, &remote, &peer);
     EVP_PKEY_free(remote);
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, local, NULL);
     CHECK(ctx && EVP_PKEY_get_bits(local) == 253);
@@ -52,7 +52,7 @@ static void derive(OSSL_LIB_CTX *libctx, const char *self, const char *other) {
 
     // RFC 7748 masks the high bit of the received u-coordinate.
     point[31] ^= 0x80;
-    peer = EVP_PKEY_new_raw_public_key(KEY_TYPE, NULL, point, sizeof(point));
+    peer = EVP_PKEY_new_raw_public_key_ex(libctx, "x25519", NULL, point, sizeof(point));
     CHECK(peer && EVP_PKEY_derive_set_peer_ex(ctx, peer, 1) == 1);
     EVP_PKEY_free(peer);
     unsigned char masked[32];

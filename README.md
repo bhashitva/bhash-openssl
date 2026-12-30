@@ -157,6 +157,13 @@ or `NULL` for the default. Keep the library context alive until you finish using
 its keys and operations. A key operation can use a different context from the one
 that generated the key.
 
+For Ed25519 and X25519, `EVP_PKEY_new_raw_private_key_ex` and
+`EVP_PKEY_new_raw_public_key_ex` accept an explicit or default context and a
+`NULL` or empty property query. Each constructor copies 32 bytes. A private
+import also derives the public key. For example, import an X25519 peer with
+`EVP_PKEY_new_raw_public_key_ex(libctx, "X25519", NULL, point, 32)`. Release
+the returned key with `EVP_PKEY_free`.
+
 `EVP_SIGNATURE_fetch(libctx, name, NULL)` accepts an explicit or default context
 for Ed25519, all three ML-DSA variants and all twelve SLH-DSA variants. The
 property query can be `NULL` or an empty string. Use `EVP_SIGNATURE_get0_name`

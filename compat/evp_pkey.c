@@ -91,6 +91,13 @@ static const struct variant *by_id(int id) {
     return NULL;
 }
 
+static const struct variant *by_name(const char *name, const char *propq) {
+    if (propq && *propq) return NULL;
+    for (size_t i = 0; i < sizeof(variants) / sizeof(variants[0]); ++i)
+        if (compat_same_name(name, variants[i].name)) return &variants[i];
+    return NULL;
+}
+
 const char *EVP_PKEY_get0_type_name(const EVP_PKEY *key) {
     if (!key) return NULL;
     const struct variant *v = by_id(key->type);
@@ -140,10 +147,8 @@ static EVP_PKEY_CTX *new_context(OSSL_LIB_CTX *libctx, const struct variant *v, 
 }
 
 EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_name(OSSL_LIB_CTX *libctx, const char *name, const char *propq) {
-    if (!propq || !*propq) {
-        for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++)
-            if (compat_same_name(name, variants[i].name)) return new_context(libctx, &variants[i], NULL);
-    }
+    const struct variant *v = by_name(name, propq);
+    if (v) return new_context(libctx, v, NULL);
     compat_error(BAD_ARGUMENT);
     return NULL;
 }
@@ -623,15 +628,18 @@ EVP_PKEY *EVP_PKEY_new_raw_public_key(int type, ENGINE *engine, const unsigned c
 }
 
 static EVP_PKEY *raw_25519_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
-                                const unsigned char *data, size_t length, int private_key) {
-    if (libctx || (propq && *propq)) {
+                              const unsigned char *data, size_t length, int private_key) {
+    const struct variant *v = by_name(name, propq);
+    if (!v || !is_25519(v->id)) {
         compat_error(BAD_ARGUMENT);
         return NULL;
     }
-    if (compat_same_name(name, "ED25519")) return raw_25519(EVP_PKEY_ED25519, data, length, private_key);
-    if (compat_same_name(name, "X25519")) return raw_25519(EVP_PKEY_X25519, data, length, private_key);
-    compat_error(BAD_ARGUMENT);
-    return NULL;
+    EVP_PKEY *key = raw_25519(v->id, data, length, private_key);
+    if (key) {
+        compat_libctx_up_ref(libctx);
+        key->owner = libctx;
+    }
+    return key;
 }
 
 EVP_PKEY *EVP_PKEY_new_raw_private_key_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,
@@ -886,26 +894,21 @@ struct evp_signature_st {
 };
 
 EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *propq) {
-    if (!propq || !*propq) {
-        for (size_t i = 0; i < sizeof(variants) / sizeof(variants[0]); ++i) {
-            const struct variant *v = &variants[i];
-            if (v->family != ED25519_KEY && v->family != ML_DSA && v->family != SLH_DSA) continue;
-            if (!compat_same_name(name, v->name)) continue;
-
-            EVP_SIGNATURE *sig = malloc(sizeof(*sig));
-            if (!sig) {
-                compat_error(NO_MEMORY);
-                return NULL;
-            }
-            atomic_init(&sig->refs, 1);
-            compat_libctx_up_ref(libctx);
-            sig->owner = libctx;
-            sig->variant = v;
-            return sig;
-        }
+    const struct variant *v = by_name(name, propq);
+    if (!v || (v->family != ED25519_KEY && v->family != ML_DSA && v->family != SLH_DSA)) {
+        compat_error(BAD_ARGUMENT);
+        return NULL;
     }
-    compat_error(BAD_ARGUMENT);
-    return NULL;
+    EVP_SIGNATURE *sig = malloc(sizeof(*sig));
+    if (!sig) {
+        compat_error(NO_MEMORY);
+        return NULL;
+    }
+    atomic_init(&sig->refs, 1);
+    compat_libctx_up_ref(libctx);
+    sig->owner = libctx;
+    sig->variant = v;
+    return sig;
 }
 
 int EVP_SIGNATURE_up_ref(EVP_SIGNATURE *sig) {

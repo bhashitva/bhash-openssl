@@ -635,6 +635,7 @@ void EVP_PKEY_free(EVP_PKEY *key) {
     if (key && atomic_fetch_sub(&key->refs, 1) == 1) {
         compat_clear(key->data, key->length);
         if (key->der) compat_clear(key->der, key->der_length);
+        OSSL_LIB_CTX_free(key->owner);
         free(key);
     }
 }

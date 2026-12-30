@@ -299,6 +299,7 @@ void clear_store(X509_STORE *store);
                            X509_CHECK_FLAG_NEVER_CHECK_SUBJECT)
 struct evp_pkey_st {
     atomic_uint refs;
+    OSSL_LIB_CTX *owner;
     int type;
     size_t ec_size;
     size_t length;
