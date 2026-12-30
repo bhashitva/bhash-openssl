@@ -111,12 +111,21 @@ PEM trust files, hashed directories and explicit roots. See the
 
 ### Library contexts and digest lookup
 
-Include `<openssl/crypto.h>` and `<openssl/evp.h>`. Create an independent
+Include `<openssl/crypto.h>` and `<openssl/evp.h>`. For KDFs, include
+`<openssl/kdf.h>` as well. Create an independent
 library context with `OSSL_LIB_CTX_new()`, or pass `NULL` to use the default
 context. `EVP_MD_fetch` accepts either context for SHA-1, SHA-256, SHA-384,
 SHA-512, SHA-3 and SHAKE. `EVP_Q_digest` supports the fixed-length digests
-in either context. Pass `NULL` or an empty string
-for the property query. An unavailable digest or nonempty query makes the
+in either context.
+
+| Fetch function | Algorithms available in either context |
+| --- | --- |
+| `EVP_CIPHER_fetch` | AES-128, AES-192 and AES-256 in CBC or GCM mode, ChaCha20-Poly1305 |
+| `EVP_MAC_fetch` | HMAC |
+| `EVP_KDF_fetch` | HKDF, PBKDF2 |
+
+Pass `NULL` or an empty string for the property query. An unavailable algorithm
+or nonempty query makes the
 fetch return `NULL` and records an error on the calling thread.
 
 ```c
@@ -133,9 +142,9 @@ EVP_MD_CTX_free(op);
 OSSL_LIB_CTX_free(libctx);
 ```
 
-A successful initialization retains the fetched method. Release each fetch
-with `EVP_MD_free` and free the library context after its operations.
-Other algorithm families use the default context.
+Each operation context retains its method. Release each fetch with the matching
+`EVP_MD_free`, `EVP_CIPHER_free`, `EVP_MAC_free` or `EVP_KDF_free`. Release
+the library context with `OSSL_LIB_CTX_free` after its operations.
 [Interoperability fixture](tests/evp_libctx.c)
 
 ### SHA-3 digests
@@ -152,7 +161,7 @@ or `EVP_sha3_512()` with `EVP_Digest` or the streaming `EVP_DigestInit_ex`,
 | `SHA3-384` | 48 | 104 |
 | `SHA3-512` | 64 | 72 |
 
-The same digest names work with HMAC, HKDF and PBKDF2 in the default context.
+The same digest names work with HMAC, HKDF and PBKDF2 in either context.
 
 ### SHAKE variable-length output
 
@@ -290,7 +299,7 @@ clears the requested output region, including any partially filled bytes.
 ### HKDF and PBKDF2 with EVP_KDF
 
 Include `<openssl/kdf.h>` and `<openssl/core_names.h>`. Fetch `HKDF` or
-`PBKDF2` with `EVP_KDF_fetch` using the default library context and an empty
+`PBKDF2` with `EVP_KDF_fetch` using an explicit or default library context and an empty
 property query. Supply parameters at derivation time or set them on the
 context first. The context copies the inputs. Use `EVP_KDF_CTX_dup` to
 branch from a configuration and `EVP_KDF_CTX_reset` to clear it.
@@ -328,7 +337,7 @@ PBKDF2 defaults to SHA1 and 2,048 iterations for compatibility. Set
 Fetch `HMAC` with `EVP_MAC_fetch(NULL, "HMAC", NULL)` and create an
 `EVP_MAC_CTX` with `EVP_MAC_CTX_new`. Supply `OSSL_MAC_PARAM_DIGEST` as
 a UTF-8 string naming SHA1, SHA256, SHA384 or SHA512. The built-in implementation
-uses the default library context and an empty property query.
+accepts an explicit or default library context and an empty property query.
 
 ```c
 #include <openssl/evp.h>

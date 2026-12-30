@@ -1,26 +1,6 @@
 #include "internal.h"
 #include <openssl/core_names.h>
 
-struct evp_cipher_st {
-    const char *name;
-    int key_length, mode;
-};
-
-static const EVP_CIPHER cbc128 = {"AES-128-CBC", 16, EVP_CIPH_CBC_MODE};
-static const EVP_CIPHER cbc192 = {"AES-192-CBC", 24, EVP_CIPH_CBC_MODE};
-static const EVP_CIPHER cbc256 = {"AES-256-CBC", 32, EVP_CIPH_CBC_MODE};
-static const EVP_CIPHER aes128 = {"AES-128-GCM", 16, EVP_CIPH_GCM_MODE};
-static const EVP_CIPHER aes192 = {"AES-192-GCM", 24, EVP_CIPH_GCM_MODE};
-static const EVP_CIPHER aes256 = {"AES-256-GCM", 32, EVP_CIPH_GCM_MODE};
-static const EVP_CIPHER chacha = {"ChaCha20-Poly1305", 32, EVP_CIPH_STREAM_CIPHER};
-
-const EVP_CIPHER *EVP_aes_128_cbc(void) { return &cbc128; }
-const EVP_CIPHER *EVP_aes_192_cbc(void) { return &cbc192; }
-const EVP_CIPHER *EVP_aes_256_cbc(void) { return &cbc256; }
-const EVP_CIPHER *EVP_aes_128_gcm(void) { return &aes128; }
-const EVP_CIPHER *EVP_aes_192_gcm(void) { return &aes192; }
-const EVP_CIPHER *EVP_aes_256_gcm(void) { return &aes256; }
-const EVP_CIPHER *EVP_chacha20_poly1305(void) { return &chacha; }
 const char *EVP_CIPHER_get0_name(const EVP_CIPHER *cipher) { return cipher ? cipher->name : NULL; }
 int EVP_CIPHER_get_key_length(const EVP_CIPHER *cipher) { return cipher ? cipher->key_length : 0; }
 int EVP_CIPHER_get_iv_length(const EVP_CIPHER *cipher) {
@@ -49,7 +29,10 @@ EVP_CIPHER_CTX *EVP_CIPHER_CTX_new(void) {
 }
 
 int EVP_CIPHER_CTX_reset(EVP_CIPHER_CTX *ctx) {
-    if (ctx) compat_clear(ctx, sizeof(*ctx));
+    if (ctx) {
+        EVP_CIPHER_free((EVP_CIPHER *)ctx->cipher);
+        compat_clear(ctx, sizeof(*ctx));
+    }
     return 1;
 }
 
@@ -60,6 +43,9 @@ void EVP_CIPHER_CTX_free(EVP_CIPHER_CTX *ctx) {
 
 int EVP_CIPHER_CTX_copy(EVP_CIPHER_CTX *out, const EVP_CIPHER_CTX *in) {
     if (!out || !in || !in->cipher) return compat_error(BAD_CIPHER);
+    if (out == in) return 1;
+    EVP_CIPHER_up_ref((EVP_CIPHER *)in->cipher);
+    EVP_CIPHER_CTX_reset(out);
     *out = *in;
     return 1;
 }
@@ -95,7 +81,7 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr) {
         return compat_error(BAD_CIPHER);
     if (type == EVP_CTRL_AEAD_SET_IVLEN) {
         if (ctx->started || ctx->finished || arg > (int)sizeof(ctx->iv)) return compat_error(BAD_CIPHER);
-        if (ctx->cipher == &chacha && arg != 12) return compat_error(BAD_CIPHER);
+        if (ctx->cipher->mode == EVP_CIPH_STREAM_CIPHER && arg != 12) return compat_error(BAD_CIPHER);
         if (arg != ctx->iv_length) {
             compat_clear(ctx->iv, sizeof(ctx->iv));
             ctx->have_iv = 0;
@@ -175,6 +161,7 @@ int EVP_CipherInit_ex2(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher, const unsi
     if (cipher) {
         // EVP reinitialization preserves the padding flag until an explicit reset.
         int padding = ctx->cipher ? ctx->padding : 1;
+        EVP_CIPHER_up_ref((EVP_CIPHER *)cipher);
         EVP_CIPHER_CTX_reset(ctx);
         ctx->cipher = cipher;
         ctx->iv_length = EVP_CIPHER_get_iv_length(cipher);
@@ -234,7 +221,7 @@ static int start(EVP_CIPHER_CTX *ctx) {
         if (ctx->cipher->mode == EVP_CIPH_CBC_MODE) {
             bhash_compat_cbc_init((uintptr_t)ctx->work, (uintptr_t)ctx->key, ctx->cipher->key_length,
                                   (uintptr_t)ctx->iv);
-        } else if (ctx->cipher == &chacha) {
+        } else if (ctx->cipher->mode == EVP_CIPH_STREAM_CIPHER) {
             bhash_compat_chacha_init((uintptr_t)ctx->work, (uintptr_t)ctx->key, (uintptr_t)ctx->iv);
         } else {
             bhash_compat_gcm_init((uintptr_t)ctx->work, (uintptr_t)ctx->key, ctx->cipher->key_length,
@@ -297,7 +284,7 @@ int EVP_CipherUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl, const u
     if (!inl) return 1;
     if (ctx->cipher->mode == EVP_CIPH_CBC_MODE) return cbc_update(ctx, out, outl, in, inl);
     // ChaCha20 reserves block zero for Poly1305. GCM reserves two counter blocks.
-    int is_chacha = ctx->cipher == &chacha;
+    int is_chacha = ctx->cipher->mode == EVP_CIPH_STREAM_CIPHER;
     uint64_t *length = out ? &ctx->data_length : &ctx->aad_length;
     uint64_t limit = is_chacha ? UINT64_MAX : UINT64_MAX / 8;
     if (out) limit = is_chacha ? (uint64_t)UINT32_MAX * 64 : (UINT64_C(1) << 36) - 32;
@@ -327,7 +314,7 @@ int EVP_CipherFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl) {
         ctx->used = 0;
     } else {
         int64_t (*final)(uintptr_t, int64_t, int64_t, uintptr_t, int64_t) =
-            ctx->cipher == &chacha ? bhash_compat_chacha_final : bhash_compat_gcm_final;
+            ctx->cipher->mode == EVP_CIPH_STREAM_CIPHER ? bhash_compat_chacha_final : bhash_compat_gcm_final;
         ok = (ctx->encrypt || ctx->tag_length) &&
             final((uintptr_t)ctx->work, ctx->data_length, ctx->aad_length, (uintptr_t)ctx->tag, ctx->tag_length);
     }

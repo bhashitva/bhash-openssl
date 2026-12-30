@@ -2,13 +2,6 @@
 #include <openssl/core_names.h>
 #include <openssl/kdf.h>
 
-struct evp_kdf_st {
-    const char *name, *description;
-};
-
-static EVP_KDF hkdf = {OSSL_KDF_NAME_HKDF, "HMAC-based extract-and-expand key derivation"};
-static EVP_KDF pbkdf2 = {OSSL_KDF_NAME_PBKDF2, "Password-based key derivation with HMAC"};
-
 struct input {
     unsigned char *data;
     size_t length;
@@ -22,17 +15,6 @@ struct evp_kdf_ctx_st {
     int mode, pkcs5;
 };
 
-EVP_KDF *EVP_KDF_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
-    if (!libctx && (!properties || !*properties)) {
-        if (compat_same_name(algorithm, hkdf.name)) return &hkdf;
-        if (compat_same_name(algorithm, pbkdf2.name)) return &pbkdf2;
-    }
-    compat_error(BAD_KDF);
-    return NULL;
-}
-
-int EVP_KDF_up_ref(EVP_KDF *kdf) { return kdf == &hkdf || kdf == &pbkdf2; }
-void EVP_KDF_free(EVP_KDF *kdf) { (void)kdf; }
 int EVP_KDF_is_a(const EVP_KDF *kdf, const char *name) { return kdf && compat_same_name(kdf->name, name); }
 const char *EVP_KDF_get0_name(const EVP_KDF *kdf) { return kdf ? kdf->name : NULL; }
 const char *EVP_KDF_get0_description(const EVP_KDF *kdf) { return kdf ? kdf->description : NULL; }
@@ -71,7 +53,7 @@ void EVP_KDF_CTX_reset(EVP_KDF_CTX *ctx) {
     clear_input(&ctx->salt);
     clear_input(&ctx->info);
     *ctx = (EVP_KDF_CTX){.kdf = kdf};
-    if (kdf == &pbkdf2) {
+    if (kdf->kind == COMPAT_PBKDF2) {
         ctx->digest = compat_digest_by_name("SHA1");
         ctx->iterations = 2048;
         ctx->pkcs5 = 1;
@@ -85,6 +67,7 @@ EVP_KDF_CTX *EVP_KDF_CTX_new(EVP_KDF *kdf) {
     }
     EVP_KDF_CTX *ctx = calloc(1, sizeof(*ctx));
     if (!ctx) {
+        EVP_KDF_free(kdf);
         compat_error(NO_MEMORY);
         return NULL;
     }
@@ -98,6 +81,7 @@ void EVP_KDF_CTX_free(EVP_KDF_CTX *ctx) {
     clear_input(&ctx->key);
     clear_input(&ctx->salt);
     clear_input(&ctx->info);
+    EVP_KDF_free((EVP_KDF *)ctx->kdf);
     free(ctx);
 }
 
@@ -143,11 +127,13 @@ static const OSSL_PARAM hkdf_gettable[] = {
 static const OSSL_PARAM pbkdf2_gettable[] = {OSSL_PARAM_size_t(OSSL_KDF_PARAM_SIZE, NULL), OSSL_PARAM_END};
 
 const OSSL_PARAM *EVP_KDF_settable_ctx_params(const EVP_KDF *kdf) {
-    return kdf == &hkdf ? hkdf_params : kdf == &pbkdf2 ? pbkdf2_params : NULL;
+    if (!kdf) return NULL;
+    return kdf->kind == COMPAT_HKDF ? hkdf_params : pbkdf2_params;
 }
 
 const OSSL_PARAM *EVP_KDF_gettable_ctx_params(const EVP_KDF *kdf) {
-    return kdf == &hkdf ? hkdf_gettable : kdf == &pbkdf2 ? pbkdf2_gettable : NULL;
+    if (!kdf) return NULL;
+    return kdf->kind == COMPAT_HKDF ? hkdf_gettable : pbkdf2_gettable;
 }
 
 const OSSL_PARAM *EVP_KDF_CTX_settable_params(const EVP_KDF_CTX *ctx) {
@@ -160,7 +146,7 @@ const OSSL_PARAM *EVP_KDF_CTX_gettable_params(const EVP_KDF_CTX *ctx) {
 
 size_t EVP_KDF_CTX_get_kdf_size(EVP_KDF_CTX *ctx) {
     if (!ctx) return 0;
-    if (ctx->kdf == &hkdf && ctx->mode == EVP_KDF_HKDF_MODE_EXTRACT_ONLY)
+    if (ctx->kdf->kind == COMPAT_HKDF && ctx->mode == EVP_KDF_HKDF_MODE_EXTRACT_ONLY)
         return ctx->digest ? (size_t)EVP_MD_get_size(ctx->digest) : 0;
     return SIZE_MAX;
 }
@@ -174,7 +160,7 @@ int EVP_KDF_CTX_get_params(EVP_KDF_CTX *ctx, OSSL_PARAM params[]) {
             p->return_size = sizeof(size);
             if (p->data && p->data_size < sizeof(size)) return compat_error(BAD_KDF);
             if (p->data) memcpy(p->data, &size, sizeof(size));
-        } else if (ctx->kdf == &hkdf && !strcmp(p->key, OSSL_KDF_PARAM_INFO)) {
+        } else if (ctx->kdf->kind == COMPAT_HKDF && !strcmp(p->key, OSSL_KDF_PARAM_INFO)) {
             if (p->data_type != OSSL_PARAM_OCTET_STRING) return compat_error(BAD_KDF);
             p->return_size = ctx->info.length;
             if (p->data && p->data_size < ctx->info.length) return compat_error(BAD_KDF);
@@ -245,7 +231,7 @@ static void replace_input(struct input *dst, struct input *value) {
 
 int EVP_KDF_CTX_set_params(EVP_KDF_CTX *ctx, const OSSL_PARAM params[]) {
     if (!ctx) return compat_error(BAD_KDF);
-    int is_hkdf = ctx->kdf == &hkdf;
+    int is_hkdf = ctx->kdf->kind == COMPAT_HKDF;
     const EVP_MD *md = ctx->digest;
     int mode = ctx->mode, pkcs5 = ctx->pkcs5;
     uint64_t iterations = ctx->iterations;
@@ -359,11 +345,11 @@ int EVP_KDF_derive(EVP_KDF_CTX *ctx, unsigned char *key, size_t keylen, const OS
     if (!ctx || !key) return compat_error(BAD_KDF);
     if (!EVP_KDF_CTX_set_params(ctx, params)) return 0;
     if (!ctx->digest || !ctx->key.data) return compat_error(BAD_KDF);
-    EVP_MAC *hmac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+    EVP_MAC *hmac = EVP_MAC_fetch(ctx->kdf->owner, "HMAC", NULL);
     EVP_MAC_CTX *mac = EVP_MAC_CTX_new(hmac);
     EVP_MAC_free(hmac);
     if (!mac) return 0;
-    int ok = ctx->kdf == &hkdf ? derive_hkdf(ctx, mac, key, keylen) : derive_pbkdf2(ctx, mac, key, keylen);
+    int ok = ctx->kdf->kind == COMPAT_HKDF ? derive_hkdf(ctx, mac, key, keylen) : derive_pbkdf2(ctx, mac, key, keylen);
     EVP_MAC_CTX_free(mac);
     return ok;
 }

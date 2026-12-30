@@ -2,59 +2,56 @@
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
 
-// The built-in implementation has process lifetime and no mutable state.
-struct evp_mac_st { const char *name; };
-static EVP_MAC hmac = {"HMAC"};
-
 struct evp_mac_ctx_st {
+    EVP_MAC *mac;
     const EVP_MD *digest;
     // These snapshots contain only digest state, never a signing context.
     EVP_MD_CTX inner, outer, active;
 };
 
-EVP_MAC *EVP_MAC_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
-    if (!libctx && (!properties || !*properties) && compat_same_name(algorithm, hmac.name)) return &hmac;
-    compat_error(BAD_MAC);
-    return NULL;
-}
-
-int EVP_MAC_up_ref(EVP_MAC *mac) { return mac == &hmac; }
-void EVP_MAC_free(EVP_MAC *mac) { (void)mac; }
-int EVP_MAC_is_a(const EVP_MAC *mac, const char *name) { return mac == &hmac && compat_same_name(name, mac->name); }
-const char *EVP_MAC_get0_name(const EVP_MAC *mac) { return mac == &hmac ? mac->name : NULL; }
+int EVP_MAC_is_a(const EVP_MAC *mac, const char *name) { return mac && compat_same_name(name, mac->name); }
+const char *EVP_MAC_get0_name(const EVP_MAC *mac) { return mac ? mac->name : NULL; }
 const char *EVP_MAC_get0_description(const EVP_MAC *mac) {
-    return mac == &hmac ? "HMAC with SHA-256, SHA-384 or SHA-512" : NULL;
+    return mac ? "HMAC with fixed-length digests" : NULL;
 }
 
 int EVP_MAC_names_do_all(const EVP_MAC *mac, void (*fn)(const char *, void *), void *data) {
-    if (mac != &hmac || !fn) return compat_error(BAD_MAC);
+    if (!mac || !fn) return compat_error(BAD_MAC);
     fn(mac->name, data);
     return 1;
 }
 
 EVP_MAC_CTX *EVP_MAC_CTX_new(EVP_MAC *mac) {
-    if (mac != &hmac) {
+    if (!mac) {
         compat_error(BAD_MAC);
         return NULL;
     }
     EVP_MAC_CTX *ctx = calloc(1, sizeof(*ctx));
-    if (!ctx) compat_error(NO_MEMORY);
+    if (!ctx) {
+        compat_error(NO_MEMORY);
+        return NULL;
+    }
+    EVP_MAC_up_ref(mac);
+    ctx->mac = mac;
     return ctx;
 }
 
 void EVP_MAC_CTX_free(EVP_MAC_CTX *ctx) {
-    if (ctx) compat_clear(ctx, sizeof(*ctx));
+    if (ctx) {
+        EVP_MAC_free(ctx->mac);
+        compat_clear(ctx, sizeof(*ctx));
+    }
     free(ctx);
 }
 
 EVP_MAC_CTX *EVP_MAC_CTX_dup(const EVP_MAC_CTX *src) {
     if (!src) return NULL;
-    EVP_MAC_CTX *copy = EVP_MAC_CTX_new(&hmac);
+    EVP_MAC_CTX *copy = EVP_MAC_CTX_new(src->mac);
     if (copy) *copy = *src;
     return copy;
 }
 
-EVP_MAC *EVP_MAC_CTX_get0_mac(EVP_MAC_CTX *ctx) { return ctx ? &hmac : NULL; }
+EVP_MAC *EVP_MAC_CTX_get0_mac(EVP_MAC_CTX *ctx) { return ctx ? ctx->mac : NULL; }
 
 static const OSSL_PARAM gettable[] = {
     OSSL_PARAM_size_t(OSSL_MAC_PARAM_SIZE, NULL),
@@ -67,8 +64,8 @@ static const OSSL_PARAM settable[] = {
     OSSL_PARAM_END
 };
 
-const OSSL_PARAM *EVP_MAC_gettable_ctx_params(const EVP_MAC *mac) { return mac == &hmac ? gettable : NULL; }
-const OSSL_PARAM *EVP_MAC_settable_ctx_params(const EVP_MAC *mac) { return mac == &hmac ? settable : NULL; }
+const OSSL_PARAM *EVP_MAC_gettable_ctx_params(const EVP_MAC *mac) { return mac ? gettable : NULL; }
+const OSSL_PARAM *EVP_MAC_settable_ctx_params(const EVP_MAC *mac) { return mac ? settable : NULL; }
 const OSSL_PARAM *EVP_MAC_CTX_gettable_params(EVP_MAC_CTX *ctx) { return ctx ? gettable : NULL; }
 const OSSL_PARAM *EVP_MAC_CTX_settable_params(EVP_MAC_CTX *ctx) { return ctx ? settable : NULL; }
 
@@ -101,6 +98,12 @@ int EVP_MAC_CTX_get_params(EVP_MAC_CTX *ctx, OSSL_PARAM params[]) {
     return 1;
 }
 
+static void clear_state(EVP_MAC_CTX *ctx) {
+    EVP_MAC *mac = ctx->mac;
+    compat_clear(ctx, sizeof(*ctx));
+    ctx->mac = mac;
+}
+
 int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char *key, size_t keylen) {
     if (!md || EVP_MD_xof(md) || !key || keylen > INT_MAX) return compat_error(BAD_MAC);
     unsigned char block[MAX_DIGEST_BLOCK] = {0};
@@ -113,14 +116,14 @@ int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char 
     } else memcpy(block, key, keylen);
 
     // Retain the two keyed digest prefixes for reinitialization without raw keys.
-    compat_clear(ctx, sizeof(*ctx));
+    clear_state(ctx);
     for (size_t i = 0; i < size; ++i) block[i] ^= 0x36;
     int ok = EVP_DigestInit_ex(&ctx->inner, md, NULL) && EVP_DigestUpdate(&ctx->inner, block, size);
     for (size_t i = 0; i < size; ++i) block[i] ^= 0x36 ^ 0x5c;
     ok = ok && EVP_DigestInit_ex(&ctx->outer, md, NULL) && EVP_DigestUpdate(&ctx->outer, block, size);
     compat_clear(block, sizeof(block));
     if (!ok) {
-        compat_clear(ctx, sizeof(*ctx));
+        clear_state(ctx);
         return 0;
     }
     ctx->digest = md;
@@ -154,7 +157,7 @@ static int configure(EVP_MAC_CTX *ctx, const unsigned char *key, size_t keylen, 
     }
     if (key) return compat_hmac_set_key(ctx, md, key, keylen);
     if (ctx->digest != md) {
-        compat_clear(ctx, sizeof(*ctx));
+        clear_state(ctx);
         ctx->digest = md;
     }
     return 1;
