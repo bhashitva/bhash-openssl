@@ -2978,9 +2978,12 @@ Revocation checks still run explicitly through the CLI.
 ### Password-protected PKCS#12 bundles
 
 Pass the path to a private password file using `file:`. The file contains
-one line with 1–63 printable ASCII characters. Export accepts one RSA-2048
-private key, its matching certificate with `-in`, and a PEM bundle of
-additional CA certificates with `-certfile`. Supply the full chain you want
+one line with 1–63 printable ASCII characters. Export accepts one RSA-2048,
+ECDSA P-256, ECDSA P-384 or Ed25519 private key in PEM format. Use unencrypted
+PKCS#8, traditional RSA PKCS#1 or EC SEC1. Supply the matching certificate
+with `-in` and a PEM bundle of additional CA certificates with `-certfile`.
+The CLI matches the public key in the certificate to the private key.
+Supply the full chain you want
 to carry in PEM order, including the root if needed. Omit both certificate
 options for a key-only archive.
 
@@ -3021,15 +3024,17 @@ bhash-openssl pkcs12 -export -chain -inkey server.key -in server-intermediate.cr
     -passout file:password.txt
 ```
 
-The verifier checks SHA-256 certificate signatures with RSA PKCS#1 v1.5 or
-ECDSA P-256, certificate validity, issuer names and key identifiers, CA key
-usage, and path length constraints. Issuer and subject names match by DER
+The verifier checks certificate signatures with RSA PKCS#1 v1.5 or ECDSA
+P-256 using SHA-256, ECDSA P-384 using SHA-384, or Ed25519. It checks
+certificate validity, issuer names and key identifiers, CA key usage,
+and path length constraints. Issuer and subject names match by DER
 encoding. A trust file must be smaller than 4 MiB. Only matching trust-store
 candidates count toward the 32-certificate and 60,000-byte chain limits.
 [OpenSSL 3.5 trust store options](https://docs.openssl.org/3.5/man1/openssl-verification-options/#trusted-certificate-options)
 
 Import writes the key, matching certificate, and CA certificates to one PEM
-file. Use `-nocerts` for the key, `-nokeys` for certificates, and `-clcerts`
+file. EC and Ed25519 keys use PKCS#8 (`PRIVATE KEY`). RSA keys use PKCS#1
+(`RSA PRIVATE KEY`). Use `-nocerts` for the key, `-nokeys` for certificates, and `-clcerts`
 or `-cacerts` to select the leaf or CA certificates. `-noenc` is required
 when writing an unencrypted PEM key. Archives and PEM outputs containing
 private keys are created with mode `0600`. A bundle can carry up to 32

@@ -431,7 +431,7 @@ QUIC में TLS 1.3 के साथ डिफ़ॉल्ट सूट `TLS_
 
 ## 8. PKCS#12 में पहचान रखना
 
-`password.txt` में 1 से 63 मुद्रणीय ASCII वर्णों की एक निजी पंक्ति रखें। फ़ाइल को केवल अपने खाते के लिए पठनीय बनाएँ। नीचे RSA-2048 की कुंजी और उससे मेल खाता प्रमाणपत्र चाहिए।
+`password.txt` में 1 से 63 मुद्रणीय ASCII वर्णों की एक निजी पंक्ति रखें। फ़ाइल को केवल अपने खाते के लिए पठनीय बनाएँ। निर्यात के लिए RSA-2048, ECDSA P-256, ECDSA P-384 या Ed25519 की एक निजी कुंजी और उससे मेल खाता प्रमाणपत्र दें। कुंजी को बिना एन्क्रिप्शन के PEM में रखें। PKCS#8, RSA के लिए PKCS#1 और EC के लिए SEC1 स्वीकार किए जाते हैं।
 
 ```text
 bhash-openssl pkcs12 -export -inkey server.key -in server.pem -certfile root.pem -out server.p12 -passout file:password.txt
@@ -440,14 +440,14 @@ bhash-openssl pkcs12 -in server.p12 -passin file:password.txt -nokeys -cacerts -
 bhash-openssl pkcs12 -in server.p12 -passin file:password.txt -nocerts -noenc -out extracted.key
 ```
 
-अंतिम आदेश निजी कुंजी बिना एन्क्रिप्शन के लिखता है। केवल प्रमाणपत्र चाहिए तो `-nokeys` रखें। `-noenc` के साथ बिना चयन विकल्प के पूरी पहचान एक PEM में निकलती है। केवल कुंजी का संग्रह बनाने के लिए निर्यात में `-in` और `-certfile` दोनों छोड़ दें।
+अंतिम आदेश निजी कुंजी बिना एन्क्रिप्शन के लिखता है। EC और Ed25519 कुंजियाँ PKCS#8 में `PRIVATE KEY` शीर्षक के साथ निकलती हैं। RSA कुंजी PKCS#1 में `RSA PRIVATE KEY` शीर्षक के साथ निकलती है। केवल प्रमाणपत्र चाहिए तो `-nokeys` रखें। `-noenc` के साथ बिना चयन विकल्प के पूरी पहचान एक PEM में निकलती है। केवल कुंजी का संग्रह बनाने के लिए निर्यात में `-in` और `-certfile` दोनों छोड़ दें।
 
 ```text
 bhash-openssl pkcs12 -export -chain -inkey server.key -in issued.pem -untrusted issuer.pem -CAfile root.pem -out chain.p12 -passout file:password.txt
 bhash-openssl req -new -key server.p12 -passin file:password.txt -subj /CN=example.test -out renewed.csr
 ```
 
-`-chain` विश्वास आधार तक मार्ग बनाता है। `-untrusted` से संभावित मध्यवर्ती CA दें। `-certfile` से PEM प्रमाणपत्र सीधे जोड़ सकते हैं। `req`, `x509 -req`, `crl` और `ca -gencrl` में `-passin` के साथ PKCS#12 कुंजी भी पढ़ सकते हैं।
+`-chain` विश्वास आधार तक मार्ग बनाता है। इस मार्ग में चारों प्रकार की कुंजियों वाले प्रमाणपत्र मिलाकर रख सकते हैं। `-untrusted` से संभावित मध्यवर्ती CA दें। `-certfile` से PEM प्रमाणपत्र सीधे जोड़ सकते हैं। `req`, `x509 -req`, `crl` और `ca -gencrl` में `-passin` के साथ PKCS#12 कुंजी भी पढ़ सकते हैं।
 
 एक PFX या PEM इनपुट 64 KiB से छोटा रखें। कुल 32 अलग प्रमाणपत्र और 60,000 DER बाइट की सीमा है। निर्यात PBES2, PBKDF2-HMAC-SHA256, AES-256-CBC और SHA-256 MAC के लिए 100,000 पुनरावृत्तियाँ उपयोग करता है।
 
