@@ -214,6 +214,13 @@ for SubjectPublicKeyInfo in a `PUBLIC KEY` block. The supported keys are RSA-204
 P-256, P-384, Ed25519 and X25519. The corresponding `FILE *` functions are
 `PEM_write_PUBKEY` and `PEM_read_PUBKEY`.
 
+The `_ex` variants of all four public key functions and the corresponding
+`PrivateKey` functions accept an explicit `OSSL_LIB_CTX` or `NULL` for the
+default context. Pass `NULL` or an empty property query. A key read with
+`_ex` retains its context until the last key reference is freed. Encrypted
+PEM operations use that call’s context for PBKDF2 and AES-CBC. Writers
+accept both built-in ciphers and ciphers from `EVP_CIPHER_fetch`.
+
 Pass `EVP_aes_128_cbc()`, `EVP_aes_192_cbc()` or `EVP_aes_256_cbc()` to
 `PEM_write_bio_PrivateKey` or `PEM_write_bio_PKCS8PrivateKey` to write
 `ENCRYPTED PRIVATE KEY`. Use `PEM_read_bio_PrivateKey` to read it. For encrypted

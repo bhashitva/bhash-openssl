@@ -72,11 +72,17 @@ static void write_files(const char *peer, const char *name, const EVP_CIPHER *ci
     EVP_PKEY *key = generate(libctx, name);
     CHECK(key);
     BIO *bio = file(peer, name, "public.pem", "wb");
-    CHECK(PEM_write_bio_PUBKEY(bio, key) == 1);
+    CHECK(PEM_write_bio_PUBKEY_ex(bio, key, libctx, "") == 1);
+    BIO_free(bio);
+    bio = file(peer, name, "plain.pem", "wb");
+    CHECK(PEM_write_bio_PrivateKey_ex(bio, key, NULL, NULL, 0, NULL, NULL, libctx, NULL) == 1);
     BIO_free(bio);
     bio = file(peer, name, "private.pem", "wb");
+    EVP_CIPHER *fetched = EVP_CIPHER_fetch(libctx, EVP_CIPHER_get0_name(cipher), NULL);
+    CHECK(fetched);
     struct password_request request = {1, 0};
-    CHECK(PEM_write_bio_PrivateKey(bio, key, cipher, NULL, 0, password_cb, &request) == 1);
+    CHECK(PEM_write_bio_PrivateKey_ex(bio, key, fetched, NULL, 0, password_cb, &request, libctx, "") == 1);
+    EVP_CIPHER_free(fetched);
     CHECK(request.calls == 1);
     BIO_free(bio);
     bio = file(peer, name, "private.der", "wb");
@@ -94,13 +100,20 @@ static int binary_cb(char *buf, int size, int writing, void *userdata) {
 }
 
 static void read_files(const char *peer, const char *name) {
+    OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
     BIO *bio = file(peer, name, "public.pem", "rb");
-    EVP_PKEY *public_key = PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL);
+    EVP_PKEY *public_key = PEM_read_bio_PUBKEY_ex(bio, NULL, NULL, NULL, libctx, NULL);
     CHECK(public_key);
     BIO_free(bio);
+    bio = file(peer, name, "plain.pem", "rb");
+    EVP_PKEY *key = PEM_read_bio_PrivateKey_ex(bio, NULL, NULL, NULL, libctx, "");
+    same_key(public_key, key);
+    BIO_free(bio);
+    EVP_PKEY_free(key);
     bio = file(peer, name, "private.pem", "rb");
     struct password_request request = {0, 0};
-    EVP_PKEY *key = PEM_read_bio_PrivateKey(bio, NULL, password_cb, &request);
+    key = PEM_read_bio_PrivateKey_ex(bio, NULL, password_cb, &request, libctx, NULL);
     CHECK(request.calls == 1);
     same_key(public_key, key);
     BIO_free(bio);
@@ -111,21 +124,55 @@ static void read_files(const char *peer, const char *name) {
     BIO_free(bio);
     EVP_PKEY_free(key);
     EVP_PKEY_free(public_key);
+    OSSL_LIB_CTX_free(libctx);
+    printf("PEM context interoperability for %s from %s passed\n", name, peer);
 }
 
+// The Windows OpenSSL DLL and the MSVC test executable use different C runtimes.
+#if !defined(_WIN32) || !defined(BHASH_REFERENCE)
+static void check_file_apis(OSSL_LIB_CTX *libctx, EVP_PKEY *key) {
+    FILE *fp = NULL;
+#ifdef _WIN32
+    CHECK(fopen_s(&fp, "pem-context.bin", "w+b") == 0);
+#else
+    fp = fopen("pem-context.bin", "w+b");
+#endif
+    CHECK(fp && PEM_write_PUBKEY_ex(fp, key, libctx, NULL) == 1);
+    CHECK(PEM_write_PrivateKey_ex(fp, key, NULL, NULL, 0, NULL, NULL, libctx, "") == 1);
+    CHECK(PEM_write_PrivateKey_ex(fp, key, EVP_aes_128_cbc(), NULL, 0, NULL, password, libctx, NULL) == 1);
+    rewind(fp);
+    EVP_PKEY *copy = PEM_read_PUBKEY_ex(fp, NULL, NULL, NULL, libctx, "");
+    same_key(key, copy);
+    EVP_PKEY_free(copy);
+    copy = PEM_read_PrivateKey_ex(fp, NULL, NULL, NULL, libctx, NULL);
+    same_key(key, copy);
+    EVP_PKEY_free(copy);
+    copy = PEM_read_PrivateKey_ex(fp, NULL, NULL, password, libctx, "");
+    same_key(key, copy);
+    EVP_PKEY_free(copy);
+    CHECK(fclose(fp) == 0);
+    puts("PEM context FILE APIs passed");
+}
+#endif
+
 static void memory_tests(const char *peer) {
+    OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
     BIO *bio = file(peer, "ED25519", "private.pem", "rb");
-    EVP_PKEY *key = PEM_read_bio_PrivateKey_ex(bio, NULL, NULL, password, NULL, NULL);
+    EVP_PKEY *key = PEM_read_bio_PrivateKey_ex(bio, NULL, NULL, password, libctx, NULL);
     BIO_free(bio);
     CHECK(key);
+#if !defined(_WIN32) || !defined(BHASH_REFERENCE)
+    check_file_apis(libctx, key);
+#endif
     bio = BIO_new(BIO_s_mem());
     CHECK(bio && PEM_write_bio_PKCS8PrivateKey(bio, key, EVP_aes_256_cbc(), password,
                                               sizeof(password) - 1, NULL, NULL) == 1);
-    CHECK(PEM_write_bio_PUBKEY_ex(bio, key, NULL, NULL) == 1);
+    CHECK(PEM_write_bio_PUBKEY_ex(bio, key, libctx, NULL) == 1);
     EVP_PKEY *copy = PEM_read_bio_PrivateKey(bio, NULL, NULL, password);
     same_key(key, copy);
     EVP_PKEY_free(copy);
-    copy = PEM_read_bio_PUBKEY_ex(bio, NULL, NULL, NULL, NULL, NULL);
+    copy = PEM_read_bio_PUBKEY_ex(bio, NULL, NULL, NULL, libctx, NULL);
     same_key(key, copy);
     EVP_PKEY_free(copy);
     BIO_free(bio);
@@ -181,11 +228,21 @@ static void memory_tests(const char *peer) {
     CHECK(fclose(fp) == 0);
     bio = file(peer, "ED25519", "private.pem", "rb");
     EVP_PKEY *original = key;
-    CHECK(!PEM_read_bio_PrivateKey(bio, &key, NULL, "wrong-password") && key == original);
+    size_t pending = BIO_ctrl_pending(bio);
+    CHECK(!PEM_read_bio_PrivateKey_ex(bio, &key, NULL, password, libctx, "provider=missing") && key == original);
+    CHECK(ERR_get_error() && BIO_ctrl_pending(bio) == pending);
+    ERR_clear_error();
+    CHECK(!PEM_read_bio_PrivateKey_ex(bio, &key, NULL, "wrong-password", libctx, NULL) && key == original);
     BIO_free(bio);
     ERR_clear_error();
     bio = BIO_new(BIO_s_mem());
-    CHECK(bio && !PEM_write_bio_PKCS8PrivateKey(bio, key, EVP_aes_256_cbc(), NULL, 0, cancel, NULL));
+    CHECK(bio && !PEM_write_bio_PUBKEY_ex(bio, key, libctx, "provider=missing"));
+    CHECK(ERR_get_error() && BIO_ctrl_pending(bio) == 0);
+    ERR_clear_error();
+    CHECK(!PEM_write_bio_PrivateKey_ex(bio, key, NULL, NULL, 0, NULL, NULL, libctx, "provider=missing"));
+    CHECK(ERR_get_error() && BIO_ctrl_pending(bio) == 0);
+    ERR_clear_error();
+    CHECK(!PEM_write_bio_PKCS8PrivateKey(bio, key, EVP_aes_256_cbc(), NULL, 0, cancel, NULL));
     CHECK(BIO_ctrl_pending(bio) == 0);
     ERR_clear_error();
     CHECK(!PEM_write_bio_PrivateKey(bio, key, EVP_aes_256_gcm(), NULL, 0, NULL, password));
@@ -204,6 +261,7 @@ static void memory_tests(const char *peer) {
         }
     }
     EVP_PKEY_free(key);
+    OSSL_LIB_CTX_free(libctx);
 }
 
 int main(int argc, char **argv) {

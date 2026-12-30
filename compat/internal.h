@@ -234,7 +234,10 @@ bhash_pem compat_read_pem(BIO *bio);
 const unsigned char *compat_der_field(const unsigned char **cursor, const unsigned char *end,
                                       int tag, size_t *length);
 int compat_write_pem(BIO *bio, const char *label, const unsigned char *data, size_t length);
-EVP_PKEY *compat_pkcs8_decrypt(const unsigned char *data, size_t length, pem_password_cb *callback, void *userdata);
+EVP_PKEY *compat_pkcs8_decrypt(const unsigned char *data, size_t length, pem_password_cb *callback,
+                               void *userdata, OSSL_LIB_CTX *libctx);
+int compat_pkcs8_write(BIO *bio, const EVP_PKEY *key, const EVP_CIPHER *cipher, const char *password,
+                       int length, pem_password_cb *callback, void *userdata, OSSL_LIB_CTX *libctx, int pem);
 
 struct X509_name_st {
     const unsigned char *der;
@@ -308,6 +311,7 @@ struct evp_pkey_st {
     unsigned char data[];
 };
 
+EVP_PKEY *compat_key_with_context(EVP_PKEY *key, OSSL_LIB_CTX *libctx);
 EVP_PKEY *compat_mldsa_key(int type, const unsigned char *seed);
 EVP_PKEY *compat_key(const unsigned char *der, size_t length);
 struct rsa_options {

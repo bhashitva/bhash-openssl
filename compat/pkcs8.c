@@ -101,11 +101,12 @@ static int parse_envelope(struct der input, struct encryption *options, struct d
     return options->digest != NULL;
 }
 
-static int pkcs8_crypt(const struct encryption *options, const char *password, int length,
+static int pkcs8_crypt(OSSL_LIB_CTX *libctx, const struct encryption *options, const char *password, int length,
                  pem_password_cb *callback, void *userdata, int encrypt,
                  const unsigned char *input, size_t size, unsigned char *output) {
     char buffer[PEM_BUFSIZE] = {0};
     unsigned char key[32] = {0};
+    EVP_CIPHER *cipher = NULL;
     EVP_CIPHER_CTX *ctx = NULL;
     EVP_KDF_CTX *kdf = NULL;
     int result = 0;
@@ -123,7 +124,9 @@ static int pkcs8_crypt(const struct encryption *options, const char *password, i
         }
     }
     if (length < 0) goto done;
-    EVP_KDF *algorithm = EVP_KDF_fetch(NULL, "PBKDF2", NULL);
+    cipher = EVP_CIPHER_fetch(libctx, EVP_CIPHER_get0_name(options->cipher), NULL);
+    if (!cipher) goto done;
+    EVP_KDF *algorithm = EVP_KDF_fetch(libctx, "PBKDF2", NULL);
     kdf = EVP_KDF_CTX_new(algorithm);
     EVP_KDF_free(algorithm);
     if (!kdf) goto done;
@@ -135,14 +138,15 @@ static int pkcs8_crypt(const struct encryption *options, const char *password, i
         OSSL_PARAM_construct_uint(OSSL_KDF_PARAM_ITER, &rounds),
         OSSL_PARAM_END
     };
-    if (!EVP_KDF_derive(kdf, key, (size_t)EVP_CIPHER_get_key_length(options->cipher), params)) goto done;
+    if (!EVP_KDF_derive(kdf, key, (size_t)EVP_CIPHER_get_key_length(cipher), params)) goto done;
     ctx = EVP_CIPHER_CTX_new();
     int first, last;
-    if (ctx && EVP_CipherInit_ex(ctx, options->cipher, NULL, key, options->iv.data, encrypt) &&
+    if (ctx && EVP_CipherInit_ex(ctx, cipher, NULL, key, options->iv.data, encrypt) &&
         EVP_CipherUpdate(ctx, output, &first, input, (int)size) &&
         EVP_CipherFinal_ex(ctx, output + first, &last)) result = first + last;
 done:
     EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
     EVP_KDF_CTX_free(kdf);
     compat_clear(key, sizeof(key));
     compat_clear(buffer, sizeof(buffer));
@@ -158,13 +162,14 @@ static EVP_PKEY *private_info(const unsigned char *data, size_t length) {
     return key ? key : compat_key(data, length);
 }
 
-EVP_PKEY *compat_pkcs8_decrypt(const unsigned char *data, size_t length, pem_password_cb *callback, void *userdata) {
+EVP_PKEY *compat_pkcs8_decrypt(const unsigned char *data, size_t length, pem_password_cb *callback,
+                               void *userdata, OSSL_LIB_CTX *libctx) {
     struct encryption options;
     struct der encrypted;
     if (!data || length > DER_LIMIT || !parse_envelope((struct der){data, length}, &options, &encrypted)) return NULL;
     unsigned char *plain = malloc(encrypted.size);
     if (!plain) return NULL;
-    int size = pkcs8_crypt(&options, NULL, 0, callback, userdata, 0, encrypted.data, encrypted.size, plain);
+    int size = pkcs8_crypt(libctx, &options, NULL, 0, callback, userdata, 0, encrypted.data, encrypted.size, plain);
     EVP_PKEY *key = size > 0 ? private_info(plain, (size_t)size) : NULL;
     compat_clear(plain, encrypted.size);
     free(plain);
@@ -234,13 +239,13 @@ static unsigned char *encode_envelope(unsigned char *ciphertext, size_t length,
     return wrap(p, end, SEQUENCE);
 }
 
-static int write_key(BIO *bio, const EVP_PKEY *key, const EVP_CIPHER *cipher, const char *password,
-                     int length, pem_password_cb *callback, void *userdata, int pem) {
+int compat_pkcs8_write(BIO *bio, const EVP_PKEY *key, const EVP_CIPHER *cipher, const char *password,
+                       int length, pem_password_cb *callback, void *userdata, OSSL_LIB_CTX *libctx, int pem) {
     if (!bio || !key || length < 0) return compat_error(BAD_ARGUMENT);
     unsigned char aes_id = 0;
-    if (cipher == EVP_aes_128_cbc()) aes_id = 2;
-    else if (cipher == EVP_aes_192_cbc()) aes_id = 22;
-    else if (cipher == EVP_aes_256_cbc()) aes_id = 42;
+    if (EVP_CIPHER_is_a(cipher, "AES-128-CBC")) aes_id = 2;
+    else if (EVP_CIPHER_is_a(cipher, "AES-192-CBC")) aes_id = 22;
+    else if (EVP_CIPHER_is_a(cipher, "AES-256-CBC")) aes_id = 42;
     else if (cipher) return compat_error(BAD_CIPHER);
 
     unsigned char *plain = malloc(DER_LIMIT);
@@ -256,7 +261,8 @@ static int write_key(BIO *bio, const EVP_PKEY *key, const EVP_CIPHER *cipher, co
         encrypted = malloc(DER_LIMIT + 256 + 16);
         if (!encrypted || RAND_bytes(salt, sizeof(salt)) != 1 || RAND_bytes(iv, sizeof(iv)) != 1) goto done;
         unsigned char *ciphertext = encrypted + 256;
-        int size = pkcs8_crypt(&options, password, length, callback, userdata, 1, start, (size_t)(end - start), ciphertext);
+        int size = pkcs8_crypt(libctx, &options, password, length, callback, userdata, 1,
+                               start, (size_t)(end - start), ciphertext);
         if (size <= 0) goto done;
         start = encode_envelope(ciphertext, (size_t)size, &options, aes_id);
         end = ciphertext + size;
@@ -274,12 +280,12 @@ done:
 
 int PEM_write_bio_PKCS8PrivateKey(BIO *bio, const EVP_PKEY *key, const EVP_CIPHER *cipher,
                                   const char *password, int length, pem_password_cb *callback, void *userdata) {
-    return write_key(bio, key, cipher, password, length, callback, userdata, 1);
+    return compat_pkcs8_write(bio, key, cipher, password, length, callback, userdata, NULL, 1);
 }
 
 int i2d_PKCS8PrivateKey_bio(BIO *bio, const EVP_PKEY *key, const EVP_CIPHER *cipher,
                             const char *password, int length, pem_password_cb *callback, void *userdata) {
-    return write_key(bio, key, cipher, password, length, callback, userdata, 0);
+    return compat_pkcs8_write(bio, key, cipher, password, length, callback, userdata, NULL, 0);
 }
 
 static int read_exact(BIO *bio, unsigned char *data, size_t size) {
@@ -305,7 +311,7 @@ EVP_PKEY *d2i_PKCS8PrivateKey_bio(BIO *bio, EVP_PKEY **out, pem_password_cb *cal
         if (length < 128) goto done;
     }
     if (length <= sizeof(data) - header && read_exact(bio, data + header, length))
-        key = compat_pkcs8_decrypt(data, header + length, callback, userdata);
+        key = compat_pkcs8_decrypt(data, header + length, callback, userdata, NULL);
 done:
     compat_clear(data, sizeof(data));
     if (!key) compat_error(BAD_KEY);
