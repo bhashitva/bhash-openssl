@@ -2925,8 +2925,7 @@ bhash-openssl verify -CAfile ed-root.pem leaf.pem
 
 The second `req -x509` example issues directly from the subject key
 without an intermediate CSR. Both issuance paths support `-extfile`
-for SANs and CA constraints. The CA database and CRL commands use
-RSA-2048 with SHA-256. The CLI accepts a `/CN=...` subject and explicit
+for SANs and CA constraints. The CLI accepts a `/CN=...` subject and explicit
 chains of up to one intermediate. Private keys
 are created with mode `0600` and output files must be new. The
 `-CAcreateserial` option uses random certificate serial numbers and creates no
@@ -2936,7 +2935,19 @@ case-insensitively.
 
 CRL verification uses local full, direct CRLs. The `crl` command signs
 standalone CRLs with up to one revoked certificate. Use the CA database for
-ongoing issuance and CRLs with multiple revocations.
+ongoing issuance and CRLs with multiple revocations. Both paths accept the
+same four issuer key types as certificate issuance. The issuer needs
+`cRLSign` for CRL signing and `keyCertSign` for issuance. The database
+requires both permissions. The issuer key selects the signature algorithm
+regardless of the revoked certificate's key. For RSA-2048 and P-256 you
+can specify `-sha256`, and for P-384 use `-sha384`. Ed25519 signs directly.
+
+```sh
+bhash-openssl crl -CA ed-root.pem -CAkey ed-root.key -revoke leaf.pem -out ed-root.crl
+bhash-openssl verify -CAfile ed-root.pem -CRLfile ed-root.crl -crl_check leaf.pem
+```
+
+The second command returns 2 for the revoked P-256 certificate.
 
 ### Persistent issuance and revocation
 
@@ -2958,8 +2969,8 @@ bhash-openssl verify -CAfile root_ca.pem -untrusted intermediate.pem \
     -CRLfile intermediate-current.crl -crl_check first.crt
 ```
 
-Keep one private database directory per issuer certificate on a local Linux
-filesystem. The database holds up to 512 issued certificates, stays locked
+Keep one private database directory per issuer certificate on a local
+filesystem. The database accepts any mix of the four subject key types. The database holds up to 512 issued certificates, stays locked
 through each update, and tracks increasing CRL numbers. A failed output file
 write can leave a reserved certificate serial or CRL number in the database.
 Revocation checks still run explicitly through the CLI.

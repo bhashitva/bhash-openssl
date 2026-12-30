@@ -1,8 +1,9 @@
-"""Cross-check CSR proof of possession, mixed issuers and certificate chains."""
+"""Cross-check CSR proof of possession, mixed issuers, certificate chains and CRLs."""
 
 import base64
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 bhash, openssl = sys.argv[1:]
@@ -14,13 +15,11 @@ intermediate = "issue-intermediate.ext"
 dns = "mixed.example.test"
 
 
-def run(tool, *args, data=None, reject=False):
+def run(tool, *args, data=None, reject=False, revoked=False):
     result = subprocess.run([tool, *args], input=data, capture_output=True, timeout=60)
-    if reject:
-        if result.returncode != 1:
-            raise RuntimeError(f"Accepted invalid issuance arguments {args}")
-    elif result.returncode:
-        raise RuntimeError(f"{tool} failed {args}: {result.stderr!r}")
+    expected = 2 if revoked else 1 if reject else 0
+    if result.returncode != expected or (revoked and tool == openssl and b"certificate revoked" not in result.stderr):
+        raise RuntimeError(f"{tool} {args}: expected {expected}, got {result.returncode}: {result.stderr!r}")
     return result.stdout
 
 
@@ -140,8 +139,117 @@ def check_failures():
         raise RuntimeError("Published invalid certificate or request")
 
 
+def check_revocation(root, crl, cert, revoked=False, middle=None):
+    args = ["verify", "-CAfile", root, "-CRLfile", crl, "-crl_check"]
+    if middle:
+        args[-1] = "-crl_check_all"
+        args.extend(["-untrusted", middle])
+    for tool in (bhash, openssl):
+        run(tool, *args, cert, revoked=revoked)
+
+
+def check_crl_signature(root, path, issuer):
+    run(openssl, "crl", "-in", path, "-CAfile", root, "-verify", "-noout")
+    details = run(openssl, "crl", "-in", path, "-text", "-noout").decode("ascii")
+    if details.count("Signature Algorithm: " + signatures[issuer]) != 2:
+        raise RuntimeError(f"{path} has the wrong CRL signature algorithm")
+    number = run(openssl, "crl", "-in", path, "-noout", "-crlnumber")
+    return int(number.split(b"=")[1], 0)
+
+
+def openssl_crl(issuer, root, cert):
+    config = f"issue-{issuer}.cnf"
+    index = f"issue-{issuer}.index"
+    md = {"ed": "default", "p384": "sha384"}.get(issuer, "sha256")
+    Path(config).write_text(f"""[ca]
+default_ca = issuer
+[issuer]
+database = {index}
+certificate = {root}
+private_key = {keys[issuer]}
+default_md = {md}
+default_crl_days = 1
+""", encoding="ascii")
+    serial = run(openssl, "x509", "-in", cert, "-noout", "-serial").decode("ascii").strip().split("=")[1]
+    now = datetime.now(timezone.utc)
+    expiry = (now + timedelta(days=1)).strftime("%y%m%d%H%M%SZ")
+    revoked = now.strftime("%y%m%d%H%M%SZ")
+    Path(index).write_text(f"R\t{expiry}\t{revoked}\t{serial}\tunknown\t/CN={dns}\n", encoding="ascii")
+    path = f"issue-{issuer}-openssl.crl"
+    run(openssl, "ca", "-config", config, "-gencrl", "-out", path)
+    return path
+
+
+def check_crls():
+    for issuer, key in keys.items():
+        root = f"issue-native-{issuer}.pem"
+        db = f"issue-{issuer}-db"
+        database = ["-CA", root, "-db", db]
+        signer = ["-CAkey", key]
+        run(bhash, "ca", "-init", *database)
+        certs = []
+        for subject in keys:
+            cert = f"tracked-{issuer}-{subject}.pem"
+            run(bhash, "x509", "-req", "-in", f"issue-peer-{subject}.csr", *database, *signer,
+                "-extfile", leaf, "-days", "1", "-out", cert)
+            verify(cert, root)
+            certs.append(cert)
+
+        clean = f"issue-{issuer}-clean.crl"
+        current = f"issue-{issuer}-current.crl"
+        run(bhash, "ca", "-gencrl", *database, *signer, "-out", clean)
+        first = check_crl_signature(root, clean, issuer)
+        check_revocation(root, clean, certs[0])
+        for cert in certs[:3]:
+            run(bhash, "ca", "-revoke", cert, *database)
+        run(bhash, "ca", "-revoke", certs[0], *database)
+        run(bhash, "ca", "-gencrl", *database, *signer, *digest(issuer), "-out", current)
+        if check_crl_signature(root, current, issuer) <= first:
+            raise RuntimeError(f"{issuer} CRL number failed to increase")
+        for cert in certs:
+            check_revocation(root, current, cert, revoked=cert != certs[-1])
+
+        single = f"issue-{issuer}-single.crl"
+        run(bhash, "crl", "-CA", root, *signer, "-revoke", certs[-1], *digest(issuer), "-out", single)
+        check_crl_signature(root, single, issuer)
+        check_revocation(root, single, certs[-1], revoked=True)
+        check_revocation(root, single, certs[0])
+        peer = openssl_crl(issuer, root, certs[1])
+        check_revocation(root, peer, certs[1], revoked=True)
+        check_revocation(root, peer, certs[0])
+        bad = f"issue-{issuer}-bad.crl"
+        run(openssl, "crl", "-in", current, "-badsig", "-out", bad)
+        run(bhash, "verify", "-CAfile", root, "-CRLfile", bad, "-crl_check", certs[0], reject=True)
+
+        wrong = "ed" if issuer != "ed" else "p256"
+        invalid = "issue-rejected.crl"
+        other = f"issue-{wrong}-rsa-native.crt"
+        run(bhash, "ca", "-revoke", other, *database, reject=True)
+        run(bhash, "ca", "-revoke", f"issue-{issuer}-rsa-native.crt", *database, reject=True)
+        run(bhash, "crl", "-CA", root, *signer, "-revoke", other, "-out", invalid, reject=True)
+        for command in (["ca", "-gencrl", *database], ["crl", "-CA", root]):
+            run(bhash, *command, "-CAkey", keys[wrong], "-out", invalid, reject=True)
+            if issuer != "ed":
+                mismatch = "-sha256" if issuer == "p384" else "-sha384"
+                run(bhash, *command, *signer, mismatch, "-out", invalid, reject=True)
+        if Path(invalid).exists():
+            raise RuntimeError("Published an invalid CRL")
+        print(f"Mixed-key CA database and CRLs passed for {issuer}", flush=True)
+
+    root, middle = "issue-native-ed.pem", "issue-middle.pem"
+    cert = "issue-middle-leaf.pem"
+    run(bhash, "crl", "-CA", middle, "-CAkey", keys["p384"], "-out", "middle.crl")
+    run(bhash, "crl", "-CA", root, "-CAkey", keys["ed"], "-revoke", middle, "-out", "root-revoked.crl")
+    for path, revoked in (("issue-ed-clean.crl", False), ("root-revoked.crl", True)):
+        bundle = f"chain-{path}"
+        Path(bundle).write_bytes(Path("middle.crl").read_bytes() + Path(path).read_bytes())
+        check_revocation(root, bundle, cert, revoked=revoked, middle=middle)
+
+
 prepare()
 check_matrix()
 check_chain()
 check_failures()
 print("Mixed-key req and x509 issuance interoperability passed with OpenSSL", flush=True)
+check_crls()
+print("Mixed-key ca and crl interoperability passed with OpenSSL", flush=True)

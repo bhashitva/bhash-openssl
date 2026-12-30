@@ -1,6 +1,6 @@
-@ca out> daysp CA< CAkey< revoke< dbs passins init- gencrl-
+@ca out> daysp CA< CAkey< revoke< dbs passins init- gencrl- sha256- sha384-
 @cms in< out> CAfile< recip< CRLfile< crl_check- crl_check_all- inkeys certfile< CApath< aes-256-gcm- encrypt- decrypt- binary- secretkeys secretkeyids informF outformF sign- verify- signer< content< nodetach- noverify- mds noattr- OCSPfile<
-@crl out> daysp CA< CAkey< revoke< sha256- passins
+@crl out> daysp CA< CAkey< revoke< sha256- sha384- passins
 @dgst help- list- c- r- out> keyformf hex- binary- signs verifys prverifys signature< hmacs macs macopts sha256- sha384- sha512- sha2-256- sha2-384- sha2-512- SHA256- SHA384- SHA512-
 @enc in< out> aes-256-cbc- salt- d- e- passs pbkdf2- iterp aes-256-gcm-
 @genpkey help- algorithms quiet- pkeyopts out> outformF text-
