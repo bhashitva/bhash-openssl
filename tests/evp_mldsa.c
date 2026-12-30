@@ -9,10 +9,11 @@ static unsigned char message[16387], context[255];
 
 static void sign_message(const struct variant *v, EVP_PKEY *key, unsigned char *sig) {
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, key, NULL);
-    EVP_SIGNATURE *algo = EVP_SIGNATURE_fetch(NULL, v->name, NULL);
+    EVP_SIGNATURE *algo = EVP_SIGNATURE_fetch(libctx, v->name, NULL);
     OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
                                                             context, sizeof(context)), OSSL_PARAM_construct_end()};
-    CHECK(ctx && algo && EVP_PKEY_sign_message_init(ctx, algo, params) > 0);
+    CHECK(algo && EVP_SIGNATURE_is_a(algo, v->name));
+    CHECK(ctx && EVP_PKEY_sign_message_init(ctx, algo, params) > 0);
     EVP_SIGNATURE_free(algo);
     size_t length = 0;
     CHECK(EVP_PKEY_sign(ctx, NULL, &length, message, sizeof(message)) > 0 && length == v->sig);
@@ -22,7 +23,7 @@ static void sign_message(const struct variant *v, EVP_PKEY *key, unsigned char *
 
 static void verify_message(const struct variant *v, EVP_PKEY *key, unsigned char *sig) {
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, key, NULL);
-    EVP_SIGNATURE *algo = EVP_SIGNATURE_fetch(NULL, v->name, NULL);
+    EVP_SIGNATURE *algo = EVP_SIGNATURE_fetch(libctx, v->name, NULL);
     OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
                                                             context, sizeof(context)), OSSL_PARAM_construct_end()};
     CHECK(ctx && algo && EVP_PKEY_verify_message_init(ctx, algo, params) > 0);

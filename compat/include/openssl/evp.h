@@ -261,7 +261,10 @@ int EVP_PKEY_decapsulate(EVP_PKEY_CTX *ctx, unsigned char *secret, size_t *secre
 
 /* Pure ML-DSA and SLH-DSA one-shot message operations. */
 EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *propq);
+int EVP_SIGNATURE_up_ref(EVP_SIGNATURE *sig);
 void EVP_SIGNATURE_free(EVP_SIGNATURE *sig);
+const char *EVP_SIGNATURE_get0_name(const EVP_SIGNATURE *sig);
+int EVP_SIGNATURE_is_a(const EVP_SIGNATURE *sig, const char *name);
 int EVP_PKEY_sign_init(EVP_PKEY_CTX *ctx);
 int EVP_PKEY_sign_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);
 int EVP_PKEY_verify_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);

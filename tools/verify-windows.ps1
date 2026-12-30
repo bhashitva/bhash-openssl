@@ -199,6 +199,7 @@ $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIP
     'EVP_PKEY_get_octet_string_param','EVP_PKEY_encapsulate_init','EVP_PKEY_encapsulate',
     'EVP_PKEY_decapsulate_init','EVP_PKEY_decapsulate','EVP_PKEY_free',
     'OSSL_PARAM_construct_octet_string','OSSL_PARAM_construct_end','EVP_SIGNATURE_fetch','EVP_SIGNATURE_free',
+    'EVP_SIGNATURE_up_ref','EVP_SIGNATURE_get0_name','EVP_SIGNATURE_is_a',
     'EVP_PKEY_sign_message_init','EVP_PKEY_verify_message_init','EVP_PKEY_sign','EVP_PKEY_verify',
     'OSSL_PARAM_construct_int','EVP_MD_CTX_new','EVP_MD_CTX_free','EVP_DigestSignInit','EVP_DigestSign',
     'EVP_DigestVerifyInit','EVP_DigestVerifyInit_ex','EVP_DigestVerify',

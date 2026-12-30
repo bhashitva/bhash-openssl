@@ -21,23 +21,31 @@ static int verify_message(EVP_PKEY *key, const unsigned char *message, size_t le
     return ok;
 }
 
-static void check_message_api(OSSL_LIB_CTX *libctx, EVP_PKEY *private_key, EVP_PKEY *public_key) {
-    EVP_SIGNATURE *algorithm = EVP_SIGNATURE_fetch(NULL, "ED25519", NULL);
+static void check_message_api(OSSL_LIB_CTX *libctx, const char *peer, EVP_PKEY *private_key,
+                              EVP_PKEY *public_key) {
+    EVP_SIGNATURE *algorithm = EVP_SIGNATURE_fetch(libctx, "ED25519", NULL);
     EVP_PKEY_CTX *sign = EVP_PKEY_CTX_new_from_pkey(libctx, private_key, NULL);
-    EVP_PKEY_CTX *verify = EVP_PKEY_CTX_new_from_pkey(libctx, public_key, NULL);
+    EVP_PKEY_CTX *verify = EVP_PKEY_CTX_new_from_pkey(libctx, public_key ? public_key : private_key, NULL);
     CHECK(algorithm && sign && verify);
     CHECK(EVP_PKEY_sign_message_init(sign, algorithm, NULL) == 1);
     CHECK(EVP_PKEY_verify_message_init(verify, algorithm, NULL) == 1);
+    EVP_SIGNATURE_free(algorithm);
     const unsigned char message[] = "pure Ed25519";
-    unsigned char sig[64], expected[64];
-    size_t size = sizeof(sig);
+    // Read one extra byte so exchange() can distinguish EOF from trailing data.
+    unsigned char sig[65], expected[64];
+    size_t size = sizeof(expected);
     CHECK(EVP_PKEY_sign(sign, sig, &size, message, sizeof(message)) == 1 && size == 64);
     sign_message(private_key, message, sizeof(message), expected);
     CHECK(!memcmp(sig, expected, size));
+    if (public_key) {
+        CHECK(exchange(peer, "message", sig, sizeof(sig), 0) == size);
+        CHECK(!memcmp(sig, expected, size));
+    } else {
+        exchange(peer, "message", sig, size, 1);
+    }
     CHECK(EVP_PKEY_verify(verify, sig, size, message, sizeof(message)) == 1);
     EVP_PKEY_CTX_free(sign);
     EVP_PKEY_CTX_free(verify);
-    EVP_SIGNATURE_free(algorithm);
 }
 
 static void check_errors(EVP_PKEY *private_key, EVP_PKEY *public_key) {
@@ -107,8 +115,8 @@ int main(int argc, char **argv) {
         CHECK(!strcmp(argv[1], "verify"));
         check_imports(peer, &private_key, &public_key);
         check_errors(private_key, public_key);
-        check_message_api(libctx, private_key, public_key);
     }
+    check_message_api(libctx, peer, private_key, public_key);
     check_messages(peer, private_key, public_key);
     EVP_PKEY_free(private_key);
     EVP_PKEY_free(public_key);

@@ -183,6 +183,49 @@ static void check_fetch_errors(OSSL_LIB_CTX *ctx) {
     ERR_clear_error();
 }
 
+static void check_signature_contexts(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second) {
+    EVP_SIGNATURE *a = EVP_SIGNATURE_fetch(first, "ed25519", "");
+    EVP_SIGNATURE *b = EVP_SIGNATURE_fetch(second, "ED25519", NULL);
+    EVP_SIGNATURE *builtin = EVP_SIGNATURE_fetch(NULL, "ED25519", NULL);
+    CHECK(a && b && builtin && a != b && a != builtin);
+    CHECK(EVP_SIGNATURE_up_ref(a));
+    EVP_SIGNATURE_free(a);
+    CHECK(EVP_SIGNATURE_is_a(a, "ED25519") && !EVP_SIGNATURE_is_a(a, "ML-DSA-44"));
+    CHECK(!strcmp(EVP_SIGNATURE_get0_name(a), EVP_SIGNATURE_get0_name(builtin)));
+    EVP_SIGNATURE_free(builtin);
+    ERR_clear_error();
+    CHECK(!EVP_SIGNATURE_fetch(first, "missing-signature", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_SIGNATURE_fetch(first, "X25519", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_SIGNATURE_fetch(first, "ED25519", "provider=missing") && ERR_get_error());
+    ERR_clear_error();
+
+    EVP_PKEY *key = EVP_PKEY_Q_keygen(second, NULL, "ED25519");
+    CHECK(key);
+    EVP_PKEY_CTX *sign = EVP_PKEY_CTX_new_from_pkey(first, key, NULL);
+    EVP_PKEY_CTX *verify = EVP_PKEY_CTX_new_from_pkey(second, key, NULL);
+    EVP_PKEY_free(key);
+    CHECK(sign && verify);
+    EVP_SIGNATURE *wrong = EVP_SIGNATURE_fetch(first, "ML-DSA-44", NULL);
+    CHECK(wrong && EVP_PKEY_verify_message_init(verify, wrong, NULL) <= 0);
+    EVP_SIGNATURE_free(wrong);
+    ERR_clear_error();
+    CHECK(EVP_PKEY_sign_message_init(sign, a, NULL) == 1);
+    CHECK(EVP_PKEY_verify_message_init(verify, b, NULL) == 1);
+    EVP_SIGNATURE_free(a);
+    EVP_SIGNATURE_free(b);
+
+    unsigned char signature[64];
+    size_t length = sizeof(signature);
+    CHECK(EVP_PKEY_sign(sign, signature, &length, message, sizeof(message)) == 1);
+    CHECK(length == sizeof(signature));
+    CHECK(EVP_PKEY_verify(verify, signature, length, message, sizeof(message)) == 1);
+    EVP_PKEY_CTX_free(sign);
+    EVP_PKEY_CTX_free(verify);
+    puts("EVP signature contexts passed");
+}
+
 static void check_key_contexts(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second) {
     EVP_PKEY_CTX *gen = EVP_PKEY_CTX_new_from_name(first, "X25519", "");
     CHECK(gen && EVP_PKEY_CTX_get0_libctx(gen) == first);
@@ -283,6 +326,7 @@ int main(int argc, char **argv) {
     ERR_clear_error();
     check_methods(first);
     check_key_contexts(first, second);
+    check_signature_contexts(first, second);
     check_fetch_errors(first);
     check_ciphers(first, second, file, write);
     check_mac(first, second, file, write);

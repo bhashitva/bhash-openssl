@@ -43,6 +43,7 @@ static const struct variant variants[] = {
 enum operation { NONE, KEYGEN, IMPORT, ENCAPSULATE, DECAPSULATE, SIGN, VERIFY, DERIVE };
 struct evp_pkey_ctx_st {
     OSSL_LIB_CTX *libctx;
+    EVP_SIGNATURE *signature;
     const struct variant *variant;
     EVP_PKEY *key;
     enum operation operation;
@@ -186,6 +187,7 @@ void EVP_PKEY_CTX_free(EVP_PKEY_CTX *ctx) {
     if (!ctx) return;
     EVP_PKEY_free(ctx->peer);
     EVP_PKEY_free(ctx->key);
+    EVP_SIGNATURE_free(ctx->signature);
     assign_digest(&ctx->rsa.digest, NULL);
     assign_digest(&ctx->rsa.mgf, NULL);
     OSSL_LIB_CTX_free(ctx->libctx);
@@ -200,6 +202,8 @@ static int init(EVP_PKEY_CTX *ctx, enum operation op) {
     memset(ctx->context, 0, sizeof(ctx->context));
     EVP_PKEY_free(ctx->peer);
     ctx->peer = NULL;
+    EVP_SIGNATURE_free(ctx->signature);
+    ctx->signature = NULL;
     ctx->ec_size = 0;
     ctx->operation = op;
     assign_digest(&ctx->rsa.digest, NULL);
@@ -876,26 +880,53 @@ int EVP_PKEY_decapsulate(EVP_PKEY_CTX *ctx, unsigned char *secret, size_t *secre
 
 
 struct evp_signature_st {
+    atomic_uint refs;
+    OSSL_LIB_CTX *owner;
     const struct variant *variant;
 };
 
 EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *propq) {
-    if (!libctx && (!propq || !*propq)) {
-        for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++) {
-            if (variants[i].family != ML_KEM && variants[i].family != RSA_KEY && variants[i].family != EC_KEY &&
-                variants[i].family != X25519_KEY && compat_same_name(name, variants[i].name)) {
-                EVP_SIGNATURE *sig = malloc(sizeof(*sig));
-                if (sig) sig->variant = &variants[i];
-                else compat_error(NO_MEMORY);
-                return sig;
+    if (!propq || !*propq) {
+        for (size_t i = 0; i < sizeof(variants) / sizeof(variants[0]); ++i) {
+            const struct variant *v = &variants[i];
+            if (v->family != ED25519_KEY && v->family != ML_DSA && v->family != SLH_DSA) continue;
+            if (!compat_same_name(name, v->name)) continue;
+
+            EVP_SIGNATURE *sig = malloc(sizeof(*sig));
+            if (!sig) {
+                compat_error(NO_MEMORY);
+                return NULL;
             }
+            atomic_init(&sig->refs, 1);
+            compat_libctx_up_ref(libctx);
+            sig->owner = libctx;
+            sig->variant = v;
+            return sig;
         }
     }
     compat_error(BAD_ARGUMENT);
     return NULL;
 }
 
-void EVP_SIGNATURE_free(EVP_SIGNATURE *sig) { free(sig); }
+int EVP_SIGNATURE_up_ref(EVP_SIGNATURE *sig) {
+    if (!sig) return 0;
+    atomic_fetch_add(&sig->refs, 1);
+    return 1;
+}
+
+void EVP_SIGNATURE_free(EVP_SIGNATURE *sig) {
+    if (!sig || atomic_fetch_sub(&sig->refs, 1) != 1) return;
+    OSSL_LIB_CTX_free(sig->owner);
+    free(sig);
+}
+
+const char *EVP_SIGNATURE_get0_name(const EVP_SIGNATURE *sig) {
+    return sig ? sig->variant->name : NULL;
+}
+
+int EVP_SIGNATURE_is_a(const EVP_SIGNATURE *sig, const char *name) {
+    return sig && compat_same_name(sig->variant->name, name);
+}
 
 static int signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARAM params[], enum operation op) {
     if (!ctx || !ctx->key || ctx->variant->family == ML_KEM || ctx->variant->family == X25519_KEY ||
@@ -910,6 +941,10 @@ static int signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *sig, const OSSL_PARA
     if (params && !EVP_PKEY_CTX_set_params(ctx, params)) {
         ctx->operation = NONE;
         return 0;
+    }
+    if (sig) {
+        EVP_SIGNATURE_up_ref(sig);
+        ctx->signature = sig;
     }
     return 1;
 }
@@ -931,15 +966,16 @@ int EVP_PKEY_verify_init(EVP_PKEY_CTX *ctx) { return signature_init(ctx, NULL, N
 
 static int signature_operation(EVP_PKEY_CTX *ctx, const unsigned char *key, const unsigned char *msg,
                                size_t msglen, const unsigned char *sig) {
-    if (ctx->variant->family == ED25519_KEY) {
+    const struct variant *v = ctx->signature ? ctx->signature->variant : ctx->variant;
+    if (v->family == ED25519_KEY) {
         if (ctx->operation == SIGN)
             return (int)bhash_compat_ed25519_sign((uintptr_t)sig, (uintptr_t)key, (uintptr_t)msg, msglen);
         return (int)bhash_compat_ed25519_verify((uintptr_t)sig, (uintptr_t)key, (uintptr_t)msg, msglen);
     }
-    if (ctx->variant->family == SLH_DSA)
-        return (int)bhash_compat_slh_dsa_operation(ctx->variant->profile, (uintptr_t)key, (uintptr_t)msg,
+    if (v->family == SLH_DSA)
+        return (int)bhash_compat_slh_dsa_operation(v->profile, (uintptr_t)key, (uintptr_t)msg,
                                                    msglen, (uintptr_t)sig, (uintptr_t)ctx->context);
-    return (int)bhash_compat_mldsa_operation(ctx->variant->profile, (uintptr_t)key, (uintptr_t)msg, msglen,
+    return (int)bhash_compat_mldsa_operation(v->profile, (uintptr_t)key, (uintptr_t)msg, msglen,
                                             (uintptr_t)sig, (uintptr_t)ctx->context);
 }
 
