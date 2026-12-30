@@ -2524,6 +2524,43 @@ key checks derive the public key and verify its hash against the expanded
 key. ML-DSA public key checks validate the algorithm identifier, length
 and BIT STRING encoding.
 
+## PKCS#8 private key conversion
+
+Use `bhash-openssl pkcs8 -help` for the supported options. Both formats
+default to PEM. Use `-inform DER` and `-outform DER` independently.
+Omit `-in` or `-out` to use standard input or output.
+
+```sh
+bhash-openssl pkcs8 -topk8 -in rsa.pem -passout file:password.txt -out encrypted.pem
+bhash-openssl pkcs8 -in encrypted.pem -passin file:password.txt -out clear.pem
+bhash-openssl pkcs8 -topk8 -nocrypt -in clear.pem -outform DER -out clear.der
+bhash-openssl pkcs8 -topk8 -in encrypted.pem -passin file:password.txt \
+    -passout file:new-password.txt -outform DER -out encrypted.der
+bhash-openssl pkcs8 -inform DER -in encrypted.der -passin file:new-password.txt \
+    -traditional -out rsa-key.pem
+```
+
+With `-topk8`, the output is encrypted PKCS#8 unless you specify
+`-nocrypt`. The input can be an encrypted PKCS#8 key, a plaintext key
+supported by `pkey`, or a traditional RSA-2048 or P-256 key. Without
+`-topk8`, the input must be encrypted PKCS#8, or unencrypted PKCS#8
+with `-nocrypt`. The output is plaintext. PEM defaults to PKCS#8.
+Use `-traditional` for RSA or EC PEM. DER output in this direction
+uses traditional PKCS#1 for RSA and SEC1 for EC, as in OpenSSL.
+
+Encryption uses PBES2 with PBKDF2-HMAC-SHA256 and AES-256-CBC.
+Choose `-v2 aes-128-cbc`, `-v2 aes-192-cbc` or `-v2 aes-256-cbc`.
+The supported `-v2prf` is `hmacWithSHA256`. The default is 2,048
+iterations and a 16-byte salt. Use `-iter` for 1 to 1,000,000 iterations
+and `-saltlen` for 8 to 64 bytes. Each encryption uses a fresh random
+salt and IV. AES-CBC provides confidentiality without authentication.
+
+Use `-passin file:path` for encrypted input and `-passout file:path`
+for encrypted output. Each file contains 1 to 63 printable ASCII
+characters with an optional final newline. Private output files use
+restricted permissions. Existing files are preserved. Invalid input,
+unsupported parameters and failed conversions return 1.
+
 ## ML-KEM encapsulation and decapsulation
 
 Use `pkeyutl` with ML-KEM-512, ML-KEM-768 or ML-KEM-1024. The sender

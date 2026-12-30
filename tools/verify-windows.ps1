@@ -485,6 +485,7 @@ try {
         Assert-Condition (($view -join ' ') -match 'public key' -and ($view -join ' ') -notmatch 'private') "Invalid public view for $algorithm."
         "Windows genpkey and pkey $algorithm passed OpenSSL private and public key interoperability"
     }
+    Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_pkcs8.py'),$pki,$OpenSsl)
     & $pki genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -out rejected.pem
     Assert-Condition ($LASTEXITCODE -ne 0) 'Accepted an unsupported RSA size.'
     & $pki pkey -in native-EC.pem -pubin -out rejected.pem
