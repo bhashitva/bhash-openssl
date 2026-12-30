@@ -1,5 +1,6 @@
-"""Exercise the post-quantum genpkey and pkey commands against OpenSSL 3.5."""
+"""Check post-quantum key files and ML-KEM pkeyutl interoperability with OpenSSL 3.5."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -135,6 +136,108 @@ def check_formats(name, oid, private_size, public_size, key, reference):
     run(bhash, "genpkey", "-algorithm", name, "-pkeyopt", "rsa_keygen_bits:2048", reject=True)
 
 
+def check_secret(path, expected):
+    if len(expected) != 32 or path.read_bytes() != expected:
+        raise RuntimeError(f"{path} incorrect ML-KEM shared secret")
+    if os.name == "posix" and path.stat().st_mode & 0o077:
+        raise RuntimeError(f"{path} has group or other permissions")
+
+
+def check_pkeyutl(name, size, fmt, key, sender, receiver):
+    # PEM tests use the documented file workflow. DER tests use binary pipes.
+    stem = f"{name}-{fmt}-{Path(sender).stem}"
+    private = Path(f"{name}-{Path(openssl).stem}.{fmt.lower()}")
+    public = Path(stem + ".pub")
+    sealed = Path(stem + ".ct")
+    sent = Path(stem + ".sent")
+    received = Path(stem + ".received")
+    public_key = convert(receiver, key, fmt, fmt, "-pubout")
+    public.write_bytes(public_key)
+    encap = ["pkeyutl", "-encap", "-inkey", str(public), "-secret", str(sent)]
+    decap = ["pkeyutl", "-decap", "-inkey", str(private)]
+    if fmt == "PEM":
+        run(sender, *encap, "-pubin", "-out", str(sealed))
+        ciphertext = sealed.read_bytes()
+        run(receiver, *decap, "-in", str(sealed), "-secret", str(received))
+        if receiver == bhash:
+            check_secret(received, sent.read_bytes())
+        elif received.read_bytes() != sent.read_bytes():
+            raise RuntimeError(f"{name} file exchange failed")
+    else:
+        ciphertext = run(sender, *encap, "-keyform", "DER")
+        if run(receiver, *decap, "-keyform", "DER", data=ciphertext) != sent.read_bytes():
+            raise RuntimeError(f"{name} binary pipe exchange failed")
+    if len(ciphertext) != size:
+        raise RuntimeError(f"{name} incorrect ciphertext size")
+    if len(sent.read_bytes()) != 32:
+        raise RuntimeError(f"{name} incorrect secret length")
+    if sender == bhash and os.name == "posix" and sent.stat().st_mode & 0o077:
+        raise RuntimeError(f"{name} encapsulation secret has group or other permissions")
+
+    if receiver == bhash:
+        # A correctly sized modified ciphertext uses implicit rejection.
+        # Both implementations must produce the same alternate secret.
+        changed = ciphertext[:-1] + bytes([ciphertext[-1] ^ 1])
+        alternate = run(openssl, *decap, data=changed)
+        if len(alternate) != 32 or alternate == sent.read_bytes() or run(bhash, *decap, data=changed) != alternate:
+            raise RuntimeError(f"{name} implicit rejection differs")
+        alias = Path(stem + ".alias")
+        run(bhash, *decap, "-out", str(alias), data=ciphertext)
+        check_secret(alias, sent.read_bytes())
+        for invalid in (b"", ciphertext[:-1], ciphertext + b"\x00"):
+            run(bhash, *decap, "-secret", "rejected.secret", data=invalid, reject=True)
+        if Path("rejected.secret").exists():
+            raise RuntimeError(f"{name} wrote a secret for an invalid length")
+    else:
+        # A failed second output must preserve the first caller's files.
+        original = sent.read_bytes()
+        run(bhash, *encap, "-out", "rejected.ct", reject=True)
+        if Path("rejected.ct").exists() or sent.read_bytes() != original:
+            raise RuntimeError(f"{name} modified existing output")
+        fresh = Path("rejected.secret")
+        run(bhash, "pkeyutl", "-encap", "-inkey", str(public), "-secret", str(fresh),
+            "-out", str(public), reject=True)
+        if fresh.exists() or public.read_bytes() != public_key:
+            raise RuntimeError(f"{name} failed to roll back ciphertext collision")
+        run(bhash, "pkeyutl", "-encap", "-inkey", str(public), "-secret", str(fresh),
+            "-out", str(fresh), reject=True)
+        if fresh.exists():
+            raise RuntimeError(f"{name} accepted a shared output path")
+
+
+def check_pkeyutl_options():
+    help_text = run(bhash, "pkeyutl", "-help")
+    for flag in (b"-encap", b"-decap", b"-inkey", b"-secret", b"-keyform"):
+        if flag not in help_text:
+            raise RuntimeError("Incomplete pkeyutl help")
+    public = "ML-KEM-512-PEM-bhash-openssl.pub"
+    private = f"ML-KEM-512-{Path(openssl).stem}.pem"
+    ciphertext = Path("ML-KEM-512-PEM-bhash-openssl.ct").read_bytes()
+    for options in (
+        ("-encap", "-inkey", public),
+        ("-encap", "-secret", "rejected.secret"),
+        ("-encap", "-inkey", private, "-secret", "rejected.secret"),
+        ("-encap", "-inkey", public, "-in", private, "-secret", "rejected.secret"),
+        ("-encap", "-inkey", public, "-keyform", "DER", "-secret", "rejected.secret"),
+        ("-encap", "-inkey", public, "-keyform", "unknown", "-secret", "rejected.secret"),
+        ("-encap", "-inkey", public, "-inkey", public, "-secret", "rejected.secret"),
+        ("-encap", "-inkey", public, "-secret", "rejected.secret", "-decap"),
+        ("-encap", "-inkey", public, "-secret", "rejected.secret", "-secret", "rejected.ct"),
+        ("-encap", "-inkey", "ML-DSA-44-public.pem", "-secret", "rejected.secret"),
+        ("-decap", "-inkey", private, "-pubin"),
+        ("-decap", "-inkey", public, "-secret", "rejected.secret"),
+        ("-decap", "-inkey", private, "-secret", "rejected.secret", "-out", "rejected.ct"),
+        ("-decap", "-inkey", private, "-in", "missing.ct", "-secret", "rejected.secret"),
+        ("-decap", "-inkey", private, "-in", "ML-KEM-768-PEM-bhash-openssl.ct", "-secret", "rejected.secret"),
+        ("-inkey", public, "-secret", "rejected.secret"),
+        ("-encap", "-inkey", "missing.key", "-secret", "rejected.secret"),
+        ("-encap", "-inkey", public, "-secret"),
+    ):
+        run(bhash, "pkeyutl", *options, data=ciphertext, reject=True)
+    if Path("rejected.secret").exists() or Path("rejected.ct").exists():
+        raise RuntimeError("Rejected pkeyutl command published output")
+
+
 help_text = run(bhash, "genpkey", "-help")
 for name, oid, private_size, public_size in (
     ("ML-KEM-512", 1, 1632, 800),
@@ -161,9 +264,19 @@ for name, oid, private_size, public_size in (
     for fmt in ("PEM", "DER"):
         exchange(name, bhash, openssl, fmt)
         key, reference = exchange(name, openssl, bhash, fmt)
+        if name.startswith("ML-KEM"):
+            size = (768, 1088, 1568)[oid - 1]
+            check_pkeyutl(name, size, fmt, key, bhash, openssl)
+            check_pkeyutl(name, size, fmt, key, openssl, bhash)
+        if name == "ML-DSA-44" and fmt == "PEM":
+            Path("ML-DSA-44-public.pem").write_bytes(convert(openssl, key, fmt, fmt, "-pubout"))
         if fmt == "DER":
             check_formats(name, oid, private_size, public_size, key, reference)
     print(f"{name} CLI PEM and DER interoperability passed in both directions", flush=True)
+    if name.startswith("ML-KEM"):
+        print(f"{name} pkeyutl interoperability passed in both directions", flush=True)
+
+check_pkeyutl_options()
 
 for invalid in ("SLH-DSA-SHA2-128", "SLH-DSA-SHAKE-256x", "SLH-DSA-SHA3-128f",
                 "SLH-DSA-SHA2-512s", "SLH-DSA-SHAKE-192s-extra"):

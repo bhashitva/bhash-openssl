@@ -2524,6 +2524,34 @@ key checks derive the public key and verify its hash against the expanded
 key. ML-DSA public key checks validate the algorithm identifier, length
 and BIT STRING encoding.
 
+## ML-KEM encapsulation and decapsulation
+
+Use `pkeyutl` with ML-KEM-512, ML-KEM-768 or ML-KEM-1024. The sender
+uses the recipient's public key. The recipient uses the matching
+private key. Both commands accept PEM or DER keys and detect the format
+automatically. Use `-keyform PEM` or `-keyform DER` to require a format.
+
+```sh
+bhash-openssl genpkey -algorithm ML-KEM-768 -out recipient.pem
+bhash-openssl pkey -in recipient.pem -pubout -out recipient-public.pem
+bhash-openssl pkeyutl -encap -inkey recipient-public.pem -pubin -out ciphertext.bin -secret sender.bin
+bhash-openssl pkeyutl -decap -inkey recipient.pem -in ciphertext.bin -secret recipient.bin
+```
+
+The sender transfers the ciphertext and keeps the 32-byte shared secret
+private. Encapsulation requires `-secret` and writes the binary ciphertext
+to stdout unless you give `-out`. The public key is implied by `-encap`,
+so `-pubin` is optional. Decapsulation reads binary ciphertext from stdin
+unless you give `-in`. Use `-secret` or `-out` for the secret file, or omit
+both to write the secret to stdout. The CLI creates new files only and
+protects secret files like private keys.
+
+Ciphertext sizes are 768, 1088 and 1568 bytes for ML-KEM-512, ML-KEM-768
+and ML-KEM-1024 respectively. A length mismatch fails before any output.
+For a modified ciphertext of the correct length, ML-KEM's implicit
+rejection produces a different secret. A successful exit alone cannot
+confirm that the two peers derived the same secret.
+
 ## File digests and signatures
 
 `bhash-openssl dgst` reads files in 32 KiB chunks. With no filenames it
