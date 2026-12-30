@@ -437,7 +437,7 @@ static int ec_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM *p) {
     return compat_error(BAD_ARGUMENT);
 }
 
-static int ec_fromdata(EVP_PKEY **key, int selection, const OSSL_PARAM *params) {
+static int ec_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, const OSSL_PARAM *params) {
     if (selection != EVP_PKEY_PUBLIC_KEY) return compat_error(BAD_ARGUMENT);
     const OSSL_PARAM *point = NULL;
     size_t width = 0;
@@ -454,7 +454,7 @@ static int ec_fromdata(EVP_PKEY **key, int selection, const OSSL_PARAM *params) 
     EVP_PKEY *next = compat_ec_public(point->data, point->data_size, width);
     if (!next) return compat_error(BAD_KEY);
     EVP_PKEY_free(*key);
-    *key = next;
+    *key = compat_key_with_context(next, ctx->libctx);
     return 1;
 }
 
@@ -742,7 +742,7 @@ int EVP_PKEY_generate(EVP_PKEY_CTX *ctx, EVP_PKEY **key) {
     else next = generate(ctx->variant, ctx->seeded ? ctx->seed : NULL);
     if (!next) return 0;
     EVP_PKEY_free(*key);
-    *key = next;
+    *key = compat_key_with_context(next, ctx->libctx);
     return 1;
 }
 
@@ -778,7 +778,7 @@ int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PAR
         (selection != EVP_PKEY_PUBLIC_KEY && selection != EVP_PKEY_PRIVATE_KEY && selection != EVP_PKEY_KEYPAIR))
         return compat_error(BAD_ARGUMENT);
     const struct variant *v = ctx->variant;
-    if (v->family == EC_KEY) return ec_fromdata(key, selection, params);
+    if (v->family == EC_KEY) return ec_fromdata(ctx, key, selection, params);
     const unsigned char *pub = NULL, *priv = NULL, *seed = NULL;
     for (const OSSL_PARAM *p = params; p->key; p++) {
         if (p->data_type != OSSL_PARAM_OCTET_STRING || !p->data) return compat_error(BAD_KEY);
@@ -823,7 +823,7 @@ int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PAR
         return compat_error(BAD_KEY);
     }
     EVP_PKEY_free(*key);
-    *key = next;
+    *key = compat_key_with_context(next, ctx->libctx);
     return 1;
 }
 
@@ -936,6 +936,10 @@ void EVP_SIGNATURE_free(EVP_SIGNATURE *sig) {
     if (!sig || atomic_fetch_sub(&sig->refs, 1) != 1) return;
     OSSL_LIB_CTX_free(sig->owner);
     free(sig);
+}
+
+OSSL_PROVIDER *EVP_SIGNATURE_get0_provider(const EVP_SIGNATURE *sig) {
+    return sig ? compat_default_provider(sig->owner) : NULL;
 }
 
 const char *EVP_SIGNATURE_get0_name(const EVP_SIGNATURE *sig) {

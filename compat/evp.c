@@ -86,9 +86,10 @@ struct ossl_lib_ctx_st {
     EVP_KDF kdfs[sizeof(kdfs) / sizeof(kdfs[0])];
 };
 
-static OSSL_PROVIDER *default_provider(OSSL_LIB_CTX *ctx) {
-    static OSSL_PROVIDER global = {.state = FALLBACK_PENDING};
-    return ctx ? &ctx->provider : &global;
+static OSSL_LIB_CTX global_context = {.provider = {.state = FALLBACK_PENDING}};
+
+OSSL_PROVIDER *compat_default_provider(OSSL_LIB_CTX *ctx) {
+    return ctx ? &ctx->provider : &global_context.provider;
 }
 
 const char *OSSL_PROVIDER_get0_name(const OSSL_PROVIDER *prov) {
@@ -97,7 +98,7 @@ const char *OSSL_PROVIDER_get0_name(const OSSL_PROVIDER *prov) {
 
 int OSSL_PROVIDER_available(OSSL_LIB_CTX *libctx, const char *name) {
     if (!name) return 0;
-    OSSL_PROVIDER *prov = default_provider(libctx);
+    OSSL_PROVIDER *prov = compat_default_provider(libctx);
     unsigned state = FALLBACK_PENDING;
     if (atomic_compare_exchange_strong(&prov->state, &state, FALLBACK_ACTIVE))
         state = FALLBACK_ACTIVE;
@@ -105,7 +106,7 @@ int OSSL_PROVIDER_available(OSSL_LIB_CTX *libctx, const char *name) {
 }
 
 OSSL_PROVIDER *OSSL_PROVIDER_load(OSSL_LIB_CTX *libctx, const char *name) {
-    OSSL_PROVIDER *prov = default_provider(libctx);
+    OSSL_PROVIDER *prov = compat_default_provider(libctx);
     if (!name || strcmp(name, OSSL_PROVIDER_get0_name(prov))) {
         // A failed explicit load also consumes the chance to auto-load.
         unsigned pending = FALLBACK_PENDING;
@@ -137,20 +138,10 @@ int OSSL_PROVIDER_unload(OSSL_PROVIDER *prov) {
 }
 
 struct compat_property **compat_default_properties(OSSL_LIB_CTX *ctx) {
-    static struct compat_property *defaults;
-    return ctx ? &ctx->properties : &defaults;
+    return ctx ? &ctx->properties : &global_context.properties;
 }
 
-OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
-    OSSL_LIB_CTX *ctx = malloc(sizeof(*ctx));
-    if (!ctx) {
-        compat_error(NO_MEMORY);
-        return NULL;
-    }
-    atomic_init(&ctx->refs, 1);
-    ctx->properties = NULL;
-    ctx->provider.owner = ctx;
-    atomic_init(&ctx->provider.state, FALLBACK_PENDING);
+static void init_methods(OSSL_LIB_CTX *ctx) {
     for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i) {
         ctx->digests[i] = *digests[i];
         ctx->digests[i].owner = ctx;
@@ -165,17 +156,47 @@ OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
         ctx->kdfs[i] = *kdfs[i];
         ctx->kdfs[i].owner = ctx;
     }
+}
+
+// Keep the process-wide fetched methods distinct from the legacy descriptors
+// returned by EVP_sha256(), EVP_aes_128_cbc() and similar accessors.
+static OSSL_LIB_CTX *method_context(OSSL_LIB_CTX *ctx) {
+    if (ctx) return ctx;
+    static atomic_flag initializing = ATOMIC_FLAG_INIT;
+    static atomic_bool ready;
+    if (!atomic_load(&ready)) {
+        if (!atomic_flag_test_and_set(&initializing)) {
+            init_methods(&global_context);
+            atomic_store(&ready, 1);
+        } else {
+            while (!atomic_load(&ready)) { }
+        }
+    }
+    return &global_context;
+}
+
+OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
+    OSSL_LIB_CTX *ctx = malloc(sizeof(*ctx));
+    if (!ctx) {
+        compat_error(NO_MEMORY);
+        return NULL;
+    }
+    atomic_init(&ctx->refs, 1);
+    ctx->properties = NULL;
+    ctx->provider.owner = ctx;
+    atomic_init(&ctx->provider.state, FALLBACK_PENDING);
+    init_methods(ctx);
     return ctx;
 }
 
 void OSSL_LIB_CTX_free(OSSL_LIB_CTX *ctx) {
-    if (ctx && atomic_fetch_sub(&ctx->refs, 1) == 1) {
+    if (ctx && ctx != &global_context && atomic_fetch_sub(&ctx->refs, 1) == 1) {
         EVP_set_default_properties(ctx, NULL);
         free(ctx);
     }
 }
 
-EVP_MD *compat_digest_in_context(OSSL_LIB_CTX *ctx, const char *name) {
+static EVP_MD *digest_by_name(OSSL_LIB_CTX *ctx, const char *name) {
     if (compat_same_name(name, "SHAKE128")) name = "SHAKE-128";
     else if (compat_same_name(name, "SHAKE256")) name = "SHAKE-256";
     else if (compat_same_name(name, "SHA-1")) name = "SHA1";
@@ -189,8 +210,12 @@ EVP_MD *compat_digest_in_context(OSSL_LIB_CTX *ctx, const char *name) {
     return NULL;
 }
 
-const EVP_MD *compat_digest_by_name(const char *name) { return compat_digest_in_context(NULL, name); }
-const EVP_MD *EVP_get_digestbyname(const char *name) { return compat_digest_in_context(NULL, name); }
+EVP_MD *compat_digest_in_context(OSSL_LIB_CTX *ctx, const char *name) {
+    return digest_by_name(method_context(ctx), name);
+}
+
+const EVP_MD *compat_digest_by_name(const char *name) { return digest_by_name(NULL, name); }
+const EVP_MD *EVP_get_digestbyname(const char *name) { return compat_digest_by_name(name); }
 
 const EVP_MD *EVP_sha256(void) { return &sha256; }
 const EVP_MD *EVP_sha384(void) { return &sha384; }
@@ -214,8 +239,9 @@ int EVP_CIPHER_is_a(const EVP_CIPHER *cipher, const char *name) {
 
 EVP_CIPHER *EVP_CIPHER_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
     if (compat_properties_match(libctx, properties)) {
+        OSSL_LIB_CTX *ctx = method_context(libctx);
         for (size_t i = 0; i < sizeof(ciphers) / sizeof(ciphers[0]); ++i) {
-            EVP_CIPHER *cipher = libctx ? &libctx->ciphers[i] : ciphers[i];
+            EVP_CIPHER *cipher = &ctx->ciphers[i];
             if (EVP_CIPHER_is_a(cipher, algorithm)) {
                 EVP_CIPHER_up_ref(cipher);
                 return cipher;
@@ -227,7 +253,7 @@ EVP_CIPHER *EVP_CIPHER_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const 
 }
 
 EVP_MAC *EVP_MAC_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
-    EVP_MAC *mac = libctx ? &libctx->hmac : &hmac;
+    EVP_MAC *mac = &method_context(libctx)->hmac;
     if (compat_properties_match(libctx, properties) && EVP_MAC_is_a(mac, algorithm)) {
         EVP_MAC_up_ref(mac);
         return mac;
@@ -238,8 +264,9 @@ EVP_MAC *EVP_MAC_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *
 
 EVP_KDF *EVP_KDF_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
     if (compat_properties_match(libctx, properties)) {
+        OSSL_LIB_CTX *ctx = method_context(libctx);
         for (size_t i = 0; i < sizeof(kdfs) / sizeof(kdfs[0]); ++i) {
-            EVP_KDF *kdf = libctx ? &libctx->kdfs[i] : kdfs[i];
+            EVP_KDF *kdf = &ctx->kdfs[i];
             if (EVP_KDF_is_a(kdf, algorithm)) {
                 EVP_KDF_up_ref(kdf);
                 return kdf;
@@ -250,8 +277,28 @@ EVP_KDF *EVP_KDF_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *
     return NULL;
 }
 
+const OSSL_PROVIDER *EVP_MD_get0_provider(const EVP_MD *md) {
+    return md && md->owner ? compat_default_provider(md->owner) : NULL;
+}
+
+const OSSL_PROVIDER *EVP_CIPHER_get0_provider(const EVP_CIPHER *cipher) {
+    return cipher && cipher->owner ? compat_default_provider(cipher->owner) : NULL;
+}
+
+const OSSL_PROVIDER *EVP_MAC_get0_provider(const EVP_MAC *mac) {
+    return mac ? compat_default_provider(mac->owner) : NULL;
+}
+
+const OSSL_PROVIDER *EVP_KDF_get0_provider(const EVP_KDF *kdf) {
+    return kdf ? compat_default_provider(kdf->owner) : NULL;
+}
+
+const OSSL_PROVIDER *EVP_PKEY_get0_provider(const EVP_PKEY *key) {
+    return key ? compat_default_provider(key->owner) : NULL;
+}
+
 int compat_libctx_up_ref(OSSL_LIB_CTX *ctx) {
-    if (ctx) atomic_fetch_add(&ctx->refs, 1);
+    if (ctx && ctx != &global_context) atomic_fetch_add(&ctx->refs, 1);
     return 1;
 }
 
@@ -288,7 +335,7 @@ void EVP_KDF_free(EVP_KDF *kdf) {
 }
 
 int EVP_MD_is_a(const EVP_MD *md, const char *name) {
-    const EVP_MD *match = compat_digest_in_context(NULL, name);
+    const EVP_MD *match = compat_digest_by_name(name);
     return md && match && md->type == match->type;
 }
 

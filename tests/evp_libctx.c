@@ -83,6 +83,8 @@ static void check_providers(FILE *file, int write) {
     CHECK(OSSL_PROVIDER_available(explicit_ctx, "default"));
     CHECK(OSSL_PROVIDER_unload(second));
     CHECK(!OSSL_PROVIDER_available(explicit_ctx, "default"));
+    const OSSL_PROVIDER *retained = EVP_MD_get0_provider(md);
+    CHECK(retained && !strcmp(OSSL_PROVIDER_get0_name(retained), "default"));
     ERR_clear_error();
     CHECK(!EVP_MD_fetch(explicit_ctx, "SHA256", NULL) && ERR_get_error());
     ERR_clear_error();
@@ -130,6 +132,77 @@ static void check_providers(FILE *file, int write) {
     OSSL_LIB_CTX_free(fallback_ctx);
     OSSL_LIB_CTX_free(failed_ctx);
     puts("Default provider lifecycle passed");
+}
+
+static void check_provider_owners(OSSL_LIB_CTX *ctx, OSSL_LIB_CTX *other) {
+    OSSL_PROVIDER *provider = OSSL_PROVIDER_load(ctx, "default");
+    OSSL_PROVIDER *second = OSSL_PROVIDER_load(other, "default");
+    OSSL_PROVIDER *global = OSSL_PROVIDER_load(NULL, "default");
+    CHECK(provider && second && global && provider != second && provider != global && second != global);
+    CHECK(!EVP_MD_get0_provider(EVP_sha256()));
+    CHECK(!EVP_MD_get0_provider(EVP_get_digestbyname("SHA256")));
+    CHECK(!EVP_CIPHER_get0_provider(EVP_aes_128_cbc()));
+#if defined(BHASH_OPENSSL_EVP_H) && !defined(BHASH_REFERENCE)
+    CHECK(!EVP_MD_get0_provider(NULL) && !EVP_CIPHER_get0_provider(NULL));
+    CHECK(!EVP_MAC_get0_provider(NULL) && !EVP_KDF_get0_provider(NULL));
+    CHECK(!EVP_SIGNATURE_get0_provider(NULL) && !EVP_PKEY_get0_provider(NULL));
+#endif
+
+    EVP_MD *md = EVP_MD_fetch(ctx, "SHA256", NULL);
+    EVP_CIPHER *cipher = EVP_CIPHER_fetch(ctx, "AES-128-CBC", NULL);
+    EVP_MAC *mac = EVP_MAC_fetch(ctx, "HMAC", NULL);
+    EVP_KDF *kdf = EVP_KDF_fetch(ctx, "HKDF", NULL);
+    EVP_SIGNATURE *sig = EVP_SIGNATURE_fetch(ctx, "ED25519", NULL);
+    EVP_PKEY *key = EVP_PKEY_Q_keygen(ctx, NULL, "ED25519");
+    CHECK(md && cipher && mac && kdf && sig && key);
+    CHECK(EVP_MD_get0_provider(md) == provider);
+    CHECK(EVP_CIPHER_get0_provider(cipher) == provider);
+    CHECK(EVP_MAC_get0_provider(mac) == provider);
+    CHECK(EVP_KDF_get0_provider(kdf) == provider);
+    CHECK(EVP_SIGNATURE_get0_provider(sig) == provider);
+    CHECK(EVP_PKEY_get0_provider(key) == provider);
+    CHECK(!strcmp(OSSL_PROVIDER_get0_name(EVP_PKEY_get0_provider(key)), "default"));
+
+    EVP_MD *other_md = EVP_MD_fetch(other, "SHA256", NULL);
+    EVP_MD *default_md = EVP_MD_fetch(NULL, "SHA256", NULL);
+    EVP_CIPHER *default_cipher = EVP_CIPHER_fetch(NULL, "AES-128-CBC", NULL);
+    EVP_MAC *default_mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+    EVP_KDF *default_kdf = EVP_KDF_fetch(NULL, "HKDF", NULL);
+    EVP_SIGNATURE *default_sig = EVP_SIGNATURE_fetch(NULL, "ED25519", NULL);
+    EVP_PKEY *default_key = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519");
+    CHECK(other_md && default_md && default_cipher && default_mac && default_kdf && default_sig && default_key);
+    CHECK(EVP_MD_get0_provider(other_md) == second);
+    CHECK(EVP_MD_get0_provider(default_md) == global);
+    CHECK(EVP_CIPHER_get0_provider(default_cipher) == global);
+    CHECK(EVP_MAC_get0_provider(default_mac) == global);
+    CHECK(EVP_KDF_get0_provider(default_kdf) == global);
+    CHECK(EVP_SIGNATURE_get0_provider(default_sig) == global);
+    CHECK(EVP_PKEY_get0_provider(default_key) == global);
+
+    EVP_CIPHER_CTX *enc = EVP_CIPHER_CTX_new();
+    CHECK(enc && EVP_CipherInit_ex2(enc, EVP_aes_128_cbc(), NULL, NULL, 1, NULL));
+    CHECK(EVP_CIPHER_get0_provider(EVP_CIPHER_CTX_get0_cipher(enc)) == global);
+    EVP_CIPHER_CTX_free(enc);
+    EVP_PKEY_CTX *op = EVP_PKEY_CTX_new_from_pkey(other, key, NULL);
+    CHECK(op && EVP_PKEY_CTX_get0_libctx(op) == other);
+    CHECK(EVP_PKEY_get0_provider(key) == provider);
+    EVP_PKEY_CTX_free(op);
+
+    EVP_PKEY_free(default_key);
+    EVP_SIGNATURE_free(default_sig);
+    EVP_KDF_free(default_kdf);
+    EVP_MAC_free(default_mac);
+    EVP_CIPHER_free(default_cipher);
+    EVP_MD_free(default_md);
+    EVP_MD_free(other_md);
+    EVP_PKEY_free(key);
+    EVP_SIGNATURE_free(sig);
+    EVP_KDF_free(kdf);
+    EVP_MAC_free(mac);
+    EVP_CIPHER_free(cipher);
+    EVP_MD_free(md);
+    CHECK(OSSL_PROVIDER_unload(global) && OSSL_PROVIDER_unload(second) && OSSL_PROVIDER_unload(provider));
+    puts("EVP provider accessors passed");
 }
 
 static void check_ciphers(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int write) {
@@ -406,6 +479,9 @@ static void check_key_contexts(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second) {
     EVP_PKEY *key = NULL;
     CHECK(EVP_PKEY_keygen_init(gen) == 1 && EVP_PKEY_generate(gen, &key) == 1);
     EVP_PKEY_CTX_free(gen);
+    OSSL_PROVIDER *provider = OSSL_PROVIDER_load(first, "default");
+    CHECK(provider && EVP_PKEY_get0_provider(key) == provider);
+    CHECK(OSSL_PROVIDER_unload(provider));
 
     EVP_PKEY *peer = EVP_PKEY_Q_keygen(second, NULL, "X25519");
     CHECK(peer);
@@ -500,6 +576,7 @@ int main(int argc, char **argv) {
     CHECK(!EVP_MD_fetch(first, "SHA256", "provider=missing") && ERR_get_error());
     ERR_clear_error();
     check_providers(file, write);
+    check_provider_owners(first, second);
     check_properties(first, second);
     check_methods(first);
     check_key_contexts(first, second);
