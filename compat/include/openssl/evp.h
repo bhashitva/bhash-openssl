@@ -22,6 +22,11 @@ extern "C" {
 #define EVP_CTRL_GCM_GET_TAG EVP_CTRL_AEAD_GET_TAG
 #define EVP_CTRL_GCM_SET_TAG EVP_CTRL_AEAD_SET_TAG
 
+int EVP_set_default_properties(OSSL_LIB_CTX *libctx, const char *propq);
+char *EVP_get1_default_properties(OSSL_LIB_CTX *libctx);
+int EVP_default_properties_enable_fips(OSSL_LIB_CTX *libctx, int enable);
+int EVP_default_properties_is_fips_enabled(OSSL_LIB_CTX *libctx);
+
 const EVP_CIPHER *EVP_aes_128_cbc(void);
 const EVP_CIPHER *EVP_aes_192_cbc(void);
 const EVP_CIPHER *EVP_aes_256_cbc(void);
@@ -222,13 +227,14 @@ EVP_PKEY *d2i_AutoPrivateKey(EVP_PKEY **out, const unsigned char **data, long le
 int i2d_PrivateKey(const EVP_PKEY *key, unsigned char **out);
 #define EVP_PKEY_id EVP_PKEY_get_id
 
-/* Key operations accept an explicit or default library context and an empty property query. */
+/* Key operations accept an explicit or default library context and a property query. */
 EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_name(OSSL_LIB_CTX *libctx, const char *name, const char *propq);
 EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_pkey(OSSL_LIB_CTX *libctx, EVP_PKEY *key, const char *propq);
 EVP_PKEY_CTX *EVP_PKEY_CTX_new(EVP_PKEY *key, ENGINE *engine);
 EVP_PKEY_CTX *EVP_PKEY_CTX_new_id(int id, ENGINE *engine);
 void EVP_PKEY_CTX_free(EVP_PKEY_CTX *ctx);
 OSSL_LIB_CTX *EVP_PKEY_CTX_get0_libctx(EVP_PKEY_CTX *ctx);
+const char *EVP_PKEY_CTX_get0_propq(const EVP_PKEY_CTX *ctx);
 int EVP_PKEY_CTX_set_signature_md(EVP_PKEY_CTX *ctx, const EVP_MD *md);
 int EVP_PKEY_CTX_get_signature_md(EVP_PKEY_CTX *ctx, const EVP_MD **md);
 int EVP_PKEY_CTX_set_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);

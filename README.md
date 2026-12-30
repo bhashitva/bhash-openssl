@@ -124,9 +124,25 @@ in either context.
 | `EVP_MAC_fetch` | HMAC |
 | `EVP_KDF_fetch` | HKDF, PBKDF2 |
 
-Pass `NULL` or an empty string for the property query. An unavailable algorithm
-or nonempty query makes the
-fetch return `NULL` and records an error on the calling thread.
+The built-in algorithms match `provider=default` and `fips=no`. A missing
+property compares as `no`. Use comma-separated clauses with `=` or `!=`.
+A bare name means `name=yes`. Prefix a clause with `?` to make it optional
+or use `-name` to remove that context default for one lookup. A local clause
+overrides the default for the same name. A `NULL` or empty query uses the
+context defaults. Unavailable algorithms, unsatisfied requirements and
+malformed queries make a fetch return `NULL` and record an error.
+
+`EVP_set_default_properties(libctx, "provider=default")` replaces the defaults
+for future lookups in that context. Pass `NULL` as the context for process
+defaults, or as the query to clear the selected defaults. Configure defaults
+during initialization, before sharing the context between threads. Free the
+string returned by `EVP_get1_default_properties` with `OPENSSL_free`.
+
+`EVP_default_properties_enable_fips(libctx, 1)` requires `fips=yes` and
+`EVP_default_properties_is_fips_enabled` reports that requirement. BhashOpenSSL
+has no FIPS implementation, so the requirement blocks ordinary fetches.
+Pass zero to remove the FIPS requirement while preserving other defaults.
+[OpenSSL property queries](https://docs.openssl.org/3.5/man7/property/)
 
 ```c
 OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
@@ -149,24 +165,25 @@ the library context with `OSSL_LIB_CTX_free` after its operations.
 
 `EVP_PKEY_CTX_new_from_name`, `EVP_PKEY_CTX_new_from_pkey` and `EVP_PKEY_Q_keygen`
 accept either library context for RSA, EC, Ed25519, X25519, ML-KEM, ML-DSA and
-SLH-DSA. Pass `NULL` or an empty string for the property query. For example,
+SLH-DSA. For example,
 `EVP_PKEY_Q_keygen(libctx, NULL, "EC", "prime256v1")` generates a P-256 key.
 
 `EVP_PKEY_CTX_get0_libctx` returns the borrowed context supplied at construction,
 or `NULL` for the default. Keep the library context alive until you finish using
 its keys and operations. A key operation can use a different context from the one
-that generated the key.
+that generated the key. `EVP_PKEY_CTX_get0_propq` returns the borrowed query
+specified when creating the operation.
 
 For Ed25519 and X25519, `EVP_PKEY_new_raw_private_key_ex` and
 `EVP_PKEY_new_raw_public_key_ex` accept an explicit or default context and a
-`NULL` or empty property query. Each constructor copies 32 bytes. A private
+property query. Each constructor copies 32 bytes. A private
 import also derives the public key. For example, import an X25519 peer with
 `EVP_PKEY_new_raw_public_key_ex(libctx, "X25519", NULL, point, 32)`. Release
 the returned key with `EVP_PKEY_free`.
 
 `EVP_SIGNATURE_fetch(libctx, name, NULL)` accepts an explicit or default context
-for Ed25519, all three ML-DSA variants and all twelve SLH-DSA variants. The
-property query can be `NULL` or an empty string. Use `EVP_SIGNATURE_get0_name`
+for Ed25519, all three ML-DSA variants and all twelve SLH-DSA variants.
+Use `EVP_SIGNATURE_get0_name`
 and `EVP_SIGNATURE_is_a` to inspect the method. A successful
 `EVP_PKEY_sign_message_init` or `EVP_PKEY_verify_message_init` retains the
 method, so you can call `EVP_SIGNATURE_free` before processing the message.
@@ -216,7 +233,7 @@ P-256, P-384, Ed25519 and X25519. The corresponding `FILE *` functions are
 
 The `_ex` variants of all four public key functions and the corresponding
 `PrivateKey` functions accept an explicit `OSSL_LIB_CTX` or `NULL` for the
-default context. Pass `NULL` or an empty property query. A key read with
+default context and a property query. A key read with
 `_ex` retains its context until the last key reference is freed. Encrypted
 PEM operations use that call’s context for PBKDF2 and AES-CBC. Writers
 accept both built-in ciphers and ciphers from `EVP_CIPHER_fetch`.
@@ -331,8 +348,9 @@ clears the requested output region, including any partially filled bytes.
 ### HKDF and PBKDF2 with EVP_KDF
 
 Include `<openssl/kdf.h>` and `<openssl/core_names.h>`. Fetch `HKDF` or
-`PBKDF2` with `EVP_KDF_fetch` using an explicit or default library context and an empty
-property query. Supply parameters at derivation time or set them on the
+`PBKDF2` with `EVP_KDF_fetch` using an explicit or default library context.
+Use `OSSL_KDF_PARAM_PROPERTIES` for the nested digest query. Supply parameters
+at derivation time or set them on the
 context first. The context copies the inputs. Use `EVP_KDF_CTX_dup` to
 branch from a configuration and `EVP_KDF_CTX_reset` to clear it.
 
@@ -369,7 +387,8 @@ PBKDF2 defaults to SHA1 and 2,048 iterations for compatibility. Set
 Fetch `HMAC` with `EVP_MAC_fetch(NULL, "HMAC", NULL)` and create an
 `EVP_MAC_CTX` with `EVP_MAC_CTX_new`. Supply `OSSL_MAC_PARAM_DIGEST` as
 a UTF-8 string naming SHA1, SHA256, SHA384 or SHA512. The built-in implementation
-accepts an explicit or default library context and an empty property query.
+accepts an explicit or default library context. Use `OSSL_MAC_PARAM_PROPERTIES`
+for the digest query.
 
 ```c
 #include <openssl/evp.h>
@@ -451,7 +470,7 @@ and exchanges ciphertext and tags with OpenSSL in both directions.
 
 Generate a key pair with `EVP_PKEY_Q_keygen(NULL, NULL, "ML-KEM-512")` or use
 `EVP_PKEY_CTX_new_from_name`, `EVP_PKEY_keygen_init` and `EVP_PKEY_generate`.
-Use an explicit or default library context and an empty property query.
+Use an explicit or default library context and a property query.
 To reproduce a key pair, set the 64-byte `seed` with `EVP_PKEY_CTX_set_params`
 after key generation initialization.
 

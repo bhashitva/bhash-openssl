@@ -63,8 +63,8 @@ static void check_imports(OSSL_LIB_CTX *libctx, const char *peer, EVP_PKEY **pri
     unsigned char data[65], seed[33], point[33], actual[48];
     CHECK(exchange(peer, "seed", seed, sizeof(seed), 0) == 32);
     CHECK(exchange(peer, "point", point, sizeof(point), 0) == 32);
-    *private_key = EVP_PKEY_new_raw_private_key_ex(libctx, KEY_ALGORITHM, NULL, seed, 32);
-    *public_key = EVP_PKEY_new_raw_public_key_ex(libctx, KEY_ALGORITHM, "", point, 32);
+    *private_key = EVP_PKEY_new_raw_private_key_ex(libctx, KEY_ALGORITHM, "provider=default", seed, 32);
+    *public_key = EVP_PKEY_new_raw_public_key_ex(libctx, KEY_ALGORITHM, "provider=default", point, 32);
     check_key(*private_key, 1);
     check_key(*public_key, 0);
 

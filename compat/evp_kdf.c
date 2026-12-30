@@ -10,7 +10,7 @@ struct input {
 struct evp_kdf_ctx_st {
     const EVP_KDF *kdf;
     const EVP_MD *digest;
-    struct input key, salt, info;
+    struct input key, salt, info, properties;
     uint64_t iterations;
     int mode, pkcs5;
 };
@@ -52,6 +52,7 @@ void EVP_KDF_CTX_reset(EVP_KDF_CTX *ctx) {
     clear_input(&ctx->key);
     clear_input(&ctx->salt);
     clear_input(&ctx->info);
+    clear_input(&ctx->properties);
     *ctx = (EVP_KDF_CTX){.kdf = kdf};
     if (kdf->kind == COMPAT_PBKDF2) {
         ctx->digest = compat_digest_by_name("SHA1");
@@ -81,6 +82,7 @@ void EVP_KDF_CTX_free(EVP_KDF_CTX *ctx) {
     clear_input(&ctx->key);
     clear_input(&ctx->salt);
     clear_input(&ctx->info);
+    clear_input(&ctx->properties);
     EVP_KDF_free((EVP_KDF *)ctx->kdf);
     free(ctx);
 }
@@ -95,7 +97,8 @@ EVP_KDF_CTX *EVP_KDF_CTX_dup(const EVP_KDF_CTX *src) {
     copy->iterations = src->iterations;
     if ((src->key.data && !copy_input(&copy->key, src->key.data, src->key.length)) ||
         (src->salt.data && !copy_input(&copy->salt, src->salt.data, src->salt.length)) ||
-        (src->info.data && !copy_input(&copy->info, src->info.data, src->info.length))) {
+        (src->info.data && !copy_input(&copy->info, src->info.data, src->info.length)) ||
+        (src->properties.data && !copy_input(&copy->properties, src->properties.data, src->properties.length))) {
         EVP_KDF_CTX_free(copy);
         return NULL;
     }
@@ -104,6 +107,7 @@ EVP_KDF_CTX *EVP_KDF_CTX_dup(const EVP_KDF_CTX *src) {
 
 static const OSSL_PARAM hkdf_params[] = {
     OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_DIGEST, NULL, 0),
+    OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_PROPERTIES, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_KDF_PARAM_KEY, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_KDF_PARAM_SALT, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_KDF_PARAM_INFO, NULL, 0),
@@ -113,6 +117,7 @@ static const OSSL_PARAM hkdf_params[] = {
 };
 static const OSSL_PARAM pbkdf2_params[] = {
     OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_DIGEST, NULL, 0),
+    OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_PROPERTIES, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_KDF_PARAM_PASSWORD, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_KDF_PARAM_SALT, NULL, 0),
     OSSL_PARAM_uint64(OSSL_KDF_PARAM_ITER, NULL),
@@ -236,12 +241,15 @@ int EVP_KDF_CTX_set_params(EVP_KDF_CTX *ctx, const OSSL_PARAM params[]) {
     int mode = ctx->mode, pkcs5 = ctx->pkcs5;
     uint64_t iterations = ctx->iterations;
     struct input key = {0}, salt = {0}, info = {0};
+    const OSSL_PARAM *properties = NULL;
+    int digest_requested = 0;
     for (const OSSL_PARAM *p = params; p && p->key; ++p) {
         if (!strcmp(p->key, OSSL_KDF_PARAM_DIGEST)) {
             char name[32];
+            digest_requested = 1;
             if (!read_name(p, name) || !(md = compat_digest_by_name(name)) || EVP_MD_xof(md)) goto invalid;
         } else if (!strcmp(p->key, OSSL_KDF_PARAM_PROPERTIES)) {
-            if (p->data_type != OSSL_PARAM_UTF8_STRING || !p->data || *(const char *)p->data) goto invalid;
+            properties = p;
         } else if (!strcmp(p->key, is_hkdf ? OSSL_KDF_PARAM_KEY : OSSL_KDF_PARAM_PASSWORD) ||
                    !strcmp(p->key, OSSL_KDF_PARAM_SALT)) {
             struct input *dst = !strcmp(p->key, OSSL_KDF_PARAM_SALT) ? &salt : &key;
@@ -258,6 +266,15 @@ int EVP_KDF_CTX_set_params(EVP_KDF_CTX *ctx, const OSSL_PARAM params[]) {
         } else goto invalid;
     }
     if (!is_hkdf && !pkcs5 && (iterations < 1000 || (salt.data && salt.length < 16))) goto invalid;
+    if (properties || digest_requested) {
+        char *query = properties ? compat_property_param(properties) : NULL;
+        if ((properties && !query) || !compat_properties_match(ctx->kdf->owner, query)) {
+            free(query);
+            goto invalid;
+        }
+        clear_input(&ctx->properties);
+        if (query) ctx->properties = (struct input){(unsigned char *)query, strlen(query) + 1};
+    }
     replace_input(&ctx->key, &key);
     replace_input(&ctx->salt, &salt);
     replace_input(&ctx->info, &info);
@@ -345,7 +362,7 @@ int EVP_KDF_derive(EVP_KDF_CTX *ctx, unsigned char *key, size_t keylen, const OS
     if (!ctx || !key) return compat_error(BAD_KDF);
     if (!EVP_KDF_CTX_set_params(ctx, params)) return 0;
     if (!ctx->digest || !ctx->key.data) return compat_error(BAD_KDF);
-    EVP_MAC *hmac = EVP_MAC_fetch(ctx->kdf->owner, "HMAC", NULL);
+    EVP_MAC *hmac = EVP_MAC_fetch(ctx->kdf->owner, "HMAC", (const char *)ctx->properties.data);
     EVP_MAC_CTX *mac = EVP_MAC_CTX_new(hmac);
     EVP_MAC_free(hmac);
     if (!mac) return 0;
