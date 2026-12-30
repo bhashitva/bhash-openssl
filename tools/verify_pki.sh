@@ -62,6 +62,7 @@ gcm_fixture=$PWD/tests/enc_gcm.b64
 cli_groups=$PWD/tools/verify_cli_groups.py
 cli_pq=$PWD/tools/verify_cli_pq.py
 cli_ocsp=$PWD/tools/verify_cli_ocsp.py
+cli_pkcs8=$PWD/tools/verify_cli_pkcs8.py
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 (
@@ -146,6 +147,7 @@ trap 'rm -rf -- "$stage"' EXIT
         fi
         echo "Linux genpkey and pkey $algorithm passed OpenSSL private and public key interoperability"
     done
+    python3 "$cli_pkcs8" "$pki" "$reference"
     "$pki" genpkey -algorithm ed25519 -outform DER | "$reference" pkey -inform DER -check -noout
     "$pki" pkey -in native-RSA.pem -text -noout | grep 'privateExponent'
     "$pki" pkey -in native-RSA.pem -text_pub -noout >public-view.txt

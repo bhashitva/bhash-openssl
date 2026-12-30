@@ -38,7 +38,7 @@ bhash-openssl rand -hex 16
 
 | काम | आदेश | अनुभाग |
 | --- | --- | --- |
-| यादृच्छिक बाइट और कुंजियाँ | `rand`, `genpkey`, `genrsa`, `pkey`, `pkeyutl` | 2 |
+| यादृच्छिक बाइट और कुंजियाँ | `rand`, `genpkey`, `genrsa`, `pkey`, `pkcs8`, `pkeyutl` | 2 |
 | हैश, HMAC और हस्ताक्षर | `dgst` | 3 |
 | प्रमाणपत्र अनुरोध, जारी करना, निरीक्षण और जाँच | `req`, `x509`, `verify`, `ocsp` | 4–5 |
 | निरस्तीकरण और जारी किए गए प्रमाणपत्रों का रिकॉर्ड | `crl`, `ca` | 6 |
@@ -146,6 +146,21 @@ bhash-openssl pkey -in ec.pem -traditional -out ec-sec1.pem
 `-pubin` सार्वजनिक कुंजी पढ़ता है। `-pubout` निजी कुंजी से सार्वजनिक हिस्सा निकालता है। `-check` निजी कुंजी की संगति और `-pubcheck` सार्वजनिक कुंजी की वैधता जाँचता है। `-text_pub` सार्वजनिक विवरण दिखाता है। `-text` में निजी अंश भी आ सकते हैं। `-noout` एन्कोड की गई कुंजी का आउटपुट रोकता है।
 
 PEM पाठ और DER बाइनरी है। `-inform` और `-outform` का डिफ़ॉल्ट PEM है। निजी आउटपुट PKCS#8 है। `-traditional` से RSA में PKCS#1 और EC में SEC1 मिलता है। सार्वजनिक कुंजी का प्रारूप SubjectPublicKeyInfo है। सार्वजनिक RSA कुंजी पढ़ने में 3072 और 4096 बिट भी स्वीकार होते हैं।
+
+### pkcs8
+
+निजी कुंजी का प्रारूप बदलने के लिए `pkcs8` का उपयोग करें। इनपुट और आउटपुट का डिफ़ॉल्ट प्रारूप PEM है। DER के लिए क्रमशः `-inform DER` और `-outform DER` दें। `-topk8` से PKCS#8 कुंजी बनती है। इस विकल्प के साथ `-nocrypt` देने पर कुंजी बिना एन्क्रिप्शन के लिखी जाती है।
+
+```text
+bhash-openssl pkcs8 -topk8 -in rsa.pem -passout file:password.txt -out encrypted.pem
+bhash-openssl pkcs8 -in encrypted.pem -passin file:password.txt -out clear.pem
+bhash-openssl pkcs8 -topk8 -nocrypt -in clear.pem -outform DER -out clear.der
+bhash-openssl pkcs8 -topk8 -in encrypted.pem -passin file:password.txt -passout file:new-password.txt -outform DER -out encrypted.der
+```
+
+`-topk8` के बिना एन्क्रिप्ट की गई PKCS#8 कुंजी पढ़ी जाती है और आउटपुट बिना एन्क्रिप्शन के लिखा जाता है। सादा PKCS#8 इनपुट पढ़ने के लिए `-nocrypt` दें। RSA और EC कुंजियों के लिए `-traditional` से पुराना PEM प्रारूप मिलता है। इसी दिशा में DER आउटपुट के लिए RSA में PKCS#1 और EC में SEC1 का उपयोग होता है।
+
+एन्क्रिप्शन में PBES2, PBKDF2-HMAC-SHA256 और AES-256-CBC का उपयोग होता है। `-v2` से `aes-128-cbc`, `aes-192-cbc` या `aes-256-cbc` चुनें। `-iter` से पुनरावृत्तियों की संख्या और `-saltlen` से सॉल्ट की लंबाई बाइट में तय करें। डिफ़ॉल्ट मान क्रमशः 2048 और 16 हैं। पासवर्ड फ़ाइल में 1 से 63 मुद्रण योग्य ASCII अक्षर रखें। आउटपुट के लिए नया फ़ाइल नाम दें।
 
 ## 3. हैश, HMAC और फ़ाइल हस्ताक्षर
 
