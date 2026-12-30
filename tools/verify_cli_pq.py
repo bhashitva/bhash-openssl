@@ -1,4 +1,4 @@
-"""Check post-quantum key files and ML-KEM pkeyutl interoperability with OpenSSL 3.5."""
+"""Check post-quantum key files and ML-KEM and ML-DSA pkeyutl interoperability with OpenSSL 3.5."""
 
 import os
 import subprocess
@@ -205,9 +205,97 @@ def check_pkeyutl(name, size, fmt, key, sender, receiver):
             raise RuntimeError(f"{name} accepted a shared output path")
 
 
+def check_mldsa(name, fmt, size, key, sender, receiver):
+    stem = f"{name}-{fmt}-{Path(sender).stem}"
+    private = f"{name}-{Path(sender).stem}.{fmt.lower()}"
+    public = Path(stem + ".public")
+    public.write_bytes(convert(receiver, key, fmt, fmt, "-pubout"))
+    message = Path(stem + ".message")
+    data = bytes(range(256)) * 257 + b"\x00\xff\r\n"
+    message.write_bytes(data)
+    signature = Path(stem + ".sig")
+    sign = ["pkeyutl", "-sign", "-inkey", private]
+    verify = ["pkeyutl", "-verify", "-pubin", "-inkey", str(public), "-sigfile", str(signature)]
+    if fmt == "PEM":
+        sign += ["-pkeyopt", "context-string:example"]
+        verify += ["-pkeyopt", "hexcontext-string:6578616d706c65"]
+    else:
+        context = ["-pkeyopt", "hexcontext-string:" + bytes(range(255)).hex()]
+        sign += ["-keyform", "DER", "-rawin", *context]
+        verify += ["-keyform", "DER", *context]
+    if sender == bhash and fmt == "DER":
+        signature.write_bytes(run(sender, *sign, data=data))
+    else:
+        run(sender, *sign, "-in", str(message), "-out", str(signature))
+    signed = signature.read_bytes()
+    if len(signed) != size:
+        raise RuntimeError(f"{name} incorrect signature length")
+    if receiver == bhash and fmt == "DER":
+        result = run(receiver, *verify, data=data)
+    else:
+        result = run(receiver, *verify, "-in", str(message))
+    if result.strip() != b"Signature Verified Successfully":
+        raise RuntimeError(f"{name} incorrect verification result")
+    if receiver == bhash:
+        # OpenSSL also accepts the private key for verification without -pubin.
+        report = Path(stem + ".result")
+        run(bhash, "pkeyutl", "-verify", "-inkey", private, "-sigfile", str(signature),
+            "-in", str(message), "-out", str(report), *verify[-2:])
+        if report.read_bytes().strip() != b"Signature Verified Successfully":
+            raise RuntimeError(f"{name} private key verification failed")
+        for options, changed in ((verify, data + b"\x00"), (verify[:-2], data)):
+            invalid = subprocess.run([bhash, *options], input=changed, capture_output=True, timeout=20)
+            if invalid.returncode != 1 or invalid.stdout.strip() != b"Signature Verification Failure":
+                raise RuntimeError(f"{name} accepted an incorrect message or context")
+        bad = Path(stem + ".bad")
+        for altered in (bytes([signed[0] ^ 1]) + signed[1:], signed[:-1], signed + b"\x00"):
+            bad.write_bytes(altered)
+            invalid = subprocess.run([bhash, "pkeyutl", "-verify", "-pubin", "-inkey", str(public),
+                                      "-sigfile", str(bad), *verify[-2:]],
+                                     input=data, capture_output=True, timeout=20)
+            if invalid.returncode != 1 or b"Successfully" in invalid.stdout:
+                raise RuntimeError(f"{name} accepted an invalid signature")
+    else:
+        # Bhash can sign and verify an empty message on stdin.
+        empty = Path(stem + ".empty")
+        empty.write_bytes(run(bhash, "pkeyutl", "-sign", "-inkey", private))
+        if run(bhash, "pkeyutl", "-verify", "-pubin", "-inkey", str(public),
+               "-sigfile", str(empty)).strip() != b"Signature Verified Successfully":
+            raise RuntimeError(f"{name} empty message failed")
+
+
+def check_mldsa_options():
+    private = "ML-DSA-44-bhash-openssl.pem"
+    public = "ML-DSA-44-PEM-bhash-openssl.public"
+    signature = "ML-DSA-44-PEM-bhash-openssl.sig"
+    sign = ["pkeyutl", "-sign", "-inkey", private]
+    for options in (
+        ["-pubin"], ["-sigfile", signature], ["-verify"], ["-encap"], ["-decap"],
+        ["-secret", "rejected.secret"], ["-digest", "sha256"], ["-rawin", "-rawin"],
+        ["-pkeyopt", "context-string:" + "x" * 256],
+        ["-pkeyopt", "hexcontext-string:" + "ff" * 256],
+        ["-pkeyopt", "hexcontext-string:abc"], ["-pkeyopt", "hexcontext-string:zz"],
+        ["-pkeyopt", "context-string:a", "-pkeyopt", "context-string:b"],
+        ["-in", "missing.message"],
+    ):
+        run(bhash, *sign, *options, "-out", "rejected.sig", reject=True)
+    run(bhash, "pkeyutl", "-sign", "-inkey", public, reject=True)
+    run(bhash, "pkeyutl", "-sign", "-inkey", "ML-KEM-512-bhash-openssl.pem", reject=True)
+    run(bhash, "pkeyutl", "-verify", "-pubin", "-inkey", public, reject=True)
+    run(bhash, "pkeyutl", "-verify", "-pubin", "-inkey", public, "-sigfile", signature,
+        "-pkeyopt", "context-string:example", data=Path("ML-DSA-44-PEM-bhash-openssl.message").read_bytes())
+    run(bhash, "pkeyutl", "-verify", "-pubin", "-inkey", public, "-sigfile", "missing.sig", reject=True)
+    original = Path(signature).read_bytes()
+    run(bhash, *sign, "-out", signature, reject=True)
+    if Path(signature).read_bytes() != original:
+        raise RuntimeError("pkeyutl overwrote an existing signature")
+    if Path("rejected.sig").exists() or Path("rejected.secret").exists():
+        raise RuntimeError("Rejected signature command published output")
+
+
 def check_pkeyutl_options():
     help_text = run(bhash, "pkeyutl", "-help")
-    for flag in (b"-encap", b"-decap", b"-inkey", b"-secret", b"-keyform"):
+    for flag in (b"-encap", b"-decap", b"-inkey", b"-secret", b"-keyform", b"-sign", b"-verify", b"-sigfile"):
         if flag not in help_text:
             raise RuntimeError("Incomplete pkeyutl help")
     public = "ML-KEM-512-PEM-bhash-openssl.pub"
@@ -262,21 +350,26 @@ for name, oid, private_size, public_size in (
     if name.encode() not in help_text:
         raise RuntimeError(f"{name} missing from genpkey help")
     for fmt in ("PEM", "DER"):
-        exchange(name, bhash, openssl, fmt)
+        native_key, _ = exchange(name, bhash, openssl, fmt)
         key, reference = exchange(name, openssl, bhash, fmt)
         if name.startswith("ML-KEM"):
             size = (768, 1088, 1568)[oid - 1]
             check_pkeyutl(name, size, fmt, key, bhash, openssl)
             check_pkeyutl(name, size, fmt, key, openssl, bhash)
+        if name.startswith("ML-DSA"):
+            size = (2420, 3309, 4627)[oid - 17]
+            check_mldsa(name, fmt, size, native_key, bhash, openssl)
+            check_mldsa(name, fmt, size, key, openssl, bhash)
         if name == "ML-DSA-44" and fmt == "PEM":
             Path("ML-DSA-44-public.pem").write_bytes(convert(openssl, key, fmt, fmt, "-pubout"))
         if fmt == "DER":
             check_formats(name, oid, private_size, public_size, key, reference)
     print(f"{name} CLI PEM and DER interoperability passed in both directions", flush=True)
-    if name.startswith("ML-KEM"):
+    if name.startswith(("ML-KEM", "ML-DSA")):
         print(f"{name} pkeyutl interoperability passed in both directions", flush=True)
 
 check_pkeyutl_options()
+check_mldsa_options()
 
 for invalid in ("SLH-DSA-SHA2-128", "SLH-DSA-SHAKE-256x", "SLH-DSA-SHA3-128f",
                 "SLH-DSA-SHA2-512s", "SLH-DSA-SHAKE-192s-extra"):

@@ -2552,6 +2552,32 @@ For a modified ciphertext of the correct length, ML-KEM's implicit
 rejection produces a different secret. A successful exit alone cannot
 confirm that the two peers derived the same secret.
 
+## ML-DSA signing and verification
+
+Use `pkeyutl` with an ML-DSA-44, ML-DSA-65 or ML-DSA-87 key in PEM or
+DER. The same key format detection and `-keyform` options apply as for
+ML-KEM. For pure ML-DSA the input is the original message. You can
+omit `-rawin` and the command rejects `-digest`.
+
+```sh
+bhash-openssl genpkey -algorithm ML-DSA-65 -out signer.pem
+bhash-openssl pkey -in signer.pem -pubout -out signer-public.pem
+bhash-openssl pkeyutl -sign -inkey signer.pem -in message.bin -out message.sig -pkeyopt context-string:example
+bhash-openssl pkeyutl -verify -pubin -inkey signer-public.pem -in message.bin -sigfile message.sig -pkeyopt context-string:example
+```
+
+Omit `-in` to read the message from stdin. Signing writes a binary
+signature to stdout unless you give `-out`. Verification takes the
+signature from `-sigfile` and prints the result to stdout or to a new
+`-out` file. Use `-pubin` for a public key or omit it to verify with a
+private key. A valid signature returns status 0. Invalid signatures and
+command errors return status 1.
+
+The optional context defaults to empty. Supply the same context bytes on
+both sides, up to 255 bytes. For binary contexts use
+`-pkeyopt hexcontext-string:6578616d706c65`, equivalent to the text
+context in the example.
+
 ## File digests and signatures
 
 `bhash-openssl dgst` reads files in 32 KiB chunks. With no filenames it

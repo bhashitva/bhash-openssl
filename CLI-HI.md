@@ -64,6 +64,21 @@ bhash-openssl pkeyutl -decap -inkey recipient.pem -in ciphertext.bin -secret rec
 
 केवल कूटपाठ भेजें। 32 बाइट के साझा गुप्त मान की फ़ाइल को निजी रखें। गलत लंबाई का कूटपाठ अस्वीकार होता है। सही लंबाई के कूटपाठ में बदलाव होने पर अलग गुप्त मान मिल सकता है।
 
+#### ML-DSA हस्ताक्षर और सत्यापन
+
+`pkeyutl` से ML-DSA-44, ML-DSA-65 और ML-DSA-87 की PEM या DER कुंजियों के साथ मूल संदेश पर हस्ताक्षर कर सकते हैं। `-rawin` वैकल्पिक है। `-digest` का उपयोग नहीं होता।
+
+```text
+bhash-openssl genpkey -algorithm ML-DSA-65 -out signer.pem
+bhash-openssl pkey -in signer.pem -pubout -out signer-public.pem
+bhash-openssl pkeyutl -sign -inkey signer.pem -in message.bin -out message.sig -pkeyopt context-string:example
+bhash-openssl pkeyutl -verify -pubin -inkey signer-public.pem -in message.bin -sigfile message.sig -pkeyopt context-string:example
+```
+
+`-in` के बिना संदेश मानक इनपुट से पढ़ा जाता है। `-out` के बिना हस्ताक्षर बाइनरी रूप में और सत्यापन का परिणाम पाठ के रूप में मानक आउटपुट पर मिलता है। सत्यापन में `-sigfile` अनिवार्य है। सार्वजनिक कुंजी के लिए `-pubin` दें। निजी कुंजी से सत्यापन करते समय इसे छोड़ दें। सफल सत्यापन पर निकास स्थिति 0 और विफलता पर 1 होती है।
+
+संदर्भ वैकल्पिक है। अधिकतम 255 बाइट के एक ही संदर्भ का उपयोग दोनों आदेशों में करें। बाइनरी संदर्भ के लिए `-pkeyopt hexcontext-string:6578616d706c65` लिख सकते हैं। यह उदाहरण के `example` के बराबर है।
+
 ### rand
 
 ऑपरेटिंग सिस्टम से यादृच्छिक बाइट लें। संख्या एन्कोडिंग से पहले की है। `K`, `M`, `G`, `T` क्रमशः 1024 की पहली से चौथी घात के गुणक हैं। संख्या 1 से 2⁶¹−1 तक रखें। बिना प्रारूप विकल्प के आउटपुट बाइनरी है। `-hex` एक पंक्ति में छोटे अक्षरों वाले हेक्स अंक और `-base64` अधिकतम 64 वर्ण प्रति पंक्ति देता है।
