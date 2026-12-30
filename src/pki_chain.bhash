@@ -31,7 +31,7 @@
 निजी स्थिर विस्तृतप्रमाणस्थान: पूर्णांक = 0x1D8;
 स्थिर जाँचपथस्थान: पूर्णांक = 0x5000;
 
-// PKCS#12 needs the wider certificate parser without TLS endpoint purpose checks.
+// PKCS#12 and CMS use the wider certificate parser without TLS endpoint purpose checks.
 फलन पीकेशृंखलाविस्तृत(खोज: पूर्णांक) -> तार्किक {
     लौटाओ शब्दपढ़ो(खोज + टीएलएसनीतिस्थान) != 0 || शब्दपढ़ो(खोज + विस्तृतप्रमाणस्थान) != 0;
 }
