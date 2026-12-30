@@ -359,11 +359,10 @@ def check_cms():
                                 "extendedKeyUsage=emailProtection\nsubjectKeyIdentifier=hash\n"
                                 "authorityKeyIdentifier=keyid\n", encoding="ascii")
     signers = {}
-    for serial, (name, issuer) in enumerate(zip(keys, ("p256", "ed", "rsa", "p384")), 101):
+    for serial, (name, issuer) in enumerate(zip(keys, ("p256", "p384", "rsa", "p384")), 101):
         cert = f"issue-cms-{name}.pem"
         ca = "issue-middle.pem" if name == "p256" else f"issue-native-{issuer}.pem"
-        ca_key = keys["p384"] if name == "p256" else keys[issuer]
-        run(openssl, "x509", "-req", "-in", f"issue-peer-{name}.csr", "-CA", ca, "-CAkey", ca_key,
+        run(openssl, "x509", "-req", "-in", f"issue-peer-{name}.csr", "-CA", ca, "-CAkey", keys[issuer], *digest(issuer),
             "-set_serial", str(serial), "-days", "1", "-extfile", extensions, "-out", cert)
         signers[name] = ["-signer", cert, "-inkey", keys[name]]
 
@@ -382,11 +381,6 @@ def check_cms():
             raise RuntimeError(f"Wrong CMS payload in {path}")
         return path
 
-    for name in keys:
-        for extra in ([], ["-certfile", "issue-middle.pem"]):
-            trial = subprocess.run([bhash, "cms", "-sign", "-binary", "-in", message, *signers[name],
-                                    *extra, "-out", "trial-" + name + str(len(extra)) + ".der"], capture_output=True)
-            print(f"CMS diagnostic {name} {len(extra)}: {trial.returncode} {trial.stderr!r}", flush=True)
     for name, md in (("p256", "sha256"), ("p384", "sha384"), ("ed", "sha512")):
         exchange(bhash, name + "-native", [name], "DER")
         exchange(openssl, name + "-peer", [name], "DER", "-md", md, "-nodetach")
