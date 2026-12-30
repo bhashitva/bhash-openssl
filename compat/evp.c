@@ -19,37 +19,66 @@ struct evp_md_st {
     const char *name;
     int type, size, block;
     hash_function hash;
+    OSSL_LIB_CTX *owner;
 };
 
-static EVP_MD sha1 = {"SHA1", NID_sha1, 20, 64, bhash_compat_hash};
-static EVP_MD sha256 = {"SHA256", NID_sha256, 32, 64, bhash_compat_hash};
-static EVP_MD sha384 = {"SHA384", NID_sha384, 48, 128, bhash_compat_hash};
-static EVP_MD sha512 = {"SHA512", NID_sha512, 64, 128, bhash_compat_hash};
-static EVP_MD sha3_224 = {"SHA3-224", NID_sha3_224, 28, 144, bhash_compat_sha3};
-static EVP_MD sha3_256 = {"SHA3-256", NID_sha3_256, 32, 136, bhash_compat_sha3};
-static EVP_MD sha3_384 = {"SHA3-384", NID_sha3_384, 48, 104, bhash_compat_sha3};
-static EVP_MD sha3_512 = {"SHA3-512", NID_sha3_512, 64, 72, bhash_compat_sha3};
+static EVP_MD sha1 = {"SHA1", NID_sha1, 20, 64, bhash_compat_hash, NULL};
+static EVP_MD sha256 = {"SHA256", NID_sha256, 32, 64, bhash_compat_hash, NULL};
+static EVP_MD sha384 = {"SHA384", NID_sha384, 48, 128, bhash_compat_hash, NULL};
+static EVP_MD sha512 = {"SHA512", NID_sha512, 64, 128, bhash_compat_hash, NULL};
+static EVP_MD sha3_224 = {"SHA3-224", NID_sha3_224, 28, 144, bhash_compat_sha3, NULL};
+static EVP_MD sha3_256 = {"SHA3-256", NID_sha3_256, 32, 136, bhash_compat_sha3, NULL};
+static EVP_MD sha3_384 = {"SHA3-384", NID_sha3_384, 48, 104, bhash_compat_sha3, NULL};
+static EVP_MD sha3_512 = {"SHA3-512", NID_sha3_512, 64, 72, bhash_compat_sha3, NULL};
 
-static EVP_MD shake128 = {"SHAKE-128", NID_shake128, 0, 168, NULL};
-static EVP_MD shake256 = {"SHAKE-256", NID_shake256, 0, 136, NULL};
+static EVP_MD shake128 = {"SHAKE-128", NID_shake128, 0, 168, NULL, NULL};
+static EVP_MD shake256 = {"SHAKE-256", NID_shake256, 0, 136, NULL, NULL};
 
-static EVP_MD *digest_by_name(const char *name) {
-    static EVP_MD *const digests[] = {
-        &sha1, &sha256, &sha384, &sha512, &sha3_224, &sha3_256, &sha3_384, &sha3_512, &shake128, &shake256
-    };
-    for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i)
-        if (compat_same_name(name, digests[i]->name)) return digests[i];
-    if (compat_same_name(name, "SHAKE128")) return &shake128;
-    if (compat_same_name(name, "SHAKE256")) return &shake256;
-    if (compat_same_name(name, "SHA-1")) return &sha1;
-    if (compat_same_name(name, "SHA-256") || compat_same_name(name, "SHA2-256")) return &sha256;
-    if (compat_same_name(name, "SHA-384") || compat_same_name(name, "SHA2-384")) return &sha384;
-    if (compat_same_name(name, "SHA-512") || compat_same_name(name, "SHA2-512")) return &sha512;
+static EVP_MD *const digests[] = {
+    &sha1, &sha256, &sha384, &sha512, &sha3_224, &sha3_256, &sha3_384, &sha3_512, &shake128, &shake256
+};
+
+// Each context owns a stable set of methods. A fetched method or active
+// operation keeps its context alive until the last reference is released.
+struct ossl_lib_ctx_st {
+    atomic_uint refs;
+    EVP_MD methods[sizeof(digests) / sizeof(digests[0])];
+};
+
+OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
+    OSSL_LIB_CTX *ctx = malloc(sizeof(*ctx));
+    if (!ctx) {
+        compat_error(NO_MEMORY);
+        return NULL;
+    }
+    atomic_init(&ctx->refs, 1);
+    for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i) {
+        ctx->methods[i] = *digests[i];
+        ctx->methods[i].owner = ctx;
+    }
+    return ctx;
+}
+
+void OSSL_LIB_CTX_free(OSSL_LIB_CTX *ctx) {
+    if (ctx && atomic_fetch_sub(&ctx->refs, 1) == 1) free(ctx);
+}
+
+static EVP_MD *digest_by_name(OSSL_LIB_CTX *ctx, const char *name) {
+    if (compat_same_name(name, "SHAKE128")) name = "SHAKE-128";
+    else if (compat_same_name(name, "SHAKE256")) name = "SHAKE-256";
+    else if (compat_same_name(name, "SHA-1")) name = "SHA1";
+    else if (compat_same_name(name, "SHA-256") || compat_same_name(name, "SHA2-256")) name = "SHA256";
+    else if (compat_same_name(name, "SHA-384") || compat_same_name(name, "SHA2-384")) name = "SHA384";
+    else if (compat_same_name(name, "SHA-512") || compat_same_name(name, "SHA2-512")) name = "SHA512";
+    for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i) {
+        EVP_MD *md = ctx ? &ctx->methods[i] : digests[i];
+        if (compat_same_name(name, md->name)) return md;
+    }
     return NULL;
 }
 
-const EVP_MD *compat_digest_by_name(const char *name) { return digest_by_name(name); }
-const EVP_MD *EVP_get_digestbyname(const char *name) { return digest_by_name(name); }
+const EVP_MD *compat_digest_by_name(const char *name) { return digest_by_name(NULL, name); }
+const EVP_MD *EVP_get_digestbyname(const char *name) { return digest_by_name(NULL, name); }
 
 const EVP_MD *EVP_sha256(void) { return &sha256; }
 const EVP_MD *EVP_sha384(void) { return &sha384; }
@@ -61,16 +90,27 @@ const EVP_MD *EVP_sha3_512(void) { return &sha3_512; }
 const EVP_MD *EVP_shake128(void) { return &shake128; }
 const EVP_MD *EVP_shake256(void) { return &shake256; }
 
-// Built-in digest descriptors have process lifetime, like the MAC and KDF descriptors.
 EVP_MD *EVP_MD_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *properties) {
-    EVP_MD *md = !libctx && (!properties || !*properties) ? digest_by_name(name) : NULL;
-    if (!md) compat_error(BAD_DIGEST);
+    EVP_MD *md = (!properties || !*properties) ? digest_by_name(libctx, name) : NULL;
+    if (!EVP_MD_up_ref(md)) compat_error(BAD_DIGEST);
     return md;
 }
 
-int EVP_MD_up_ref(EVP_MD *md) { return md != NULL; }
-void EVP_MD_free(EVP_MD *md) { (void)md; }
-int EVP_MD_is_a(const EVP_MD *md, const char *name) { return md && digest_by_name(name) == md; }
+int EVP_MD_up_ref(EVP_MD *md) {
+    if (!md) return 0;
+    if (md->owner) atomic_fetch_add(&md->owner->refs, 1);
+    return 1;
+}
+
+void EVP_MD_free(EVP_MD *md) {
+    if (md) OSSL_LIB_CTX_free(md->owner);
+}
+
+int EVP_MD_is_a(const EVP_MD *md, const char *name) {
+    const EVP_MD *match = digest_by_name(NULL, name);
+    return md && match && md->type == match->type;
+}
+
 const char *EVP_MD_get0_name(const EVP_MD *md) { return md ? md->name : NULL; }
 int EVP_MD_get_type(const EVP_MD *md) { return md ? md->type : NID_undef; }
 int EVP_MD_xof(const EVP_MD *md) { return md && md->size == 0; }
@@ -179,6 +219,7 @@ EVP_MD_CTX *EVP_MD_CTX_new(void) {
 int EVP_MD_CTX_reset(EVP_MD_CTX *ctx) {
     if (!ctx) return 0;
     EVP_PKEY_CTX_free(ctx->pctx);
+    EVP_MD_free((EVP_MD *)ctx->md);
     compat_clear(ctx, sizeof(*ctx));
     return 1;
 }
@@ -196,13 +237,15 @@ int EVP_MD_CTX_get_size_ex(const EVP_MD_CTX *ctx) {
 }
 
 EVP_MD *EVP_MD_CTX_get1_md(EVP_MD_CTX *ctx) {
-    return ctx && ctx->md ? digest_by_name(ctx->md->name) : NULL;
+    EVP_MD *md = ctx ? (EVP_MD *)ctx->md : NULL;
+    return EVP_MD_up_ref(md) ? md : NULL;
 }
 
 int EVP_MD_CTX_copy_ex(EVP_MD_CTX *out, const EVP_MD_CTX *in) {
     // Signing contexts own a separate key context and cannot be copied by value.
     if (!out || !in || !in->md || in->pctx) return compat_error(BAD_DIGEST);
     if (out != in) {
+        EVP_MD_up_ref((EVP_MD *)in->md);
         EVP_MD_CTX_reset(out);
         *out = *in;
     }
@@ -221,7 +264,8 @@ EVP_MD_CTX *EVP_MD_CTX_dup(const EVP_MD_CTX *in) {
 }
 
 int EVP_DigestInit(EVP_MD_CTX *ctx, const EVP_MD *md) {
-    EVP_MD_CTX_reset(ctx);
+    if (!md) EVP_MD_CTX_reset(ctx);
+    else if (ctx) ctx->xoflen = SIZE_MAX;
     return EVP_DigestInit_ex(ctx, md, NULL);
 }
 
@@ -238,6 +282,7 @@ int EVP_DigestInit_ex(EVP_MD_CTX *ctx, const EVP_MD *md, ENGINE *engine) {
     if (!md) return compat_error(BAD_DIGEST);
     // Reinitializing the same XOF clears the sponge but preserves its configured length.
     size_t xoflen = ctx->md == md ? ctx->xoflen : SIZE_MAX;
+    EVP_MD_up_ref((EVP_MD *)md);
     EVP_MD_CTX_reset(ctx);
     ctx->md = md;
     if (EVP_MD_xof(md)) {
@@ -310,8 +355,12 @@ int EVP_DigestFinal_ex(EVP_MD_CTX *ctx, unsigned char *out, unsigned int *size) 
     int n = md->size;
     int ok = (int)md->hash((uintptr_t)ctx->work, n, (uintptr_t)ctx->tail,
                            ctx->used, ctx->total, (uintptr_t)out);
-    EVP_MD_CTX_reset(ctx);
-    ctx->md = md;
+    // Final_ex retains the method for a subsequent DigestInit_ex with NULL.
+    EVP_PKEY_CTX_free(ctx->pctx);
+    ctx->pctx = NULL;
+    compat_clear(ctx->work, sizeof(ctx->work));
+    compat_clear(ctx->tail, sizeof(ctx->tail));
+    ctx->used = ctx->total = 0;
     ctx->phase = FINALIZED;
     if (size) *size = ok ? (unsigned int)n : 0;
     return ok;

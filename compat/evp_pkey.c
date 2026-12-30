@@ -168,10 +168,19 @@ EVP_PKEY_CTX *EVP_PKEY_CTX_new_id(int id, ENGINE *engine) {
     return new_context(by_id(id), NULL);
 }
 
+static void assign_digest(const EVP_MD **slot, const EVP_MD *md) {
+    if (md == *slot) return;
+    EVP_MD_up_ref((EVP_MD *)md);
+    EVP_MD_free((EVP_MD *)*slot);
+    *slot = md;
+}
+
 void EVP_PKEY_CTX_free(EVP_PKEY_CTX *ctx) {
     if (!ctx) return;
     EVP_PKEY_free(ctx->peer);
     EVP_PKEY_free(ctx->key);
+    assign_digest(&ctx->rsa.digest, NULL);
+    assign_digest(&ctx->rsa.mgf, NULL);
     compat_clear(ctx, sizeof(*ctx));
     free(ctx);
 }
@@ -185,6 +194,8 @@ static int init(EVP_PKEY_CTX *ctx, enum operation op) {
     ctx->peer = NULL;
     ctx->ec_size = 0;
     ctx->operation = op;
+    assign_digest(&ctx->rsa.digest, NULL);
+    assign_digest(&ctx->rsa.mgf, NULL);
     ctx->rsa = (struct rsa_options){.padding = RSA_PKCS1_PADDING, .saltlen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX};
     return 1;
 }
@@ -229,7 +240,8 @@ static int rsa_operation(const EVP_PKEY_CTX *ctx) {
 }
 
 static int rsa_digest(const EVP_MD *md) {
-    return md == EVP_sha256() || md == EVP_sha384() || md == EVP_sha512();
+    int type = EVP_MD_get_type(md);
+    return type == NID_sha256 || type == NID_sha384 || type == NID_sha512;
 }
 
 int EVP_PKEY_CTX_set_rsa_keygen_bits(EVP_PKEY_CTX *ctx, int bits) {
@@ -240,7 +252,7 @@ int EVP_PKEY_CTX_set_rsa_keygen_bits(EVP_PKEY_CTX *ctx, int bits) {
 
 int EVP_PKEY_CTX_set_signature_md(EVP_PKEY_CTX *ctx, const EVP_MD *md) {
     if (!digest_operation(ctx) || !rsa_digest(md)) return compat_error(BAD_DIGEST);
-    ctx->rsa.digest = md;
+    assign_digest(&ctx->rsa.digest, md);
     return 1;
 }
 
@@ -280,7 +292,7 @@ int EVP_PKEY_CTX_get_rsa_pss_saltlen(EVP_PKEY_CTX *ctx, int *saltlen) {
 int EVP_PKEY_CTX_set_rsa_mgf1_md(EVP_PKEY_CTX *ctx, const EVP_MD *md) {
     if (!rsa_operation(ctx) || ctx->rsa.padding != RSA_PKCS1_PSS_PADDING || !rsa_digest(md))
         return compat_error(BAD_ARGUMENT);
-    ctx->rsa.mgf = md;
+    assign_digest(&ctx->rsa.mgf, md);
     return 1;
 }
 
@@ -348,6 +360,8 @@ static int rsa_signature_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
         } else return compat_error(BAD_ARGUMENT);
     }
     if (pss_setting && next.padding != RSA_PKCS1_PSS_PADDING) return compat_error(BAD_ARGUMENT);
+    assign_digest(&ctx->rsa.digest, next.digest);
+    assign_digest(&ctx->rsa.mgf, next.mgf);
     ctx->rsa = next;
     return 1;
 }
