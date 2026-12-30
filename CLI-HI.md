@@ -186,10 +186,10 @@ bhash-openssl dgst -sha256 -prverify rsa.pem -signature report.sig report.txt
 
 ### mac से HMAC बनाना
 
-एक फ़ाइल या मानक इनपुट के लिए HMAC निकालें। अंतिम तर्क `HMAC` रखें। `-digest` या `-macopt digest:नाम` से SHA1, SHA256, SHA384 या SHA512 चुनें। पाठ कुंजी के लिए `-macopt key:पाठ` और हेक्स कुंजी के लिए `-macopt hexkey:हेक्स` दें। हेक्स में हर बाइट के लिए दो अंक लिखें। बाइटों के बीच कोलन भी लगा सकते हैं।
+एक फ़ाइल या मानक इनपुट के लिए HMAC निकालें। अंतिम तर्क `HMAC` रखें। `-digest` या `-macopt digest:नाम` से SHA1, SHA256, SHA384 या SHA512 चुनें। पाठ कुंजी के लिए `-macopt key:पाठ` और हेक्स कुंजी के लिए `-macopt hexkey:हेक्स` दें। हेक्स में हर बाइट के लिए दो अंक लगातार लिखें।
 
 ```text
-bhash-openssl mac -digest SHA256 -macopt hexkey:00:01:02:ff -in report.txt HMAC
+bhash-openssl mac -digest SHA256 -macopt hexkey:000102ff -in report.txt HMAC
 bhash-openssl mac -macopt digest:SHA384 -macopt "key:test key" -binary -out report.tag HMAC < report.txt
 ```
 

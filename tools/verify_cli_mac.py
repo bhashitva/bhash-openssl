@@ -29,7 +29,7 @@ def compare(args, data=b""):
 
 
 def check_digest(digest, size, block):
-    args = ["-digest", digest, "-macopt", "hexkey:00:8a:FF:01"]
+    args = ["-digest", digest, "-macopt", "hexkey:008aFF01"]
     for length in (0, 1, block - 1, block, block + 1, 32767, 32768, 32769, len(large)):
         data = large[:length]
         raw = compare([*args, "-binary", "HMAC"], data)
@@ -73,8 +73,9 @@ def check_invalid():
                  [*valid, "-macopt", "hexkey:FF"], [*valid, "-in", "missing-input"], [*valid, "-in", "digest-large", "-in", "-"],
                  [*valid, "-binary", "-binary"], [*valid, "-unknown"], [*valid, "-macopt", "iv:123"],
                  ["-digest", "MD5", *key], ["-digest", "SHA-512x", *key], ["-digest", "SHA2-256x", *key],
-                 *([*digest, "-macopt", "hexkey:" + value] for value in ("", "0", "0g", "a:b", "aa::bb", "ab:"))):
+                 *([*digest, "-macopt", "hexkey:" + value] for value in ("", "0", "0g", "a:b", "aa::bb", "ab:", "00:8a:FF:01"))):
         mac(bhash, *args, "-out", "mac-rejected", "HMAC", reject=True)
+    mac(openssl, *digest, "-macopt", "hexkey:00:8a:FF:01", "HMAC", reject=True)
     for args in (valid, [*valid, "CMAC"], [*valid, "HMAC", "extra"], ["-digest", "HMAC"], ["-macopt", "HMAC"]):
         mac(bhash, *args, reject=True)
     if Path("mac-rejected").exists():

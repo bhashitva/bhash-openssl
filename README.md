@@ -252,10 +252,10 @@ Use `bhash-openssl mac` to calculate a tag for one file or a stream.
 The final argument is `HMAC`. Select `SHA1`, `SHA256`, `SHA384` or
 `SHA512` with `-digest` or `-macopt digest:name`. Supply exactly one
 `-macopt key:text` or `-macopt hexkey:hex`. Hex keys use two digits per
-byte and may include colons between bytes.
+byte with no separators.
 
 ```sh
-bhash-openssl mac -digest SHA256 -macopt hexkey:00:01:02:ff -in report.txt HMAC
+bhash-openssl mac -digest SHA256 -macopt hexkey:000102ff -in report.txt HMAC
 bhash-openssl mac -macopt digest:SHA384 -macopt 'key:test key' -binary -out report.tag HMAC < report.txt
 ```
 
