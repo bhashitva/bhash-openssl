@@ -456,6 +456,9 @@ try {
     'Windows CMS AES-256-GCM interoperated with OpenSSL both ways and rejected tampering'
 
     Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_pq.py'),$pki,$OpenSsl)
+    foreach ($secret in 'ML-KEM-512-PEM-bhash-openssl.sent','ML-KEM-512-PEM-openssl.received','ML-KEM-512-PEM-openssl.alias') {
+        Assert-Condition ((Get-Acl -LiteralPath $secret).AreAccessRulesProtected) "pkeyutl inherited directory ACL for $secret."
+    }
 
     foreach ($algorithm in 'RSA','EC','ED25519') {
         "Windows key CLI testing $algorithm"

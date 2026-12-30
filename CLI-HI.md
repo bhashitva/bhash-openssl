@@ -38,7 +38,7 @@ bhash-openssl rand -hex 16
 
 | काम | आदेश | अनुभाग |
 | --- | --- | --- |
-| यादृच्छिक बाइट और कुंजियाँ | `rand`, `genpkey`, `genrsa`, `pkey` | 2 |
+| यादृच्छिक बाइट और कुंजियाँ | `rand`, `genpkey`, `genrsa`, `pkey`, `pkeyutl` | 2 |
 | हैश, HMAC और हस्ताक्षर | `dgst` | 3 |
 | प्रमाणपत्र अनुरोध, जारी करना, निरीक्षण और जाँच | `req`, `x509`, `verify` | 4–5 |
 | निरस्तीकरण और जारी किए गए प्रमाणपत्रों का रिकॉर्ड | `crl`, `ca` | 6 |
@@ -48,6 +48,21 @@ bhash-openssl rand -hex 16
 | प्राप्तकर्ताओं के लिए कूटलेखन और हस्ताक्षर | `cms` | 10 |
 
 ## 2. यादृच्छिक बाइट और कुंजियाँ
+
+### pkeyutl
+
+`pkeyutl` में ML-KEM-512, ML-KEM-768 और ML-KEM-1024 का उपयोग कर सकते हैं। भेजने वाला प्राप्तकर्ता की सार्वजनिक कुंजी से एक साझा गुप्त मान और कूटपाठ बनाता है। प्राप्तकर्ता उसी कूटपाठ और अपनी निजी कुंजी से साझा गुप्त मान निकालता है।
+
+```text
+bhash-openssl genpkey -algorithm ML-KEM-768 -out recipient.pem
+bhash-openssl pkey -in recipient.pem -pubout -out recipient-public.pem
+bhash-openssl pkeyutl -encap -inkey recipient-public.pem -pubin -out ciphertext.bin -secret sender.bin
+bhash-openssl pkeyutl -decap -inkey recipient.pem -in ciphertext.bin -secret recipient.bin
+```
+
+कुंजी का PEM या DER प्रारूप अपने आप पहचाना जाता है। चाहें तो `-keyform PEM` या `-keyform DER` दें। `-encap` के साथ `-secret` अनिवार्य है और `-pubin` वैकल्पिक है। `-out` के बिना कूटपाठ मानक आउटपुट पर मिलता है। `-decap` के साथ `-in` के बिना कूटपाठ मानक इनपुट से पढ़ा जाता है। गुप्त मान को फ़ाइल में लिखने के लिए `-secret` या `-out` में से एक दें। दोनों छोड़ने पर यह मानक आउटपुट पर मिलता है।
+
+केवल कूटपाठ भेजें। 32 बाइट के साझा गुप्त मान की फ़ाइल को निजी रखें। गलत लंबाई का कूटपाठ अस्वीकार होता है। सही लंबाई के कूटपाठ में बदलाव होने पर अलग गुप्त मान मिल सकता है।
 
 ### rand
 
