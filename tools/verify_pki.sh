@@ -65,6 +65,7 @@ cli_ocsp=$PWD/tools/verify_cli_ocsp.py
 cli_pkcs8=$PWD/tools/verify_cli_pkcs8.py
 cli_mac=$PWD/tools/verify_cli_mac.py
 cli_kdf=$PWD/tools/verify_cli_kdf.py
+cli_list=$PWD/tools/verify_cli_list.py
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 (
@@ -214,6 +215,7 @@ trap 'rm -rf -- "$stage"' EXIT
     done
     python3 "$cli_mac" "$pki" "$reference"
     python3 "$cli_kdf" "$pki" "$reference"
+    python3 "$cli_list" "$pki" "$reference"
     for alg in RSA EC; do
         "$pki" dgst -sha256 -sign "native-$alg.pem" -out "native-$alg.sig" digest-large
         "$reference" dgst -sha256 -verify "public-$alg.pem" -signature "native-$alg.sig" digest-large

@@ -232,6 +232,22 @@ class EmitStatic {
             .append(windows ? WINDOWS : TARGET).append("\"\n");
         if (windows) output.append(declarations);
         else output.append("declare hidden i64 @bhash_linux_syscall(i64, i64, i64, i64, i64, i64, i64)\n");
+        // Embed the CLI inventory as read-only ASCII. Library-only builds
+        // have no catalog dependency and the executable needs no sidecar.
+        if (names.containsValue("पीकेसूचीपाठ")) {
+            String catalog = String.join("\n", Files.readAllLines(Path.of("src/pki_list.txt"))) + "\n";
+            if (!catalog.matches("[ -~\\n]+") || catalog.contains("\"") || catalog.contains("\\")) {
+                throw new IllegalArgumentException("Invalid CLI catalog text");
+            }
+            output.append("@bhash_cli_catalog = private constant [").append(catalog.length() + 1)
+                  .append(" x i8] c\"").append(catalog.replace("\n", "\\0A")).append("\\00\"\n");
+            primitives.put("पीकेसूचीपाठ", """
+                i64 () {
+                  %address = ptrtoint ptr @bhash_cli_catalog to i64
+                  ret i64 %address
+                }
+                """);
+        }
         var seen = new HashSet<Integer>();
         while (!queue.isEmpty()) {
             int id = queue.remove();

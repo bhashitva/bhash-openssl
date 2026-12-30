@@ -1,0 +1,52 @@
+@ca out> daysp CA< CAkey< revoke< dbs passins init- gencrl-
+@cms in< out> CAfile< recip< CRLfile< crl_check- crl_check_all- inkeys certfile< CApath< aes-256-gcm- encrypt- decrypt- binary- secretkeys secretkeyids informF outformF sign- verify- signer< content< nodetach- noverify- mds noattr- OCSPfile<
+@crl out> daysp CA< CAkey< revoke< sha256- passins
+@dgst help- list- c- r- out> keyformf hex- binary- signs verifys prverifys signature< hmacs macs macopts sha256- sha384- sha512- sha2-256- sha2-384- sha2-512- SHA256- SHA384- SHA512-
+@enc in< out> aes-256-cbc- salt- d- e- passs pbkdf2- iterp aes-256-gcm-
+@genpkey help- algorithms quiet- pkeyopts out> outformF text-
+@genrsa out>
+@kdf help- kdfopts digests keylens out> binary-
+@list help- 1- verbose- selects commands- standard-commands- all-algorithms- digest-commands- digest-algorithms- kdf-algorithms- mac-algorithms- cipher-commands- cipher-algorithms- key-managers- key-exchange-algorithms- kem-algorithms- signature-algorithms- tls-signature-algorithms- asymcipher-algorithms- public-key-algorithms- public-key-methods- tls-groups- all-tls-groups- tls1_2- tls1_3- providers- optionss
+@mac help- macopts digests in< out> binary-
+@ocsp help- CAfile< CApath< timeoutp reqins urls out> noverify- nonce- no_nonce- text- req_text- resp_text- respins cert< serials reqouts respouts issuer< sha1- sha256- dnss
+@pkcs12 in< out> CAfile< untrusted< nodes- passins passouts export- inkeys certfile< nokeys- nocerts- clcerts- cacerts- chain- CApath<
+@pkcs8 help- v2s v2prfs in< informF passins nocrypt- out> outformF topk8- passouts traditional- iterp saltlenp
+@pkey help- check- pubcheck- ins informf pubin- out> outformF traditional- pubout- noout- text- text_pub-
+@pkeyutl help- sign- verify- decap- encap- in< inkeys pubin- sigfile< keyformE out> secret> rawin- pkeyopts
+@rand help- out> base64- hex-
+@req out> keys daysp subjs extfile< new- nodes- sha256- x509- passins
+@s_client help- connects certs keys cert_chain< CAfile< CApath< servernames verify_hostnames verify_ips alpns ciphersuitess status- quiet- brief- showcerts- ign_eof- no_ign_eof- tls1_3- verify_return_error- noservername- dnss verifyp tls1_2- ciphers dtls1_2- mtup quic- groupss state-
+@s_server help- accepts certs keys cert_chain< CAfile< CApath< alpns ciphersuitess nacceptp Verifyp status_file< quiet- brief- ign_eof- no_ign_eof- tls1_3- www- rev- verifyp tls1_2- ciphers dtls1_2- mtup quic- groupss state-
+@verify in< CAfile< untrusted< CRLfile< crl_check- crl_check_all- verify_hostnames verify_ips CApath<
+@x509 help- in< out> informF outformF exts nameopts dateopts checkendp noout- text- subject- issuer- serial- dates- startdate- enddate- fingerprint- pubkey- subject_hash- issuer_hash- modulus- sha1- sha256- sha384- sha512- ocspid- hash- SHA1- SHA256- SHA384- SHA512- daysp CA< CAkeys extfile< req- CAcreateserial- dbs passins
+-digest-algorithms b SHA1 SHA256 SHA384 SHA512 SHA3-224 SHA3-256 SHA3-384 SHA3-512 SHAKE128 SHAKE256
+-cipher-algorithms b AES-128-CBC AES-192-CBC AES-256-CBC AES-128-GCM AES-192-GCM AES-256-GCM ChaCha20-Poly1305
+-kdf-algorithms k HKDF PBKDF2
+-mac-algorithms m HMAC
+-asymcipher-algorithms r RSA
+-key-exchange-algorithms e ECDH X25519
+-kem-algorithms c ML-KEM-512 ML-KEM-768 ML-KEM-1024
+-signature-algorithms s RSA ECDSA ED25519 ML-DSA-44 ML-DSA-65 ML-DSA-87 SLH-DSA-SHA2-128s SLH-DSA-SHA2-128f SLH-DSA-SHA2-192s SLH-DSA-SHA2-192f SLH-DSA-SHA2-256s SLH-DSA-SHA2-256f SLH-DSA-SHAKE-128s SLH-DSA-SHAKE-128f SLH-DSA-SHAKE-192s SLH-DSA-SHAKE-192f SLH-DSA-SHAKE-256s SLH-DSA-SHAKE-256f
+-key-managers n RSA EC ED25519 X25519 ML-KEM-512 ML-KEM-768 ML-KEM-1024 ML-DSA-44 ML-DSA-65 ML-DSA-87 SLH-DSA-SHA2-128s SLH-DSA-SHA2-128f SLH-DSA-SHA2-192s SLH-DSA-SHA2-192f SLH-DSA-SHA2-256s SLH-DSA-SHA2-256f SLH-DSA-SHAKE-128s SLH-DSA-SHAKE-128f SLH-DSA-SHAKE-192s SLH-DSA-SHAKE-192f SLH-DSA-SHAKE-256s SLH-DSA-SHAKE-256f
+-tls-signature-algorithms : rsa_pss_rsae_sha256 ecdsa_secp256r1_sha256 ecdsa_secp384r1_sha384 ed25519 mldsa44 mldsa65 mldsa87
+!h list [-1] [-verbose] [-select name] [-commands|-standard-commands] [-options command]
+!h   -all-algorithms -digest-algorithms -cipher-algorithms -kdf-algorithms -mac-algorithms
+!h   -public-key-algorithms -public-key-methods -key-managers -signature-algorithms
+!h   -key-exchange-algorithms -kem-algorithms -asymcipher-algorithms -providers
+!h   -tls-groups -all-tls-groups -tls1_2 -tls1_3 -tls-signature-algorithms
+!h   -digest-commands -cipher-commands
+!p Providers:
+!p   bhash
+!p     name: BhashOpenSSL (built-in)
+!p     status: active
+!v     implementation: built-in
+!b Provided:
+!k Provided KDFs and PDFs:
+!m Provided MACs:
+!s Provided Signatures:
+!e Provided Key Exchange:
+!c Provided Key encapsulation:
+!r Provided Asymmetric Encryption:
+!n Provided Key managers:
+!t X25519:secp256r1
+!a X25519:secp256r1:prime256v1:P-256

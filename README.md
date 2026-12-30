@@ -2320,6 +2320,36 @@ deadline expires first, `bhash_epoll_wait` reports
 deadline still caps an unfinished handshake. Use `bhash_epoll_tls_pending`
 to check when the loop has no remaining TLS watches. [OpenSSL TLS shutdown](https://docs.openssl.org/3.5/man3/SSL_shutdown/)
 
+## Command and algorithm discovery
+
+Use `bhash-openssl list -help` for the available queries. The catalog is
+embedded in the CLI and describes BhashOpenSSL's built-in capabilities.
+
+```sh
+bhash-openssl list -1 -commands
+bhash-openssl list -options kdf
+bhash-openssl list -digest-algorithms -select SHA256
+bhash-openssl list -mac-algorithms -kdf-algorithms
+bhash-openssl list -kem-algorithms -signature-algorithms
+bhash-openssl list -tls-groups -tls1_2
+bhash-openssl list -tls-groups -tls1_3
+```
+
+`-commands` and `-standard-commands` show the same names. Put `-1` first
+for one name per line. `-options` prints option names without the leading
+dash, followed by the argument type. A dash denotes a flag, `<` and `>`
+denote input and output files, and `s` denotes a string. The final
+`- -` row marks the end of the list.
+
+`-all-algorithms` covers digest, cipher, MAC, KDF and public-key families.
+Use `-select` for a case-insensitive match on a listed name. `-verbose`
+identifies the built-in implementation. Algorithm availability across the
+library and CLI varies by operation. For example, `dgst` supports SHA-256,
+SHA-384 and SHA-512, while the library also supports SHA-3 and SHAKE.
+`-digest-commands` and `-cipher-commands` are empty because the CLI uses
+`dgst` and `enc` for those operations. TLS group lists default to TLS 1.3.
+`-all-tls-groups` includes the TLS 1.2 P-256 aliases.
+
 ## TLS, DTLS and QUIC command line
 
 Use `bhash-openssl s_client -help` and `bhash-openssl s_server -help` for
