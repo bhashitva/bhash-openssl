@@ -2552,18 +2552,29 @@ For a modified ciphertext of the correct length, ML-KEM's implicit
 rejection produces a different secret. A successful exit alone cannot
 confirm that the two peers derived the same secret.
 
-## ML-DSA signing and verification
+## ML-DSA and SLH-DSA signing and verification
 
-Use `pkeyutl` with an ML-DSA-44, ML-DSA-65 or ML-DSA-87 key in PEM or
-DER. The same key format detection and `-keyform` options apply as for
-ML-KEM. For pure ML-DSA the input is the original message. You can
-omit `-rawin` and the command rejects `-digest`.
+Use `pkeyutl` with an ML-DSA-44, ML-DSA-65, ML-DSA-87 or SLH-DSA key
+in PEM or DER. All 12 SLH-DSA variants are available. Choose
+`SLH-DSA-SHA2-` or `SLH-DSA-SHAKE-` followed by `128s`, `128f`, `192s`,
+`192f`, `256s` or `256f`. The command detects the key format unless you
+specify `-keyform PEM` or `-keyform DER`. Both families sign the original
+message. You can omit `-rawin` and the command rejects `-digest`.
 
 ```sh
 bhash-openssl genpkey -algorithm ML-DSA-65 -out signer.pem
 bhash-openssl pkey -in signer.pem -pubout -out signer-public.pem
 bhash-openssl pkeyutl -sign -inkey signer.pem -in message.bin -out message.sig -pkeyopt context-string:example
 bhash-openssl pkeyutl -verify -pubin -inkey signer-public.pem -in message.bin -sigfile message.sig -pkeyopt context-string:example
+```
+
+The same workflow with SLH-DSA uses the variant from the key file.
+
+```sh
+bhash-openssl genpkey -algorithm SLH-DSA-SHAKE-256f -out slh-signer.pem
+bhash-openssl pkey -in slh-signer.pem -pubout -out slh-public.pem
+bhash-openssl pkeyutl -sign -inkey slh-signer.pem -in message.bin -out slh.sig
+bhash-openssl pkeyutl -verify -pubin -inkey slh-public.pem -in message.bin -sigfile slh.sig
 ```
 
 Omit `-in` to read the message from stdin. Signing writes a binary
