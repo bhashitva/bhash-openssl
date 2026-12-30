@@ -207,7 +207,7 @@ $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIP
     'BIO_ADDR_family','BIO_ADDR_rawaddress','BIO_ADDR_rawport','BIO_new_bio_dgram_pair',
     'BIO_new','BIO_s_mem','BIO_new_file','BIO_new_mem_buf','PEM_read_bio_PUBKEY','PEM_write_bio_PUBKEY',
     'PEM_read_bio_PUBKEY_ex','PEM_write_bio_PUBKEY_ex','PEM_read_bio_PrivateKey','PEM_read_bio_PrivateKey_ex',
-    'PEM_write_bio_PrivateKey','PEM_write_bio_PKCS8PrivateKey','i2d_PKCS8PrivateKey_bio','d2i_PKCS8PrivateKey_bio',
+    'PEM_write_bio_PrivateKey','PEM_write_bio_PrivateKey_ex','PEM_write_bio_PKCS8PrivateKey','i2d_PKCS8PrivateKey_bio','d2i_PKCS8PrivateKey_bio',
     'EVP_PKEY_get_id','BIO_read','BIO_write','BIO_ctrl_pending','BIO_test_flags','BIO_free')
 $evpDefinition = Join-Path $output 'evp-reference.def'
 @("LIBRARY $([IO.Path]::GetFileName($cryptoDll))",'EXPORTS') + $evpImports | Set-Content -Encoding ascii $evpDefinition

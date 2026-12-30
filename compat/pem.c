@@ -26,7 +26,8 @@ int compat_write_pem(BIO *bio, const char *label, const unsigned char *data, siz
     return ok ? 1 : compat_error(BAD_BIO);
 }
 
-static EVP_PKEY *read_key(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, void *userdata, int public_only) {
+static EVP_PKEY *read_key(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, void *userdata,
+                          OSSL_LIB_CTX *libctx, int public_only) {
     bhash_pem pem = compat_read_pem(bio);
     if (!pem) {
         compat_error(BAD_KEY);
@@ -46,7 +47,7 @@ static EVP_PKEY *read_key(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, v
                 key = NULL;
             }
         } else if (!public_only && !strcmp(label, "ENCRYPTED PRIVATE KEY")) {
-            key = compat_pkcs8_decrypt(data, length, callback, userdata);
+            key = compat_pkcs8_decrypt(data, length, callback, userdata, libctx);
         } else if (!public_only && (!strcmp(label, "PRIVATE KEY") || !strcmp(label, "EC PRIVATE KEY") ||
                                     !strcmp(label, "RSA PRIVATE KEY"))) {
             if (!strcmp(label, "PRIVATE KEY")) key = compat_25519_decode(data, length, 0);
@@ -55,22 +56,26 @@ static EVP_PKEY *read_key(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, v
     }
     compat_clear(data, length);
     bhash_pem_free(pem);
-    if (!key) compat_error(BAD_KEY);
-    else if (out) {
+    if (!key) {
+        compat_error(BAD_KEY);
+        return NULL;
+    }
+    compat_key_with_context(key, libctx);
+    if (out) {
         EVP_PKEY_free(*out);
         *out = key;
     }
     return key;
 }
 
-static int default_context(OSSL_LIB_CTX *libctx, const char *propq) {
-    return (!libctx && (!propq || !*propq)) || compat_error(BAD_ARGUMENT);
+static int valid_properties(const char *propq) {
+    return !propq || !*propq || compat_error(BAD_ARGUMENT);
 }
 
 EVP_PKEY *PEM_read_bio_PUBKEY_ex(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, void *userdata,
                                  OSSL_LIB_CTX *libctx, const char *propq) {
-    if (!default_context(libctx, propq)) return NULL;
-    return read_key(bio, out, callback, userdata, 1);
+    if (!valid_properties(propq)) return NULL;
+    return read_key(bio, out, callback, userdata, libctx, 1);
 }
 
 EVP_PKEY *PEM_read_bio_PUBKEY(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, void *userdata) {
@@ -79,8 +84,8 @@ EVP_PKEY *PEM_read_bio_PUBKEY(BIO *bio, EVP_PKEY **out, pem_password_cb *callbac
 
 EVP_PKEY *PEM_read_bio_PrivateKey_ex(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, void *userdata,
                                      OSSL_LIB_CTX *libctx, const char *propq) {
-    if (!default_context(libctx, propq)) return NULL;
-    return read_key(bio, out, callback, userdata, 0);
+    if (!valid_properties(propq)) return NULL;
+    return read_key(bio, out, callback, userdata, libctx, 0);
 }
 
 EVP_PKEY *PEM_read_bio_PrivateKey(BIO *bio, EVP_PKEY **out, pem_password_cb *callback, void *userdata) {
@@ -88,7 +93,9 @@ EVP_PKEY *PEM_read_bio_PrivateKey(BIO *bio, EVP_PKEY **out, pem_password_cb *cal
 }
 
 int PEM_write_bio_PUBKEY_ex(BIO *bio, const EVP_PKEY *key, OSSL_LIB_CTX *libctx, const char *propq) {
-    if (!default_context(libctx, propq)) return 0;
+    if (!valid_properties(propq)) return 0;
+    // SubjectPublicKeyInfo uses the built-in DER encoder in every context.
+    (void)libctx;
     unsigned char *der = NULL;
     int length = i2d_PUBKEY(key, &der);
     if (length <= 0) return 0;
@@ -104,8 +111,8 @@ int PEM_write_bio_PUBKEY(BIO *bio, const EVP_PKEY *key) {
 int PEM_write_bio_PrivateKey_ex(BIO *bio, const EVP_PKEY *key, const EVP_CIPHER *cipher,
                                 const unsigned char *password, int length, pem_password_cb *callback,
                                 void *userdata, OSSL_LIB_CTX *libctx, const char *propq) {
-    if (!default_context(libctx, propq)) return 0;
-    return PEM_write_bio_PKCS8PrivateKey(bio, key, cipher, (const char *)password, length, callback, userdata);
+    if (!valid_properties(propq)) return 0;
+    return compat_pkcs8_write(bio, key, cipher, (const char *)password, length, callback, userdata, libctx, 1);
 }
 
 int PEM_write_bio_PrivateKey(BIO *bio, const EVP_PKEY *key, const EVP_CIPHER *cipher,

@@ -634,12 +634,7 @@ static EVP_PKEY *raw_25519_ex(OSSL_LIB_CTX *libctx, const char *name, const char
         compat_error(BAD_ARGUMENT);
         return NULL;
     }
-    EVP_PKEY *key = raw_25519(v->id, data, length, private_key);
-    if (key) {
-        compat_libctx_up_ref(libctx);
-        key->owner = libctx;
-    }
-    return key;
+    return compat_key_with_context(raw_25519(v->id, data, length, private_key), libctx);
 }
 
 EVP_PKEY *EVP_PKEY_new_raw_private_key_ex(OSSL_LIB_CTX *libctx, const char *name, const char *propq,

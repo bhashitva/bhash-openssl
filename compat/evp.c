@@ -625,6 +625,14 @@ EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
     return key;
 }
 
+EVP_PKEY *compat_key_with_context(EVP_PKEY *key, OSSL_LIB_CTX *libctx) {
+    if (key) {
+        compat_libctx_up_ref(libctx);
+        key->owner = libctx;
+    }
+    return key;
+}
+
 int EVP_PKEY_up_ref(EVP_PKEY *key) {
     if (!key) return 0;
     atomic_fetch_add(&key->refs, 1);
