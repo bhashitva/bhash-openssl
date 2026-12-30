@@ -1,4 +1,4 @@
-"""Cross-check CSR proof of possession, mixed issuers, certificate chains, CRLs and PKCS#12 bundles."""
+"""Cross-check CSR proof of possession, mixed issuers, certificate chains, CRLs, PKCS#12 bundles and CMS."""
 
 import base64
 import subprocess
@@ -348,6 +348,98 @@ def check_pfx():
     run(openssl, "verify", "-CAfile", "issue-native-ed.pem", "-untrusted", "issue-pfx-ca.pem", cert)
 
 
+def check_cms():
+    message = "issue-cms.bin"
+    payload = b"CMS mixed signatures\x00\xff\r\n" + bytes(range(256)) * 4
+    Path(message).write_bytes(payload)
+    roots = "issue-cms-roots.pem"
+    Path(roots).write_bytes(b"".join(Path(f"issue-native-{name}.pem").read_bytes() for name in keys))
+    extensions = "issue-cms.ext"
+    Path(extensions).write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                                "extendedKeyUsage=emailProtection\nsubjectKeyIdentifier=hash\n"
+                                "authorityKeyIdentifier=keyid\n", encoding="ascii")
+    signers = {}
+    for serial, (name, issuer) in enumerate(zip(keys, ("p256", "p384", "rsa", "p384")), 101):
+        cert = f"issue-cms-{name}.pem"
+        ca = "issue-middle.pem" if name == "p256" else f"issue-native-{issuer}.pem"
+        run(openssl, "x509", "-req", "-in", f"issue-peer-{name}.csr", "-CA", ca, "-CAkey", keys[issuer], *digest(issuer),
+            "-set_serial", str(serial), "-days", "1", "-extfile", extensions, "-out", cert)
+        signers[name] = ["-signer", cert, "-inkey", keys[name]]
+
+    def exchange(producer, label, names, form, *options):
+        consumer = openssl if producer == bhash else bhash
+        path = f"issue-cms-{label}.{form.lower()}"
+        pairs = [arg for name in names for arg in signers[name]]
+        run(producer, "cms", "-sign", "-binary", "-in", message, *pairs, "-certfile", "issue-middle.pem",
+            "-outform", form, "-out", path, *options)
+        verify_args = ["cms", "-verify", "-binary", "-inform", form, "-in", path, "-CAfile", roots]
+        if "-nodetach" not in options and form != "SMIME":
+            verify_args.extend(["-content", message])
+        output = path + ".verified"
+        run(consumer, *verify_args, "-out", output)
+        if Path(output).read_bytes() != payload:
+            raise RuntimeError(f"Wrong CMS payload in {path}")
+        return path
+
+    for name, md in (("p256", "sha256"), ("p384", "sha384"), ("ed", "sha512")):
+        exchange(bhash, name + "-native", [name], "DER")
+        exchange(openssl, name + "-peer", [name], "DER", "-md", md, "-nodetach")
+        print(f"CMS interoperability passed for {name}", flush=True)
+
+    names = ("ed", "p384", "rsa", "p256")
+    mixed = exchange(bhash, "mixed", names, "DER")
+    exchange(bhash, "mixed", names, "PEM", "-nodetach")
+    smime = exchange(bhash, "mixed", names, "SMIME")
+    if b'micalg="sha-256,sha-384,sha-512"' not in Path(smime).read_bytes():
+        raise RuntimeError("Missing CMS digest in the S/MIME header")
+    exchange(openssl, "peer-mixed", names, "DER", "-md", "sha512")
+    exchange(openssl, "peer-mixed", names, "SMIME", "-md", "sha512", "-nodetach")
+    exchange(openssl, "peer-curves", ("p384", "p256"), "PEM", "-md", "sha256", "-noattr")
+    exchange(bhash, "native-curves", ("p384", "p256"), "DER", "-md", "sha384", "-noattr")
+    exchange(bhash, "native-all", names, "DER", "-md", "sha512", "-nodetach")
+
+    raw = "issue-cms-raw.der"
+    run(bhash, "cms", "-sign", "-binary", "-noattr", "-in", message, *signers["ed"], "-out", raw)
+    if run(bhash, "cms", "-verify", "-in", raw, "-content", message, "-CAfile", roots) != payload:
+        raise RuntimeError("Ed25519 direct-content signature failed")
+
+    # The default mixed SignedData contains three distinct digest identifiers.
+    der = Path(mixed).read_bytes()
+    sha2 = bytes.fromhex("06096086480165030402")
+    for number in (1, 2, 3):
+        if der.count(sha2 + bytes([number])) < 2:
+            raise RuntimeError("Missing CMS digest declaration or signer digest")
+    invalid = "issue-cms-rejected.bin"
+    verify_args = ["cms", "-verify", "-binary", "-inform", "DER", "-content", message, "-out", invalid]
+    for label, damaged in (("signature", der[:-1] + bytes([der[-1] ^ 1])),
+                           ("digest", der.replace(sha2 + b"\x03", sha2 + b"\x02", 1))):
+        path = f"issue-cms-bad-{label}.der"
+        Path(path).write_bytes(damaged)
+        run(bhash, *verify_args, "-noverify", "-in", path, reject=True)
+    run(bhash, *verify_args, "-in", mixed, "-CAfile", "issue-native-ed.pem", reject=True)
+    if run(bhash, "cms", "-verify", "-in", mixed, "-content", message, "-noverify") != payload:
+        raise RuntimeError("Mixed CMS signature verification without trust failed")
+    run(bhash, "cms", "-sign", "-in", message, "-out", invalid, *signers["ed"], "-md", "sha256", reject=True)
+    run(bhash, "cms", "-sign", "-in", message, "-out", invalid, *signers["p384"][:2],
+        "-inkey", keys["p256"], reject=True)
+    run(bhash, "cms", "-sign", "-in", message, "-out", invalid, *signers["p256"], *signers["p256"], reject=True)
+
+    lists = "issue-cms-crls.pem"
+    clean = b"".join(Path(f"issue-{name}-clean.crl").read_bytes() for name in keys)
+    clean += Path("middle.crl").read_bytes()
+    Path(lists).write_bytes(clean)
+    crl_args = ["cms", "-verify", "-binary", "-in", mixed, "-content", message,
+                "-CAfile", roots, "-CRLfile", lists, "-crl_check_all"]
+    if run(bhash, *crl_args) != payload:
+        raise RuntimeError("CMS CRL verification changed the signed content")
+    run(bhash, "crl", "-CA", "issue-native-p384.pem", "-CAkey", keys["p384"], "-revoke",
+        "issue-cms-ed.pem", "-out", "issue-cms-revoked.crl")
+    Path(lists).write_bytes(clean + Path("issue-cms-revoked.crl").read_bytes())
+    run(bhash, *crl_args, "-out", invalid, reject=True)
+    if Path(invalid).exists():
+        raise RuntimeError("Failed CMS operation published output")
+
+
 prepare()
 check_matrix()
 check_chain()
@@ -357,3 +449,5 @@ check_crls()
 print("Mixed-key ca and crl interoperability passed with OpenSSL", flush=True)
 check_pfx()
 print("Mixed-key PKCS#12 interoperability passed with OpenSSL", flush=True)
+check_cms()
+print("Mixed-key CMS interoperability passed with OpenSSL", flush=True)

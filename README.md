@@ -3141,8 +3141,8 @@ CMS encoding.
 
 ## CMS signing and verification
 
-`cms -sign` and `cms -verify` support RSA-2048 with SHA-256 and PKCS#1 v1.5
-signatures. The signer uses a PEM certificate and its matching unencrypted PEM
+A single CMS message can mix RSA-2048 (PKCS#1 v1.5), ECDSA P-256, ECDSA
+P-384 and Ed25519 signers. Each signer uses a PEM certificate and its matching unencrypted PEM
 private key. Use `-CAfile` to select a trust bundle for verification. The CLI
 uses the system trust store by default and releases content only after verification.
 
@@ -3169,8 +3169,16 @@ content in its first part. Use `-nodetach` to embed the content in SignedData.
 For byte-for-byte exchange, use `-binary` with OpenSSL as well.
 [OpenSSL CMS documentation](https://docs.openssl.org/3.5/man1/openssl-cms/)
 
-The profile supports up to 16 signers and 8 MiB of signed content. It accepts
-OpenSSL's SHA-256 signed attributes and signatures made with `-noattr`.
+The profile supports up to 16 signers and 8 MiB of signed content. By default
+each signer selects its own digest. RSA and P-256 use SHA-256, P-384 uses
+SHA-384, and Ed25519 uses SHA-512 for the CMS message digest. Ed25519 signs
+the DER-encoded attributes directly. With `-noattr`, it signs the content.
+
+Use `-md sha256`, `-md sha384` or `-md sha512` to select a common digest for
+all signers. If any signer uses Ed25519, choose `-md sha512` when signing
+with OpenSSL 3.5. For OpenSSL interoperability, keep signed attributes
+enabled for Ed25519. RSA and ECDSA also interoperate with `-noattr`.
+
 Verification checks every signature and every signer's certificate chain.
 Use `-noverify` to check all signatures without checking certificate trust.
 
