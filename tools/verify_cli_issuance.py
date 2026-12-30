@@ -1,4 +1,4 @@
-"""Cross-check CSR proof of possession, mixed issuers, certificate chains and CRLs."""
+"""Cross-check CSR proof of possession, mixed issuers, certificate chains, CRLs and PKCS#12 bundles."""
 
 import base64
 import subprocess
@@ -246,6 +246,108 @@ def check_crls():
         check_revocation(root, bundle, cert, revoked=revoked, middle=middle)
 
 
+def check_pfx_key(path, name):
+    expected = run(openssl, "pkey", "-in", keys[name], "-pubout", "-outform", "DER")
+    actual = run(openssl, "pkey", "-in", path, "-pubout", "-outform", "DER")
+    if actual != expected:
+        raise RuntimeError(f"{path} contains a different private key")
+    run(openssl, "pkey", "-in", path, "-check", "-noout")
+
+
+def check_pfx():
+    password = "file:issue-pfx-password"
+    Path("issue-pfx-password").write_bytes(b"mixed-pfx-test\n")
+    Path("issue-pfx-wrong").write_bytes(b"wrong-password\n")
+    invalid = "issue-pfx-rejected.pem"
+    for name, issuer in (("p256", "ed"), ("p384", "p256"), ("ed", "p384")):
+        root = f"issue-native-{issuer}.pem"
+        cert = f"issue-{issuer}-{name}-native.crt"
+        key = keys[name]
+        if name != "ed":
+            key = f"issue-sec1-{name}.pem"
+        for producer, consumer, prefix in ((bhash, openssl, "native"), (openssl, bhash, "peer")):
+            base = f"issue-pfx-{name}-{prefix}"
+            for identity in (False, True):
+                stem = base + ("-identity" if identity else "-key")
+                archive = stem + ".p12"
+                args = ["-export", "-inkey", key, "-passout", password, "-out", archive]
+                if identity:
+                    args.extend(["-in", cert, "-certfile", root])
+                elif producer == openssl:
+                    args.extend(["-nocerts", "-in", key])
+                run(producer, "pkcs12", *args)
+                if producer == bhash and sys.platform != "win32" and Path(archive).stat().st_mode & 0o077:
+                    raise RuntimeError(f"Exposed permissions on {archive}")
+                extract = ["pkcs12", "-in", archive, "-passin", password]
+                recovered = stem + ".pem"
+                run(consumer, *extract, "-nocerts", "-noenc", "-out", recovered)
+                check_pfx_key(recovered, name)
+                if consumer == bhash:
+                    if not Path(recovered).read_bytes().startswith(b"-----BEGIN PRIVATE KEY-----"):
+                        raise RuntimeError(f"Expected PKCS#8 output for {name}")
+                    if sys.platform != "win32" and Path(recovered).stat().st_mode & 0o077:
+                        raise RuntimeError(f"Exposed permissions on {recovered}")
+                    run(bhash, *extract, "-nocerts", "-out", invalid, reject=True)
+                    run(bhash, "pkcs12", "-in", archive, "-passin", "file:issue-pfx-wrong",
+                        "-noenc", "-out", invalid, reject=True)
+                if identity:
+                    combined = stem + "-combined.pem"
+                    run(consumer, *extract, "-noenc", "-out", combined)
+                    check_pfx_key(combined, name)
+                    for option, expected in (("-clcerts", cert), ("-cacerts", root)):
+                        output = stem + option + ".pem"
+                        run(consumer, *extract, "-nokeys", option, "-out", output)
+                        if run(openssl, "x509", "-in", output, "-outform", "DER") != run(
+                                openssl, "x509", "-in", expected, "-outform", "DER"):
+                            raise RuntimeError(f"Wrong {option} certificate in {archive}")
+
+        peer = f"issue-pfx-{name}-peer-identity.p12"
+        csr = f"issue-pfx-{name}.csr"
+        run(bhash, "req", "-new", "-key", peer, "-passin", password, "-out", csr)
+        check_identity(csr, name, name, request=True)
+        ca = f"issue-native-{name}.pem"
+        signing = ["-CA", ca, "-CAkey", peer, "-passin", password]
+        issued = f"issue-pfx-{name}.crt"
+        run(bhash, "x509", "-req", "-in", csr, *signing, "-out", issued)
+        verify(issued, ca, identity=False)
+        run(bhash, "crl", *signing, "-revoke", issued, "-out", f"issue-pfx-{name}.crl")
+        check_revocation(ca, f"issue-pfx-{name}.crl", issued, revoked=True)
+        run(bhash, "ca", "-gencrl", "-db", f"issue-{name}-db", *signing, "-out", f"issue-pfx-{name}-db.crl")
+        check_crl_signature(ca, f"issue-pfx-{name}-db.crl", name)
+
+        other = f"issue-pfx-{name}-other.pem"
+        algorithm = ["-algorithm", "ED25519"]
+        if name != "ed":
+            curve = "prime256v1" if name == "p256" else "secp384r1"
+            algorithm = ["-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:" + curve]
+        run(openssl, "genpkey", *algorithm, "-out", other)
+        run(bhash, "pkcs12", "-export", "-inkey", other, "-in", cert, "-passout", password,
+            "-out", invalid, reject=True)
+        run(bhash, "pkcs12", "-export", "-inkey", key, "-in", root, "-passout", password,
+            "-out", invalid, reject=True)
+        run(bhash, "pkcs12", "-export", "-inkey", key, "-in", cert, "-certfile", ca,
+            "-passout", password, "-out", invalid, reject=True)
+        damaged = bytearray(Path(peer).read_bytes())
+        damaged[-1] ^= 1
+        bad = f"issue-pfx-{name}-bad.p12"
+        Path(bad).write_bytes(damaged)
+        run(bhash, "pkcs12", "-in", bad, "-passin", password, "-noenc", "-out", invalid, reject=True)
+        if Path(invalid).exists():
+            raise RuntimeError("Published a rejected PKCS#12 output")
+        print(f"PKCS#12 interoperability passed for {name}", flush=True)
+
+    # Build a path through the P-384 intermediate to the Ed25519 root.
+    cert = "issue-pfx-chain.pem"
+    run(bhash, "x509", "-req", "-in", "issue-native-p256.csr", "-CA", "issue-middle.pem",
+        "-CAkey", keys["p384"], "-out", cert)
+    run(bhash, "pkcs12", "-export", "-chain", "-in", cert, "-inkey", keys["p256"],
+        "-untrusted", "issue-middle.pem", "-CAfile", "issue-native-ed.pem",
+        "-passout", password, "-out", "issue-pfx-chain.p12")
+    run(openssl, "pkcs12", "-in", "issue-pfx-chain.p12", "-passin", password,
+        "-nokeys", "-cacerts", "-out", "issue-pfx-ca.pem")
+    run(openssl, "verify", "-CAfile", "issue-native-ed.pem", "-untrusted", "issue-pfx-ca.pem", cert)
+
+
 prepare()
 check_matrix()
 check_chain()
@@ -253,3 +355,5 @@ check_failures()
 print("Mixed-key req and x509 issuance interoperability passed with OpenSSL", flush=True)
 check_crls()
 print("Mixed-key ca and crl interoperability passed with OpenSSL", flush=True)
+check_pfx()
+print("Mixed-key PKCS#12 interoperability passed with OpenSSL", flush=True)
