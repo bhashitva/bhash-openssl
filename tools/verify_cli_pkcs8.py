@@ -23,6 +23,10 @@ def convert(tool, *args, data=None, reject=False):
 
 
 def compare(actual, expected, description):
+    # Windows OpenSSL emits CRLF in text mode. DER must remain byte-exact.
+    if actual.startswith(b"-----BEGIN ") and expected.startswith(b"-----BEGIN "):
+        actual = actual.replace(b"\r\n", b"\n")
+        expected = expected.replace(b"\r\n", b"\n")
     if actual != expected:
         raise RuntimeError(f"PKCS#8 conversion mismatch for {description}")
 
@@ -98,6 +102,9 @@ def check_failures():
     saved = Path("pkcs8-saved.pem")
     convert(bhash, *source, "-passout", password, "-out", str(saved))
     first = saved.read_bytes()
+    Path("pkcs8-crlf.txt").write_bytes(b"test password for PKCS8\r\n")
+    compare(convert(bhash, "-in", str(saved), "-passin", "file:pkcs8-crlf.txt"),
+            Path(key).read_bytes(), "CRLF password")
     if os.name == "posix" and saved.stat().st_mode & 0o077:
         raise RuntimeError("Private file is accessible to other users")
     convert(bhash, *source, "-passout", password, "-out", str(saved), reject=True)
@@ -106,7 +113,7 @@ def check_failures():
         raise RuntimeError("Repeated encryption produced identical ciphertext")
 
 
-Path("pkcs8-pass.txt").write_bytes(b"test password for PKCS8\r\n")
+Path("pkcs8-pass.txt").write_bytes(b"test password for PKCS8\n")
 Path("pkcs8-other.txt").write_bytes(b"another test password\n")
 if b"-topk8" not in convert(bhash, "-help"):
     raise RuntimeError("Missing pkcs8 help")
