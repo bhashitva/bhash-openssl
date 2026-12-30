@@ -157,6 +157,14 @@ or `NULL` for the default. Keep the library context alive until you finish using
 its keys and operations. A key operation can use a different context from the one
 that generated the key.
 
+`EVP_SIGNATURE_fetch(libctx, name, NULL)` accepts an explicit or default context
+for Ed25519, all three ML-DSA variants and all twelve SLH-DSA variants. The
+property query can be `NULL` or an empty string. Use `EVP_SIGNATURE_get0_name`
+and `EVP_SIGNATURE_is_a` to inspect the method. A successful
+`EVP_PKEY_sign_message_init` or `EVP_PKEY_verify_message_init` retains the
+method, so you can call `EVP_SIGNATURE_free` before processing the message.
+Use `EVP_SIGNATURE_up_ref` when another caller needs its own reference.
+
 ### SHA-3 digests
 
 Include `<openssl/evp.h>`. Use `EVP_sha3_224()`, `EVP_sha3_256()`, `EVP_sha3_384()`
