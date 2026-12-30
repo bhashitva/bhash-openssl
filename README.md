@@ -246,27 +246,7 @@ The RSA DER helpers `i2d_PrivateKey` and `d2i_AutoPrivateKey` handle PKCS#1 priv
 keys. The decoder also accepts unencrypted PKCS#8. Include `<openssl/x509.h>` for
 `i2d_PUBKEY` and `d2i_PUBKEY` to exchange SubjectPublicKeyInfo public keys.
 
-### HMAC with the mac command
-
-Use `bhash-openssl mac` to calculate a tag for one file or a stream.
-The final argument is `HMAC`. Select `SHA1`, `SHA256`, `SHA384` or
-`SHA512` with `-digest` or `-macopt digest:name`. Supply exactly one
-`-macopt key:text` or `-macopt hexkey:hex`. Hex keys use two digits per
-byte with no separators.
-
-```sh
-bhash-openssl mac -digest SHA256 -macopt hexkey:000102ff -in report.txt HMAC
-bhash-openssl mac -macopt digest:SHA384 -macopt 'key:test key' -binary -out report.tag HMAC < report.txt
-```
-
-Omit `-in` or use `-in -` to read stdin. By default, stdout receives
-uppercase hex followed by a newline. With `-out file`, the hex file
-has no trailing newline. Use `-binary` for raw bytes. The command
-preserves existing files and exits with status 1 on invalid options
-or I/O errors. Use public test keys in examples because command-line
-arguments can be visible in shell history and process listings.
-
-## Random bytes
+### Random bytes
 
 Include `<openssl/rand.h>` and call `RAND_bytes(buf, num)` for public values
 or `RAND_priv_bytes(buf, num)` for secrets. Both request fresh bytes from
@@ -2683,6 +2663,60 @@ Verification returns zero on success and a nonzero status on failure.
 Use `-out` with a new filename. The command writes the result only
 after all inputs have been read successfully. Run `dgst -help` for
 the supported options.
+
+## HMAC with the mac command
+
+Use `bhash-openssl mac` to calculate a tag for one file or a stream.
+The final argument is `HMAC`. Select `SHA1`, `SHA256`, `SHA384` or
+`SHA512` with `-digest` or `-macopt digest:name`. Supply exactly one
+`-macopt key:text` or `-macopt hexkey:hex`. Hex keys use two digits per
+byte with no separators.
+
+```sh
+bhash-openssl mac -digest SHA256 -macopt hexkey:000102ff -in report.txt HMAC
+bhash-openssl mac -macopt digest:SHA384 -macopt 'key:test key' -binary -out report.tag HMAC < report.txt
+```
+
+Omit `-in` or use `-in -` to read stdin. By default, stdout receives
+uppercase hex followed by a newline. With `-out file`, the hex file
+has no trailing newline. Use `-binary` for raw bytes. The command
+preserves existing files and exits with status 1 on invalid options
+or I/O errors. Use public test keys in examples because command-line
+arguments can be visible in shell history and process listings.
+
+## Key derivation with the kdf command
+
+Use `-keylen` for the number of output bytes and put `HKDF` or `PBKDF2`
+last. The digest can be SHA1, SHA256, SHA384 or SHA512. Use `-digest`
+or `-kdfopt digest:name`. These examples use public test inputs.
+
+```sh
+bhash-openssl kdf -keylen 42 -digest SHA256 -kdfopt hexkey:000102ff \
+    -kdfopt salt:test-salt -kdfopt info:label HKDF
+bhash-openssl kdf -keylen 32 -binary -out derived.bin -kdfopt digest:SHA256 \
+    -kdfopt pass:test-password -kdfopt hexsalt:000102030405060708090a0b0c0d0e0f \
+    -kdfopt iter:100000 -kdfopt pkcs5:0 PBKDF2
+```
+
+HKDF requires a digest and `key` or `hexkey`. Salt is optional.
+Repeated `info` and `hexinfo` values are concatenated in order.
+The default mode is `EXTRACT_AND_EXPAND`. Use `-kdfopt mode:EXTRACT_ONLY`
+to return the pseudorandom key, with `-keylen` equal to the digest
+size. Use `-kdfopt mode:EXPAND_ONLY` with that key as input to expand
+up to 255 digest blocks.
+
+PBKDF2 requires `pass` or `hexpass` and `salt` or `hexsalt`. It defaults
+to SHA1 and 2,048 iterations. Specify `-kdfopt iter:count` to change the
+count. With `-kdfopt pkcs5:0`, the minimums are 1,000 iterations, 16 salt
+bytes and 14 output bytes. The CLI limits the product of the iteration
+count and the number of output blocks to 1,000,000.
+
+Keys, passwords, salts and output are limited to 16 KiB each. The
+combined HKDF info limit is 32 KiB. Hex inputs use contiguous byte
+pairs. Output defaults to uppercase colon-separated hex followed by
+two newlines. Use `-binary` for raw bytes. `-out` creates a new private
+file and preserves existing files. Command-line secrets can appear in
+shell history and process listings.
 
 ## Random bytes
 
