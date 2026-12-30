@@ -68,11 +68,17 @@ static EVP_KDF *const kdfs[] = {&hkdf, &pbkdf2};
 // operation keeps its context alive until the last reference is released.
 struct ossl_lib_ctx_st {
     atomic_uint refs;
+    struct compat_property *properties;
     EVP_MD digests[sizeof(digests) / sizeof(digests[0])];
     EVP_CIPHER ciphers[sizeof(ciphers) / sizeof(ciphers[0])];
     EVP_MAC hmac;
     EVP_KDF kdfs[sizeof(kdfs) / sizeof(kdfs[0])];
 };
+
+struct compat_property **compat_default_properties(OSSL_LIB_CTX *ctx) {
+    static struct compat_property *defaults;
+    return ctx ? &ctx->properties : &defaults;
+}
 
 OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
     OSSL_LIB_CTX *ctx = malloc(sizeof(*ctx));
@@ -81,6 +87,7 @@ OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
         return NULL;
     }
     atomic_init(&ctx->refs, 1);
+    ctx->properties = NULL;
     for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i) {
         ctx->digests[i] = *digests[i];
         ctx->digests[i].owner = ctx;
@@ -99,7 +106,10 @@ OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
 }
 
 void OSSL_LIB_CTX_free(OSSL_LIB_CTX *ctx) {
-    if (ctx && atomic_fetch_sub(&ctx->refs, 1) == 1) free(ctx);
+    if (ctx && atomic_fetch_sub(&ctx->refs, 1) == 1) {
+        EVP_set_default_properties(ctx, NULL);
+        free(ctx);
+    }
 }
 
 EVP_MD *compat_digest_in_context(OSSL_LIB_CTX *ctx, const char *name) {
@@ -130,7 +140,7 @@ const EVP_MD *EVP_shake128(void) { return &shake128; }
 const EVP_MD *EVP_shake256(void) { return &shake256; }
 
 EVP_MD *EVP_MD_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *properties) {
-    EVP_MD *md = (!properties || !*properties) ? compat_digest_in_context(libctx, name) : NULL;
+    EVP_MD *md = compat_properties_match(libctx, properties) ? compat_digest_in_context(libctx, name) : NULL;
     if (!EVP_MD_up_ref(md)) compat_error(BAD_DIGEST);
     return md;
 }
@@ -140,7 +150,7 @@ int EVP_CIPHER_is_a(const EVP_CIPHER *cipher, const char *name) {
 }
 
 EVP_CIPHER *EVP_CIPHER_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
-    if (!properties || !*properties) {
+    if (compat_properties_match(libctx, properties)) {
         for (size_t i = 0; i < sizeof(ciphers) / sizeof(ciphers[0]); ++i) {
             EVP_CIPHER *cipher = libctx ? &libctx->ciphers[i] : ciphers[i];
             if (EVP_CIPHER_is_a(cipher, algorithm)) {
@@ -155,7 +165,7 @@ EVP_CIPHER *EVP_CIPHER_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const 
 
 EVP_MAC *EVP_MAC_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
     EVP_MAC *mac = libctx ? &libctx->hmac : &hmac;
-    if ((!properties || !*properties) && EVP_MAC_is_a(mac, algorithm)) {
+    if (compat_properties_match(libctx, properties) && EVP_MAC_is_a(mac, algorithm)) {
         EVP_MAC_up_ref(mac);
         return mac;
     }
@@ -164,7 +174,7 @@ EVP_MAC *EVP_MAC_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *
 }
 
 EVP_KDF *EVP_KDF_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
-    if (!properties || !*properties) {
+    if (compat_properties_match(libctx, properties)) {
         for (size_t i = 0; i < sizeof(kdfs) / sizeof(kdfs[0]); ++i) {
             EVP_KDF *kdf = libctx ? &libctx->kdfs[i] : kdfs[i];
             if (EVP_KDF_is_a(kdf, algorithm)) {

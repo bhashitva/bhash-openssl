@@ -128,6 +128,9 @@ struct evp_kdf_st {
 
 int compat_same_name(const char *a, const char *b);
 int compat_libctx_up_ref(OSSL_LIB_CTX *ctx);
+struct compat_property **compat_default_properties(OSSL_LIB_CTX *ctx);
+int compat_properties_match(OSSL_LIB_CTX *libctx, const char *query);
+char *compat_property_param(const OSSL_PARAM *param);
 EVP_MD *compat_digest_in_context(OSSL_LIB_CTX *ctx, const char *name);
 const EVP_MD *compat_digest_by_name(const char *name);
 int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char *key, size_t keylen);

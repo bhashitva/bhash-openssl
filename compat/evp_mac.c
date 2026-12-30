@@ -60,6 +60,7 @@ static const OSSL_PARAM gettable[] = {
 };
 static const OSSL_PARAM settable[] = {
     OSSL_PARAM_utf8_string(OSSL_MAC_PARAM_DIGEST, NULL, 0),
+    OSSL_PARAM_utf8_string(OSSL_MAC_PARAM_PROPERTIES, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_MAC_PARAM_KEY, NULL, 0),
     OSSL_PARAM_END
 };
@@ -134,6 +135,8 @@ int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char 
 static int configure(EVP_MAC_CTX *ctx, const unsigned char *key, size_t keylen, const OSSL_PARAM params[]) {
     if (!ctx || (!key && keylen)) return compat_error(BAD_MAC);
     const EVP_MD *md = ctx->digest;
+    const OSSL_PARAM *properties = NULL;
+    int digest_requested = 0;
     for (const OSSL_PARAM *p = params; p && p->key; ++p) {
         if (!strcmp(p->key, OSSL_MAC_PARAM_DIGEST)) {
             char name[32];
@@ -142,6 +145,7 @@ static int configure(EVP_MAC_CTX *ctx, const unsigned char *key, size_t keylen, 
             if (length >= sizeof(name)) return compat_error(BAD_MAC);
             memcpy(name, p->data, length);
             name[length] = 0;
+            digest_requested = 1;
             md = compat_digest_by_name(name);
             if (!md || EVP_MD_xof(md)) return compat_error(BAD_MAC);
         } else if (!strcmp(p->key, OSSL_MAC_PARAM_KEY)) {
@@ -151,9 +155,14 @@ static int configure(EVP_MAC_CTX *ctx, const unsigned char *key, size_t keylen, 
                 keylen = p->data_size;
             }
         } else if (!strcmp(p->key, OSSL_MAC_PARAM_PROPERTIES)) {
-            if (p->data_type != OSSL_PARAM_UTF8_STRING || !p->data || *(const char *)p->data)
-                return compat_error(BAD_MAC);
+            properties = p;
         } else return compat_error(BAD_MAC);
+    }
+    if (properties || digest_requested) {
+        char *query = properties ? compat_property_param(properties) : NULL;
+        int ok = (!properties || query) && compat_properties_match(ctx->mac->owner, query);
+        free(query);
+        if (!ok) return compat_error(BAD_MAC);
     }
     if (key) return compat_hmac_set_key(ctx, md, key, keylen);
     if (ctx->digest != md) {
@@ -207,8 +216,12 @@ unsigned char *EVP_Q_mac(OSSL_LIB_CTX *libctx, const char *name, const char *pro
     EVP_MAC_CTX *ctx = EVP_MAC_CTX_new(mac);
     EVP_MAC_free(mac);
     if (!ctx) return NULL;
-    if (subalg) ctx->digest = compat_digest_by_name(subalg);
-    int ok = (!subalg || ctx->digest) && EVP_MAC_init(ctx, key, keylen, params) && EVP_MAC_update(ctx, data, datalen);
+    OSSL_PARAM digest[] = {
+        OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, (char *)subalg, 0),
+        OSSL_PARAM_construct_end()
+    };
+    int ok = (!subalg || EVP_MAC_CTX_set_params(ctx, digest)) &&
+             EVP_MAC_init(ctx, key, keylen, params) && EVP_MAC_update(ctx, data, datalen);
     unsigned char *allocated = NULL;
     if (ok && !out) {
         outsize = EVP_MAC_CTX_get_mac_size(ctx);

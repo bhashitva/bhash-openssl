@@ -22,7 +22,7 @@ static void check_methods(OSSL_LIB_CTX *ctx) {
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         const char *name = names[i];
-        EVP_MD *md = EVP_MD_fetch(ctx, name, "");
+        EVP_MD *md = EVP_MD_fetch(ctx, name, "provider=default, fips=no");
         EVP_MD *builtin = EVP_MD_fetch(NULL, name, NULL);
         CHECK(md && builtin && EVP_MD_is_a(md, name));
         CHECK(EVP_MD_get_type(md) == EVP_MD_get_type(builtin));
@@ -67,7 +67,7 @@ static void check_ciphers(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file,
     };
     unsigned char key[32] = {1}, iv[16] = {2};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
-        EVP_CIPHER *cipher = EVP_CIPHER_fetch(first, names[i], "");
+        EVP_CIPHER *cipher = EVP_CIPHER_fetch(first, names[i], "provider=default");
         EVP_CIPHER *other = EVP_CIPHER_fetch(second, names[i], NULL);
         EVP_CIPHER *builtin = EVP_CIPHER_fetch(NULL, names[i], NULL);
         CHECK(cipher && other && builtin && cipher != other && cipher != builtin);
@@ -107,7 +107,7 @@ static void check_ciphers(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file,
 }
 
 static void check_mac(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int write) {
-    EVP_MAC *mac = EVP_MAC_fetch(first, "hmac", ""), *other = EVP_MAC_fetch(second, "HMAC", NULL);
+    EVP_MAC *mac = EVP_MAC_fetch(first, "hmac", "provider=default"), *other = EVP_MAC_fetch(second, "HMAC", NULL);
     CHECK(mac && other && mac != other && EVP_MAC_is_a(mac, "HMAC") && EVP_MAC_up_ref(mac));
     EVP_MAC_free(other);
     EVP_MAC_free(mac);
@@ -117,6 +117,7 @@ static void check_mac(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int
     char digest[] = "SHA256";
     OSSL_PARAM params[] = {
         OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, digest, 0),
+        OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_PROPERTIES, "provider=default", 0),
         OSSL_PARAM_construct_end()
     };
     unsigned char key[32] = {3}, output[32], expected[32];
@@ -130,14 +131,14 @@ static void check_mac(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int
     CHECK(EVP_MAC_update(copy, message + 5, sizeof(message) - 5));
     CHECK(EVP_MAC_final(copy, output, &length, sizeof(output)) && length == sizeof(output));
     EVP_MAC_CTX_free(copy);
-    CHECK(EVP_Q_mac(second, "HMAC", NULL, digest, NULL, key, sizeof(key), message, sizeof(message),
+    CHECK(EVP_Q_mac(second, "HMAC", "provider=default", digest, NULL, key, sizeof(key), message, sizeof(message),
                     expected, sizeof(expected), &length));
     CHECK(length == sizeof(output) && !memcmp(output, expected, length));
     compare_output(file, write, output, length);
 }
 
 static void check_kdf(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int write, const char *name) {
-    EVP_KDF *kdf = EVP_KDF_fetch(first, name, ""), *other = EVP_KDF_fetch(second, name, NULL);
+    EVP_KDF *kdf = EVP_KDF_fetch(first, name, "provider=default"), *other = EVP_KDF_fetch(second, name, NULL);
     CHECK(kdf && other && kdf != other && EVP_KDF_is_a(kdf, name) && EVP_KDF_up_ref(kdf));
     EVP_KDF_free(other);
     EVP_KDF_free(kdf);
@@ -150,6 +151,7 @@ static void check_kdf(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int
     int hkdf = EVP_KDF_is_a(kdf, "HKDF");
     OSSL_PARAM params[] = {
         OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest, 0),
+        OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_PROPERTIES, "provider=default", 0),
         OSSL_PARAM_construct_octet_string(hkdf ? OSSL_KDF_PARAM_KEY : OSSL_KDF_PARAM_PASSWORD, key, sizeof(key)),
         OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, salt, sizeof(salt)),
         hkdf ? OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, key, 8)
@@ -165,6 +167,106 @@ static void check_kdf(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int
     EVP_KDF_CTX_reset(copy);
     CHECK(EVP_KDF_CTX_kdf(copy) == kdf);
     EVP_KDF_CTX_free(copy);
+}
+
+static void check_default_string(OSSL_LIB_CTX *ctx, const char *expected) {
+    char *value = EVP_get1_default_properties(ctx);
+    CHECK(value && !strcmp(value, expected));
+#if defined(_WIN32) && defined(BHASH_REFERENCE)
+    // The Windows reference uses the compatibility headers and the OpenSSL DLL.
+    extern void CRYPTO_free(void *, const char *, int);
+    CRYPTO_free(value, __FILE__, __LINE__);
+#else
+    OPENSSL_free(value);
+#endif
+}
+
+static void check_properties(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second) {
+    unsigned char result[32], expected[32];
+    size_t length = 0;
+    CHECK(EVP_Q_digest(second, "SHA256", NULL, message, sizeof(message), expected, &length));
+    CHECK(length == sizeof(expected));
+    EVP_MD *retained = EVP_MD_fetch(first, "SHA256", "provider=default");
+    CHECK(retained);
+
+    CHECK(EVP_set_default_properties(first, "provider=missing"));
+    check_default_string(first, "provider=missing");
+    check_default_string(second, "");
+    ERR_clear_error();
+    CHECK(!EVP_MD_fetch(first, "SHA256", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_CIPHER_fetch(first, "AES-128-CBC", "") && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_MAC_fetch(first, "HMAC", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_KDF_fetch(first, "HKDF", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_SIGNATURE_fetch(first, "Ed25519", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_PKEY_CTX_new_from_name(first, "X25519", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_set_default_properties(first, "provider=default,provider=missing") && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_set_default_properties(first, "provider=") && ERR_get_error());
+    ERR_clear_error();
+    check_default_string(first, "provider=missing");
+    CHECK(!EVP_MD_fetch(first, "SHA256", "fips=no") && ERR_get_error());
+    ERR_clear_error();
+
+    CHECK(EVP_Q_digest(first, "SHA256", "provider=default", message, sizeof(message), result, &length));
+    CHECK(length == sizeof(result) && !memcmp(result, expected, length));
+    EVP_MD *md = EVP_MD_fetch(first, "SHA256", "-provider");
+    CHECK(md);
+    EVP_MD_free(md);
+    md = EVP_MD_fetch(first, "SHA256", "?provider=missing");
+    CHECK(md);
+    EVP_MD_free(md);
+    md = EVP_MD_fetch(first, "SHA256", "provider!=missing, fips=no");
+    CHECK(md);
+    EVP_MD_free(md);
+    CHECK(!EVP_MD_fetch(first, "SHA256", "provider!=default") && ERR_get_error());
+    ERR_clear_error();
+    unsigned int count = 0;
+    CHECK(EVP_Digest(message, sizeof(message), result, &count, retained, NULL));
+    CHECK(count == sizeof(expected) && !memcmp(result, expected, count));
+    EVP_MD_free(retained);
+
+    CHECK(EVP_default_properties_enable_fips(first, 1));
+    CHECK(EVP_default_properties_is_fips_enabled(first) && !EVP_default_properties_is_fips_enabled(second));
+    CHECK(!EVP_MD_fetch(first, "SHA256", "provider=default") && ERR_get_error());
+    ERR_clear_error();
+    md = EVP_MD_fetch(first, "SHA256", "provider=default,-fips");
+    CHECK(md);
+    EVP_MD_free(md);
+    CHECK(EVP_default_properties_enable_fips(first, 0));
+    CHECK(!EVP_default_properties_is_fips_enabled(first));
+    CHECK(!EVP_MD_fetch(first, "SHA256", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(EVP_set_default_properties(first, "provider=default"));
+    CHECK(EVP_set_default_properties(NULL, "provider=missing"));
+    CHECK(!EVP_MD_fetch(NULL, "SHA256", NULL) && ERR_get_error());
+    ERR_clear_error();
+    md = EVP_MD_fetch(second, "SHA256", NULL);
+    CHECK(md);
+    EVP_MD_free(md);
+    CHECK(EVP_set_default_properties(NULL, NULL));
+    CHECK(EVP_set_default_properties(first, NULL));
+    check_default_string(first, "");
+    check_default_string(NULL, "");
+
+    char query[] = "provider=default";
+    EVP_PKEY_CTX *gen = EVP_PKEY_CTX_new_from_name(first, "ED25519", query);
+    CHECK(gen);
+    query[0] = 'x';
+    CHECK(!strcmp(EVP_PKEY_CTX_get0_propq(gen), "provider=default"));
+    EVP_PKEY_CTX_free(gen);
+    EVP_PKEY *key = EVP_PKEY_Q_keygen(first, "provider=default", "ED25519");
+    CHECK(key);
+    EVP_PKEY_CTX *op = EVP_PKEY_CTX_new_from_pkey(first, key, "provider=default");
+    CHECK(op && !strcmp(EVP_PKEY_CTX_get0_propq(op), "provider=default"));
+    EVP_PKEY_CTX_free(op);
+    EVP_PKEY_free(key);
+    puts("EVP property queries and context defaults passed");
 }
 
 static void check_fetch_errors(OSSL_LIB_CTX *ctx) {
@@ -184,7 +286,7 @@ static void check_fetch_errors(OSSL_LIB_CTX *ctx) {
 }
 
 static void check_signature_contexts(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second) {
-    EVP_SIGNATURE *a = EVP_SIGNATURE_fetch(first, "ed25519", "");
+    EVP_SIGNATURE *a = EVP_SIGNATURE_fetch(first, "ed25519", "provider=default");
     EVP_SIGNATURE *b = EVP_SIGNATURE_fetch(second, "ED25519", NULL);
     EVP_SIGNATURE *builtin = EVP_SIGNATURE_fetch(NULL, "ED25519", NULL);
     CHECK(a && b && builtin && a != b && a != builtin);
@@ -227,7 +329,7 @@ static void check_signature_contexts(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second) 
 }
 
 static void check_key_contexts(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second) {
-    EVP_PKEY_CTX *gen = EVP_PKEY_CTX_new_from_name(first, "X25519", "");
+    EVP_PKEY_CTX *gen = EVP_PKEY_CTX_new_from_name(first, "X25519", "provider=default");
     CHECK(gen && EVP_PKEY_CTX_get0_libctx(gen) == first);
     EVP_PKEY *key = NULL;
     CHECK(EVP_PKEY_keygen_init(gen) == 1 && EVP_PKEY_generate(gen, &key) == 1);
@@ -324,6 +426,7 @@ int main(int argc, char **argv) {
     ERR_clear_error();
     CHECK(!EVP_MD_fetch(first, "SHA256", "provider=missing") && ERR_get_error());
     ERR_clear_error();
+    check_properties(first, second);
     check_methods(first);
     check_key_contexts(first, second);
     check_signature_contexts(first, second);
