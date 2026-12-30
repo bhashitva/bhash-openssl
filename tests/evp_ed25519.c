@@ -31,8 +31,9 @@ static void check_message_api(OSSL_LIB_CTX *libctx, const char *peer, EVP_PKEY *
     CHECK(EVP_PKEY_verify_message_init(verify, algorithm, NULL) == 1);
     EVP_SIGNATURE_free(algorithm);
     const unsigned char message[] = "pure Ed25519";
-    unsigned char sig[64], expected[64];
-    size_t size = sizeof(sig);
+    // Read one extra byte so exchange() can distinguish EOF from trailing data.
+    unsigned char sig[65], expected[64];
+    size_t size = sizeof(expected);
     CHECK(EVP_PKEY_sign(sign, sig, &size, message, sizeof(message)) == 1 && size == 64);
     sign_message(private_key, message, sizeof(message), expected);
     CHECK(!memcmp(sig, expected, size));
