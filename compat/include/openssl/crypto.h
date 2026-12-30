@@ -7,6 +7,9 @@ extern "C" {
 
 #include <openssl/types.h>
 
+OSSL_LIB_CTX *OSSL_LIB_CTX_new(void);
+void OSSL_LIB_CTX_free(OSSL_LIB_CTX *ctx);
+
 void *OPENSSL_malloc(size_t size);
 void OPENSSL_free(void *ptr);
 

@@ -75,10 +75,16 @@ static void pkcs1(const char *peer, EVP_PKEY *key, int sign) {
     size_t size = 0;
     CHECK(ctx);
     if (sign) {
-        CHECK(EVP_DigestSignInit(ctx, NULL, EVP_sha256(), NULL, key) == 1);
+        OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+        CHECK(libctx);
+        EVP_MD *md = EVP_MD_fetch(libctx, "SHA256", NULL);
+        CHECK(md && EVP_DigestSignInit(ctx, NULL, md, NULL, key) == 1);
+        EVP_MD_free(md);
         CHECK(EVP_DigestSign(ctx, NULL, &size, message, sizeof(message)) == 1 && size == 256);
         CHECK(EVP_DigestSign(ctx, sig, &size, message, sizeof(message)) == 1 && size == 256);
         exchange(peer, "pkcs1", sig, size, 1);
+        EVP_MD_CTX_reset(ctx);
+        OSSL_LIB_CTX_free(libctx);
     } else {
         CHECK(exchange(peer, "pkcs1", sig, sizeof(sig), 0) == 256);
         CHECK(EVP_DigestVerifyInit(ctx, NULL, EVP_sha256(), NULL, key) == 1);
@@ -114,7 +120,11 @@ static void pss(const char *peer, EVP_PKEY *key, int sign) {
         CHECK(exchange(peer, "pss", sig, sizeof(sig), 0) == 256);
         CHECK(EVP_DigestVerifyInit(ctx, &pctx, EVP_sha384(), NULL, key) == 1);
         CHECK(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) == 1);
-        CHECK(EVP_PKEY_CTX_set_rsa_mgf1_md(pctx, EVP_sha256()) == 1);
+        OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+        CHECK(libctx);
+        EVP_MD *mgf_md = EVP_MD_fetch(libctx, "SHA-256", NULL);
+        CHECK(mgf_md && EVP_PKEY_CTX_set_rsa_mgf1_md(pctx, mgf_md) == 1);
+        EVP_MD_free(mgf_md);
         CHECK(EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, salt) == 1);
         CHECK(EVP_DigestVerifyUpdate(ctx, message, sizeof(message)) == 1);
         CHECK(EVP_DigestVerifyFinal(ctx, sig, 256) == 1);
@@ -125,6 +135,8 @@ static void pss(const char *peer, EVP_PKEY *key, int sign) {
         salt++;
         CHECK(EVP_DigestVerifyInit_ex(ctx, NULL, "SHA384", NULL, NULL, key, params) == 1);
         CHECK(EVP_DigestVerify(ctx, sig, 256, message, sizeof(message)) == 0);
+        EVP_MD_CTX_reset(ctx);
+        OSSL_LIB_CTX_free(libctx);
     }
     EVP_MD_CTX_free(ctx);
 }

@@ -109,6 +109,35 @@ initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
 
+### Library contexts and digest lookup
+
+Include `<openssl/crypto.h>` and `<openssl/evp.h>`. Create an independent
+library context with `OSSL_LIB_CTX_new()`, or pass `NULL` to use the default
+context. `EVP_MD_fetch` accepts either context for SHA-1, SHA-256, SHA-384,
+SHA-512, SHA-3 and SHAKE. `EVP_Q_digest` supports the fixed-length digests
+in either context. Pass `NULL` or an empty string
+for the property query. An unavailable digest or nonempty query makes the
+fetch return `NULL` and records an error on the calling thread.
+
+```c
+OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+EVP_MD *md = libctx ? EVP_MD_fetch(libctx, "SHA256", NULL) : NULL;
+EVP_MD_CTX *op = EVP_MD_CTX_new();
+unsigned char digest[EVP_MAX_MD_SIZE];
+unsigned int length = 0;
+int ok = md && op && EVP_DigestInit_ex2(op, md, NULL);
+EVP_MD_free(md);
+if (ok)
+    ok = EVP_DigestUpdate(op, "abc", 3) && EVP_DigestFinal_ex(op, digest, &length);
+EVP_MD_CTX_free(op);
+OSSL_LIB_CTX_free(libctx);
+```
+
+A successful initialization retains the fetched method. Release each fetch
+with `EVP_MD_free` and free the library context after its operations.
+Other algorithm families use the default context.
+[Interoperability fixture](tests/evp_libctx.c)
+
 ### SHA-3 digests
 
 Include `<openssl/evp.h>`. Use `EVP_sha3_224()`, `EVP_sha3_256()`, `EVP_sha3_384()`
@@ -123,8 +152,7 @@ or `EVP_sha3_512()` with `EVP_Digest` or the streaming `EVP_DigestInit_ex`,
 | `SHA3-384` | 48 | 104 |
 | `SHA3-512` | 64 | 72 |
 
-Use the default library context and empty properties. Release fetched digests
-with `EVP_MD_free`. The same digest names work with HMAC, HKDF and PBKDF2.
+The same digest names work with HMAC, HKDF and PBKDF2 in the default context.
 
 ### SHAKE variable-length output
 

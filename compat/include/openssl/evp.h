@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 
+#include <openssl/crypto.h>
 #include <openssl/params.h>
 #include <openssl/obj_mac.h>
 
