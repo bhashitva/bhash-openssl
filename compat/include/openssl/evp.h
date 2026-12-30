@@ -39,6 +39,7 @@ int EVP_CIPHER_up_ref(EVP_CIPHER *cipher);
 void EVP_CIPHER_free(EVP_CIPHER *cipher);
 int EVP_CIPHER_is_a(const EVP_CIPHER *cipher, const char *name);
 const char *EVP_CIPHER_get0_name(const EVP_CIPHER *cipher);
+const OSSL_PROVIDER *EVP_CIPHER_get0_provider(const EVP_CIPHER *cipher);
 int EVP_CIPHER_get_key_length(const EVP_CIPHER *cipher);
 int EVP_CIPHER_get_iv_length(const EVP_CIPHER *cipher);
 int EVP_CIPHER_get_block_size(const EVP_CIPHER *cipher);
@@ -124,6 +125,7 @@ int EVP_MAC_up_ref(EVP_MAC *mac);
 void EVP_MAC_free(EVP_MAC *mac);
 int EVP_MAC_is_a(const EVP_MAC *mac, const char *name);
 const char *EVP_MAC_get0_name(const EVP_MAC *mac);
+const OSSL_PROVIDER *EVP_MAC_get0_provider(const EVP_MAC *mac);
 const char *EVP_MAC_get0_description(const EVP_MAC *mac);
 int EVP_MAC_names_do_all(const EVP_MAC *mac, void (*fn)(const char *name, void *data), void *data);
 EVP_MAC_CTX *EVP_MAC_CTX_new(EVP_MAC *mac);
@@ -161,6 +163,7 @@ int EVP_MD_up_ref(EVP_MD *md);
 void EVP_MD_free(EVP_MD *md);
 int EVP_MD_is_a(const EVP_MD *md, const char *name);
 const char *EVP_MD_get0_name(const EVP_MD *md);
+const OSSL_PROVIDER *EVP_MD_get0_provider(const EVP_MD *md);
 int EVP_MD_get_type(const EVP_MD *md);
 #define EVP_MD_type EVP_MD_get_type
 #define EVP_MD_nid EVP_MD_get_type
@@ -255,6 +258,7 @@ int EVP_PKEY_fromdata(EVP_PKEY_CTX *ctx, EVP_PKEY **key, int selection, OSSL_PAR
 int EVP_PKEY_get_octet_string_param(const EVP_PKEY *key, const char *name,
                                     unsigned char *buf, size_t capacity, size_t *length);
 const char *EVP_PKEY_get0_type_name(const EVP_PKEY *key);
+const OSSL_PROVIDER *EVP_PKEY_get0_provider(const EVP_PKEY *key);
 int EVP_PKEY_is_a(const EVP_PKEY *key, const char *name);
 int EVP_PKEY_get_size(const EVP_PKEY *key);
 #define EVP_PKEY_size EVP_PKEY_get_size
@@ -270,6 +274,7 @@ EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *libctx, const char *name, const
 int EVP_SIGNATURE_up_ref(EVP_SIGNATURE *sig);
 void EVP_SIGNATURE_free(EVP_SIGNATURE *sig);
 const char *EVP_SIGNATURE_get0_name(const EVP_SIGNATURE *sig);
+OSSL_PROVIDER *EVP_SIGNATURE_get0_provider(const EVP_SIGNATURE *sig);
 int EVP_SIGNATURE_is_a(const EVP_SIGNATURE *sig, const char *name);
 int EVP_PKEY_sign_init(EVP_PKEY_CTX *ctx);
 int EVP_PKEY_sign_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);

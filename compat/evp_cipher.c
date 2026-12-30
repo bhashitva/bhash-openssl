@@ -161,7 +161,12 @@ int EVP_CipherInit_ex2(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher, const unsi
     if (cipher) {
         // EVP reinitialization preserves the padding flag until an explicit reset.
         int padding = ctx->cipher ? ctx->padding : 1;
-        EVP_CIPHER_up_ref((EVP_CIPHER *)cipher);
+        if (cipher->owner) {
+            EVP_CIPHER_up_ref((EVP_CIPHER *)cipher);
+        } else {
+            cipher = EVP_CIPHER_fetch(NULL, cipher->name, NULL);
+            if (!cipher) return 0;
+        }
         EVP_CIPHER_CTX_reset(ctx);
         ctx->cipher = cipher;
         ctx->iv_length = EVP_CIPHER_get_iv_length(cipher);

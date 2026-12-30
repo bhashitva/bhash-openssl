@@ -3,6 +3,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
+#include <openssl/provider.h>
 #include <openssl/ec.h>
 #include <openssl/x509.h>
 #include <stdio.h>
@@ -136,6 +137,9 @@ static EVP_PKEY *import_point(OSSL_LIB_CTX *libctx, size_t width, EVP_PKEY *peer
     EVP_PKEY *key = NULL;
     CHECK(ctx && EVP_PKEY_fromdata_init(ctx) == 1);
     CHECK(EVP_PKEY_fromdata(ctx, &key, EVP_PKEY_PUBLIC_KEY, params) == 1);
+    OSSL_PROVIDER *provider = OSSL_PROVIDER_load(libctx, "default");
+    CHECK(provider && EVP_PKEY_get0_provider(key) == provider);
+    CHECK(OSSL_PROVIDER_unload(provider));
     memset(point + 1, 0, length - 1);
     EVP_PKEY *invalid = NULL;
     CHECK(EVP_PKEY_fromdata(ctx, &invalid, EVP_PKEY_PUBLIC_KEY, params) <= 0);

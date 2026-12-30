@@ -138,6 +138,15 @@ without automatic activation requires another explicit load before new fetches
 can succeed. Previously fetched methods remain usable.
 [OpenSSL default provider](https://docs.openssl.org/3.5/man7/OSSL_PROVIDER-default/)
 
+Use `EVP_MD_get0_provider`, `EVP_CIPHER_get0_provider`, `EVP_MAC_get0_provider`,
+`EVP_KDF_get0_provider`, `EVP_SIGNATURE_get0_provider` or `EVP_PKEY_get0_provider`
+to inspect the provider of a fetched method or key. The returned pointer is
+borrowed. Use `OSSL_PROVIDER_get0_name` while the method or key is alive and
+reserve `OSSL_PROVIDER_unload` for handles acquired by `OSSL_PROVIDER_load`.
+A fetch with a `NULL` context uses the process default provider. Legacy
+accessors such as `EVP_sha256()` and `EVP_aes_128_cbc()` return descriptors
+whose provider getter returns `NULL`.
+
 The built-in algorithms match `provider=default` and `fips=no`. A missing
 property compares as `no`. Use comma-separated clauses with `=` or `!=`.
 A bare name means `name=yes`. Prefix a clause with `?` to make it optional

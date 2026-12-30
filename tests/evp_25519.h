@@ -3,6 +3,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
+#include <openssl/provider.h>
 #include <openssl/x509.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +68,10 @@ static void check_imports(OSSL_LIB_CTX *libctx, const char *peer, EVP_PKEY **pri
     *public_key = EVP_PKEY_new_raw_public_key_ex(libctx, KEY_ALGORITHM, "provider=default", point, 32);
     check_key(*private_key, 1);
     check_key(*public_key, 0);
+    OSSL_PROVIDER *provider = OSSL_PROVIDER_load(libctx, "default");
+    CHECK(provider && EVP_PKEY_get0_provider(*private_key) == provider);
+    CHECK(EVP_PKEY_get0_provider(*public_key) == provider);
+    CHECK(OSSL_PROVIDER_unload(provider));
 
     // Compare the imported keys with the peer's raw and DER exports.
     size_t length = sizeof(actual);
@@ -146,6 +151,7 @@ static void check_imports(OSSL_LIB_CTX *libctx, const char *peer, EVP_PKEY **pri
     CHECK(ctx && EVP_PKEY_fromdata_init(ctx) == 1);
     raw = NULL;
     CHECK(EVP_PKEY_fromdata(ctx, &raw, EVP_PKEY_KEYPAIR, params) == 1);
+    CHECK(EVP_PKEY_get0_provider(raw) == EVP_PKEY_get0_provider(*public_key));
     check_key(raw, 1);
     CHECK(EVP_PKEY_get_raw_public_key(raw, actual, &length) == 1 && !memcmp(actual, point, 32));
     EVP_PKEY_free(raw);

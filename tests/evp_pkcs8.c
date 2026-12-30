@@ -4,6 +4,7 @@
 #include <openssl/evp.h>
 #include <openssl/params.h>
 #include <openssl/pem.h>
+#include <openssl/provider.h>
 #include <openssl/x509.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,7 +80,7 @@ static void write_files(const char *peer, const char *name, const EVP_CIPHER *ci
     BIO_free(bio);
     bio = file(peer, name, "private.pem", "wb");
     EVP_CIPHER *fetched = EVP_CIPHER_fetch(libctx, EVP_CIPHER_get0_name(cipher), NULL);
-    CHECK(fetched);
+    CHECK(fetched && EVP_PKEY_get0_provider(key) == EVP_CIPHER_get0_provider(fetched));
     struct password_request request = {1, 0};
     CHECK(PEM_write_bio_PrivateKey_ex(bio, key, fetched, NULL, 0, password_cb, &request, libctx, "provider=default") == 1);
     EVP_CIPHER_free(fetched);
@@ -105,9 +106,13 @@ static void read_files(const char *peer, const char *name) {
     BIO *bio = file(peer, name, "public.pem", "rb");
     EVP_PKEY *public_key = PEM_read_bio_PUBKEY_ex(bio, NULL, NULL, NULL, libctx, "provider=default");
     CHECK(public_key);
+    OSSL_PROVIDER *provider = OSSL_PROVIDER_load(libctx, "default");
+    CHECK(provider && EVP_PKEY_get0_provider(public_key) == provider);
+    CHECK(OSSL_PROVIDER_unload(provider));
     BIO_free(bio);
     bio = file(peer, name, "plain.pem", "rb");
     EVP_PKEY *key = PEM_read_bio_PrivateKey_ex(bio, NULL, NULL, NULL, libctx, "");
+    CHECK(key && EVP_PKEY_get0_provider(key) == EVP_PKEY_get0_provider(public_key));
     same_key(public_key, key);
     BIO_free(bio);
     EVP_PKEY_free(key);
@@ -115,6 +120,7 @@ static void read_files(const char *peer, const char *name) {
     struct password_request request = {0, 0};
     key = PEM_read_bio_PrivateKey_ex(bio, NULL, password_cb, &request, libctx, "provider=default");
     CHECK(request.calls == 1);
+    CHECK(key && EVP_PKEY_get0_provider(key) == EVP_PKEY_get0_provider(public_key));
     same_key(public_key, key);
     BIO_free(bio);
     EVP_PKEY_free(key);

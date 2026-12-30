@@ -5,6 +5,7 @@
 #include <openssl/evp.h>
 #include <openssl/core_names.h>
 #include <openssl/params.h>
+#include <openssl/provider.h>
 #include <openssl/err.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +48,9 @@ static EVP_PKEY *import_key(const char *name, int selection, const char *param, 
     EVP_PKEY *key = NULL;
     CHECK(ctx && EVP_PKEY_fromdata_init(ctx) > 0);
     CHECK(EVP_PKEY_fromdata(ctx, &key, selection, params) > 0 && key);
+    OSSL_PROVIDER *provider = OSSL_PROVIDER_load(libctx, "default");
+    CHECK(provider && EVP_PKEY_get0_provider(key) == provider);
+    CHECK(OSSL_PROVIDER_unload(provider));
     EVP_PKEY_CTX_free(ctx);
     return key;
 }
