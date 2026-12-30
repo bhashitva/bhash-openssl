@@ -3096,17 +3096,17 @@ supports up to 32 X.509 recipients per message or a single symmetric
 recipient. Decryption verifies the tag before writing the output. The
 plaintext limit is 8 MiB.
 
-For certificate recipients, supply a PEM X.509 certificate with a 2048-bit
-RSA key and public exponent 65537. If the certificate has a key usage
-extension, encryption requires `keyEncipherment`. Decryption accepts the
-matching unencrypted RSA private key in PEM PKCS#1 or PKCS#8 format. Repeat
-`-recip` or list the certificate filenames at the end when encrypting. On
+A message can mix RSA-2048 (public exponent 65537), P-256 and P-384
+recipients. Use PEM X.509 certificates. When key usage is present, RSA
+requires `keyEncipherment` and EC requires `keyAgreement`. Decryption accepts
+the matching unencrypted PEM private key in PKCS#8, RSA PKCS#1 or EC SEC1
+format. Repeat `-recip` or list the certificate filenames at the end when encrypting. On
 decryption, a single optional `-recip` selects by issuer and serial number.
 With only `-inkey`, the CLI finds the recipient whose key authenticates the
 message. Select trusted recipient certificates before encrypting.
 
 ```sh
-bhash-openssl cms -encrypt -binary -aes-256-gcm -recip alice.pem -recip bob.pem -in plaintext.bin -outform DER -out message.der
+bhash-openssl cms -encrypt -binary -aes-256-gcm -recip alice-rsa.pem -recip bob.pem -recip carol-p384.pem -in plaintext.bin -outform DER -out message.der
 bhash-openssl cms -decrypt -binary -inform DER -recip bob.pem -inkey bob.key -in message.der -out decrypted.bin
 ```
 
@@ -3126,6 +3126,12 @@ MGF1-SHA256. It can also decrypt messages sent with OpenSSL's default
 RSA PKCS#1 v1.5 key transport. To send an OAEP message from OpenSSL,
 add `-keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256`
 after `-recip recipient.pem`. [OpenSSL CMS documentation](https://docs.openssl.org/3.5/man1/openssl-cms/)
+
+Each EC recipient gets a fresh ephemeral ECDH key. BhashOpenSSL derives the
+wrapping key with X9.63 and SHA-256 for P-256 or SHA-384 for P-384, then uses
+AES-256 key wrap. Decryption also accepts OpenSSL's SHA-1 and SHA-512 KDF
+profiles with AES-256 key wrap. To select SHA-384 in OpenSSL, put
+`-keyopt ecdh_kdf_md:sha384` after the corresponding `-recip`.
 
 For symmetric recipients, use an AES-256 key-encryption key and a hex key identifier.
 

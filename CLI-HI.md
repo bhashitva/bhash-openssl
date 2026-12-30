@@ -477,7 +477,7 @@ CBC में 8 बाइट का सॉल्ट और PBKDF2-HMAC-SHA256 �
 
 ### प्राप्तकर्ता के लिए कूटलेखन
 
-`message.bin` अधिकतम 8 MiB की फ़ाइल रखें। प्राप्तकर्ता का विश्वसनीय RSA-2048 PEM प्रमाणपत्र लें। यदि कुंजी उपयोग दर्ज है तो `keyEncipherment` चाहिए। प्राप्तकर्ता के पास संबंधित निजी कुंजी रहे।
+`message.bin` अधिकतम 8 MiB की फ़ाइल रखें। प्राप्तकर्ता के लिए RSA-2048, P-256 या P-384 का विश्वसनीय PEM प्रमाणपत्र लें। एक संदेश में इन तीनों प्रकार की कुंजियों वाले प्राप्तकर्ता साथ रख सकते हैं। यदि कुंजी उपयोग दर्ज है तो RSA के लिए `keyEncipherment` और EC के लिए `keyAgreement` चाहिए। प्राप्तकर्ता के पास संबंधित निजी कुंजी रहे।
 
 ```text
 bhash-openssl cms -encrypt -binary -aes-256-gcm -recip alice.pem -recip bob.pem -in message.bin -outform SMIME -out message.p7m
@@ -487,6 +487,8 @@ bhash-openssl cms -decrypt -binary -inform SMIME -recip bob.pem -inkey bob.key -
 32 प्राप्तकर्ताओं तक `-recip` दोहराएँ। खोलने में `-recip` वैकल्पिक है। केवल `-inkey` देने पर प्रोग्राम सही प्राप्तकर्ता खोजता है। DER डिफ़ॉल्ट है। `PEM` और `SMIME` भी उपलब्ध हैं। `-binary` मूल बाइट सुरक्षित रखता है। आउटपुट टैग की सफल जाँच के बाद ही मिलता है।
 
 RSA में Bhash OAEP, SHA-256 और MGF1-SHA256 भेजता है। OpenSSL से यही रूप भेजने के लिए प्राप्तकर्ता के बाद `-keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256` जोड़ें। Bhash RSA PKCS#1 v1.5 से लिपटी कुंजी भी पढ़ता है।
+
+हर EC प्राप्तकर्ता के लिए नई अस्थायी ECDH कुंजी बनती है। X9.63 से P-256 के लिए SHA-256 और P-384 के लिए SHA-384 का उपयोग करके आवरण कुंजी बनती है। इस कुंजी से AES-256 के माध्यम से संदेश की कुंजी लपेटी जाती है। OpenSSL में P-384 के लिए `-recip` के बाद `-keyopt ecdh_kdf_md:sha384` दे सकते हैं। खोलते समय EC की निजी कुंजी PKCS#8 या SEC1 PEM में दें।
 
 ### साझा कुंजी का विकल्प
 
