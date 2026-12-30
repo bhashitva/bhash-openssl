@@ -1,4 +1,4 @@
-"""Check post-quantum key files and ML-KEM and ML-DSA pkeyutl interoperability with OpenSSL 3.5."""
+"""Check post-quantum key files and pkeyutl operations with OpenSSL 3.5."""
 
 import os
 import subprocess
@@ -205,7 +205,7 @@ def check_pkeyutl(name, size, fmt, key, sender, receiver):
             raise RuntimeError(f"{name} accepted a shared output path")
 
 
-def check_mldsa(name, fmt, size, key, sender, receiver):
+def check_signature(name, fmt, size, key, sender, receiver):
     stem = f"{name}-{fmt}-{Path(sender).stem}"
     private = f"{name}-{Path(sender).stem}.{fmt.lower()}"
     public = Path(stem + ".public")
@@ -255,13 +255,30 @@ def check_mldsa(name, fmt, size, key, sender, receiver):
                                      input=data, capture_output=True, timeout=20)
             if invalid.returncode != 1 or b"Successfully" in invalid.stdout:
                 raise RuntimeError(f"{name} accepted an invalid signature")
-    else:
+    elif name.startswith("ML-DSA") or (fmt == "PEM" and name.endswith("128f")):
         # Bhash can sign and verify an empty message on stdin.
         empty = Path(stem + ".empty")
         empty.write_bytes(run(bhash, "pkeyutl", "-sign", "-inkey", private))
         if run(bhash, "pkeyutl", "-verify", "-pubin", "-inkey", str(public),
                "-sigfile", str(empty)).strip() != b"Signature Verified Successfully":
             raise RuntimeError(f"{name} empty message failed")
+
+
+def check_slh_options():
+    # SHA2 and SHAKE have identical signature lengths at the same profile.
+    # Verification must use the algorithm from the key, even at equal lengths.
+    stem = "SLH-DSA-SHA2-128f-PEM-openssl"
+    other = "SLH-DSA-SHAKE-128f-PEM-openssl.public"
+    result = subprocess.run([bhash, "pkeyutl", "-verify", "-pubin", "-inkey", other,
+                             "-sigfile", stem + ".sig", "-in", stem + ".message",
+                             "-pkeyopt", "context-string:example"],
+                            capture_output=True, timeout=20)
+    if result.returncode != 1 or result.stdout.strip() != b"Signature Verification Failure":
+        raise RuntimeError("SLH-DSA accepted a signature from a different variant")
+    run(bhash, "pkeyutl", "-sign", "-inkey", other, "-pubin", reject=True)
+    run(bhash, "pkeyutl", "-sign", "-inkey", "SLH-DSA-SHA2-128f-bhash-openssl.pem",
+        "-digest", "sha256", reject=True)
+    run(bhash, "pkeyutl", "-encap", "-inkey", other, "-secret", "rejected.secret", reject=True)
 
 
 def check_mldsa_options():
@@ -295,7 +312,7 @@ def check_mldsa_options():
 
 def check_pkeyutl_options():
     help_text = run(bhash, "pkeyutl", "-help")
-    for flag in (b"-encap", b"-decap", b"-inkey", b"-secret", b"-keyform", b"-sign", b"-verify", b"-sigfile"):
+    for flag in (b"-encap", b"-decap", b"-inkey", b"-secret", b"-keyform", b"-sign", b"-verify", b"-sigfile", b"SLH-DSA-SHA2-", b"SLH-DSA-SHAKE-"):
         if flag not in help_text:
             raise RuntimeError("Incomplete pkeyutl help")
     public = "ML-KEM-512-PEM-bhash-openssl.pub"
@@ -327,25 +344,25 @@ def check_pkeyutl_options():
 
 
 help_text = run(bhash, "genpkey", "-help")
-for name, oid, private_size, public_size in (
-    ("ML-KEM-512", 1, 1632, 800),
-    ("ML-KEM-768", 2, 2400, 1184),
-    ("ML-KEM-1024", 3, 3168, 1568),
-    ("ML-DSA-44", 17, 2560, 1312),
-    ("ML-DSA-65", 18, 4032, 1952),
-    ("ML-DSA-87", 19, 4896, 2592),
-    ("SLH-DSA-SHA2-128s", 20, 64, 32),
-    ("SLH-DSA-SHA2-128f", 21, 64, 32),
-    ("SLH-DSA-SHA2-192s", 22, 96, 48),
-    ("SLH-DSA-SHA2-192f", 23, 96, 48),
-    ("SLH-DSA-SHA2-256s", 24, 128, 64),
-    ("SLH-DSA-SHA2-256f", 25, 128, 64),
-    ("SLH-DSA-SHAKE-128s", 26, 64, 32),
-    ("SLH-DSA-SHAKE-128f", 27, 64, 32),
-    ("SLH-DSA-SHAKE-192s", 28, 96, 48),
-    ("SLH-DSA-SHAKE-192f", 29, 96, 48),
-    ("SLH-DSA-SHAKE-256s", 30, 128, 64),
-    ("SLH-DSA-SHAKE-256f", 31, 128, 64),
+for name, oid, private_size, public_size, output_size in (
+    ("ML-KEM-512", 1, 1632, 800, 768),
+    ("ML-KEM-768", 2, 2400, 1184, 1088),
+    ("ML-KEM-1024", 3, 3168, 1568, 1568),
+    ("ML-DSA-44", 17, 2560, 1312, 2420),
+    ("ML-DSA-65", 18, 4032, 1952, 3309),
+    ("ML-DSA-87", 19, 4896, 2592, 4627),
+    ("SLH-DSA-SHA2-128s", 20, 64, 32, 7856),
+    ("SLH-DSA-SHA2-128f", 21, 64, 32, 17088),
+    ("SLH-DSA-SHA2-192s", 22, 96, 48, 16224),
+    ("SLH-DSA-SHA2-192f", 23, 96, 48, 35664),
+    ("SLH-DSA-SHA2-256s", 24, 128, 64, 29792),
+    ("SLH-DSA-SHA2-256f", 25, 128, 64, 49856),
+    ("SLH-DSA-SHAKE-128s", 26, 64, 32, 7856),
+    ("SLH-DSA-SHAKE-128f", 27, 64, 32, 17088),
+    ("SLH-DSA-SHAKE-192s", 28, 96, 48, 16224),
+    ("SLH-DSA-SHAKE-192f", 29, 96, 48, 35664),
+    ("SLH-DSA-SHAKE-256s", 30, 128, 64, 29792),
+    ("SLH-DSA-SHAKE-256f", 31, 128, 64, 49856),
 ):
     if name.encode() not in help_text:
         raise RuntimeError(f"{name} missing from genpkey help")
@@ -353,23 +370,21 @@ for name, oid, private_size, public_size in (
         native_key, _ = exchange(name, bhash, openssl, fmt)
         key, reference = exchange(name, openssl, bhash, fmt)
         if name.startswith("ML-KEM"):
-            size = (768, 1088, 1568)[oid - 1]
-            check_pkeyutl(name, size, fmt, key, bhash, openssl)
-            check_pkeyutl(name, size, fmt, key, openssl, bhash)
-        if name.startswith("ML-DSA"):
-            size = (2420, 3309, 4627)[oid - 17]
-            check_mldsa(name, fmt, size, native_key, bhash, openssl)
-            check_mldsa(name, fmt, size, key, openssl, bhash)
+            check_pkeyutl(name, output_size, fmt, key, bhash, openssl)
+            check_pkeyutl(name, output_size, fmt, key, openssl, bhash)
+        else:
+            check_signature(name, fmt, output_size, native_key, bhash, openssl)
+            check_signature(name, fmt, output_size, key, openssl, bhash)
         if name == "ML-DSA-44" and fmt == "PEM":
             Path("ML-DSA-44-public.pem").write_bytes(convert(openssl, key, fmt, fmt, "-pubout"))
         if fmt == "DER":
             check_formats(name, oid, private_size, public_size, key, reference)
     print(f"{name} CLI PEM and DER interoperability passed in both directions", flush=True)
-    if name.startswith(("ML-KEM", "ML-DSA")):
-        print(f"{name} pkeyutl interoperability passed in both directions", flush=True)
+    print(f"{name} pkeyutl interoperability passed in both directions", flush=True)
 
 check_pkeyutl_options()
 check_mldsa_options()
+check_slh_options()
 
 for invalid in ("SLH-DSA-SHA2-128", "SLH-DSA-SHAKE-256x", "SLH-DSA-SHA3-128f",
                 "SLH-DSA-SHA2-512s", "SLH-DSA-SHAKE-192s-extra"):
