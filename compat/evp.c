@@ -1,6 +1,7 @@
 #include "internal.h"
 #include <openssl/core_names.h>
 #include <openssl/kdf.h>
+#include <openssl/provider.h>
 
 int compat_same_name(const char *a, const char *b) {
     if (!a || !b) return 0;
@@ -64,16 +65,76 @@ static EVP_KDF hkdf = {OSSL_KDF_NAME_HKDF, "HMAC-based extract-and-expand key de
 static EVP_KDF pbkdf2 = {OSSL_KDF_NAME_PBKDF2, "Password-based key derivation with HMAC", COMPAT_PBKDF2, NULL};
 static EVP_KDF *const kdfs[] = {&hkdf, &pbkdf2};
 
+// The low bits distinguish an unused fallback from an automatic activation.
+// Each explicit load adds one reference independently of the fallback.
+enum { FALLBACK_PENDING = 1, FALLBACK_ACTIVE = 2, LOAD_REFERENCE = 4 };
+
+struct ossl_provider_st {
+    OSSL_LIB_CTX *owner;
+    atomic_uint state;
+};
+
 // Each context owns a stable set of methods. A fetched method or active
 // operation keeps its context alive until the last reference is released.
 struct ossl_lib_ctx_st {
     atomic_uint refs;
     struct compat_property *properties;
+    OSSL_PROVIDER provider;
     EVP_MD digests[sizeof(digests) / sizeof(digests[0])];
     EVP_CIPHER ciphers[sizeof(ciphers) / sizeof(ciphers[0])];
     EVP_MAC hmac;
     EVP_KDF kdfs[sizeof(kdfs) / sizeof(kdfs[0])];
 };
+
+static OSSL_PROVIDER *default_provider(OSSL_LIB_CTX *ctx) {
+    static OSSL_PROVIDER global = {.state = FALLBACK_PENDING};
+    return ctx ? &ctx->provider : &global;
+}
+
+const char *OSSL_PROVIDER_get0_name(const OSSL_PROVIDER *prov) {
+    return prov ? "default" : NULL;
+}
+
+int OSSL_PROVIDER_available(OSSL_LIB_CTX *libctx, const char *name) {
+    if (!name) return 0;
+    OSSL_PROVIDER *prov = default_provider(libctx);
+    unsigned state = FALLBACK_PENDING;
+    if (atomic_compare_exchange_strong(&prov->state, &state, FALLBACK_ACTIVE))
+        state = FALLBACK_ACTIVE;
+    return state != 0 && !strcmp(name, OSSL_PROVIDER_get0_name(prov));
+}
+
+OSSL_PROVIDER *OSSL_PROVIDER_load(OSSL_LIB_CTX *libctx, const char *name) {
+    OSSL_PROVIDER *prov = default_provider(libctx);
+    if (!name || strcmp(name, OSSL_PROVIDER_get0_name(prov))) {
+        // A failed explicit load also consumes the chance to auto-load.
+        unsigned pending = FALLBACK_PENDING;
+        atomic_compare_exchange_strong(&prov->state, &pending, 0);
+        compat_error(BAD_CONFIGURATION);
+        return NULL;
+    }
+    unsigned state = atomic_load(&prov->state);
+    for (;;) {
+        if (state > UINT_MAX - LOAD_REFERENCE) {
+            compat_error(BAD_CONFIGURATION);
+            return NULL;
+        }
+        unsigned next = state == FALLBACK_PENDING ? LOAD_REFERENCE : state + LOAD_REFERENCE;
+        if (atomic_compare_exchange_weak(&prov->state, &state, next)) break;
+    }
+    compat_libctx_up_ref(libctx);
+    return prov;
+}
+
+int OSSL_PROVIDER_unload(OSSL_PROVIDER *prov) {
+    if (!prov) return 0;
+    unsigned state = atomic_load(&prov->state);
+    do {
+        if (state < LOAD_REFERENCE) return 0;
+    } while (!atomic_compare_exchange_weak(&prov->state, &state, state - LOAD_REFERENCE));
+    OSSL_LIB_CTX_free(prov->owner);
+    return 1;
+}
 
 struct compat_property **compat_default_properties(OSSL_LIB_CTX *ctx) {
     static struct compat_property *defaults;
@@ -88,6 +149,8 @@ OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
     }
     atomic_init(&ctx->refs, 1);
     ctx->properties = NULL;
+    ctx->provider.owner = ctx;
+    atomic_init(&ctx->provider.state, FALLBACK_PENDING);
     for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i) {
         ctx->digests[i] = *digests[i];
         ctx->digests[i].owner = ctx;

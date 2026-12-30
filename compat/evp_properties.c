@@ -1,4 +1,5 @@
 #include "internal.h"
+#include <openssl/provider.h>
 #include <errno.h>
 #include <stdio.h>
 
@@ -131,6 +132,7 @@ static int matches(const struct compat_property *p) {
 }
 
 int compat_properties_match(OSSL_LIB_CTX *libctx, const char *query) {
+    if (!OSSL_PROVIDER_available(libctx, "default")) return 0;
     const struct compat_property *defaults = *compat_default_properties(libctx);
     struct compat_property *local;
     if (!parse_query(query, &local)) return 0;

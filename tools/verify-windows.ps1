@@ -173,6 +173,7 @@ $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIP
     'EVP_MD_CTX_reset','EVP_MD_CTX_ctrl','EVP_DigestFinalXOF','EVP_DigestSqueeze',
     'EVP_sha3_224','EVP_sha3_256','EVP_sha3_384','EVP_sha3_512','EVP_get_digestbyname','EVP_Q_digest',
     'OSSL_LIB_CTX_new','OSSL_LIB_CTX_free','EVP_MD_CTX_get1_md',
+    'OSSL_PROVIDER_load','OSSL_PROVIDER_unload','OSSL_PROVIDER_available','OSSL_PROVIDER_get0_name',
     'EVP_set_default_properties','EVP_get1_default_properties','EVP_default_properties_enable_fips',
     'EVP_default_properties_is_fips_enabled','EVP_PKEY_CTX_get0_propq','CRYPTO_free',
     'EVP_MD_fetch','EVP_MD_free','EVP_MD_up_ref','EVP_MD_is_a','EVP_MD_get0_name','EVP_MD_get_type',

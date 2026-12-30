@@ -4,6 +4,7 @@
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
 #include <openssl/params.h>
+#include <openssl/provider.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +59,77 @@ static void compare_output(FILE *file, int write, const unsigned char *data, siz
         CHECK(fread(expected, 1, length, file) == length);
         CHECK(!memcmp(data, expected, length));
     }
+}
+
+static void check_providers(FILE *file, int write) {
+    OSSL_LIB_CTX *explicit_ctx = OSSL_LIB_CTX_new();
+    OSSL_LIB_CTX *fallback_ctx = OSSL_LIB_CTX_new();
+    OSSL_LIB_CTX *failed_ctx = OSSL_LIB_CTX_new();
+    CHECK(explicit_ctx && fallback_ctx && failed_ctx);
+    CHECK(!OSSL_PROVIDER_unload(NULL));
+#if defined(BHASH_OPENSSL_EVP_H) && !defined(BHASH_REFERENCE)
+    CHECK(!OSSL_PROVIDER_get0_name(NULL));
+    CHECK(!OSSL_PROVIDER_available(explicit_ctx, NULL));
+#endif
+
+    // Start with explicit loads, before any operation can activate the fallback.
+    OSSL_PROVIDER *first = OSSL_PROVIDER_load(explicit_ctx, "default");
+    OSSL_PROVIDER *second = OSSL_PROVIDER_load(explicit_ctx, "default");
+    CHECK(first && second == first && !strcmp(OSSL_PROVIDER_get0_name(first), "default"));
+    CHECK(OSSL_PROVIDER_available(explicit_ctx, "default"));
+    CHECK(!OSSL_PROVIDER_available(explicit_ctx, "DEFAULT"));
+    EVP_MD *md = EVP_MD_fetch(explicit_ctx, "SHA256", "provider=default");
+    CHECK(md && OSSL_PROVIDER_unload(first));
+    CHECK(OSSL_PROVIDER_available(explicit_ctx, "default"));
+    CHECK(OSSL_PROVIDER_unload(second));
+    CHECK(!OSSL_PROVIDER_available(explicit_ctx, "default"));
+    ERR_clear_error();
+    CHECK(!EVP_MD_fetch(explicit_ctx, "SHA256", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_PKEY_CTX_new_from_name(explicit_ctx, "ED25519", "provider=default") && ERR_get_error());
+    ERR_clear_error();
+
+    // An already fetched implementation can still finish its work.
+    unsigned char digest[32];
+    unsigned int size = 0;
+    CHECK(EVP_Digest(message, sizeof(message), digest, &size, md, NULL) && size == sizeof(digest));
+    EVP_MD_free(md);
+    compare_output(file, write, digest, size);
+
+    CHECK(OSSL_PROVIDER_available(fallback_ctx, "default"));
+    OSSL_PROVIDER *fallback = OSSL_PROVIDER_load(fallback_ctx, "default");
+    CHECK(fallback && OSSL_PROVIDER_unload(fallback));
+    CHECK(OSSL_PROVIDER_available(fallback_ctx, "default"));
+    CHECK(!OSSL_PROVIDER_available(explicit_ctx, "default"));
+    CHECK(OSSL_PROVIDER_available(NULL, "default"));
+    OSSL_PROVIDER *global = OSSL_PROVIDER_load(NULL, "default");
+    CHECK(global && !strcmp(OSSL_PROVIDER_get0_name(global), "default"));
+    CHECK(OSSL_PROVIDER_unload(global) && OSSL_PROVIDER_available(NULL, "default"));
+
+    ERR_clear_error();
+    CHECK(!OSSL_PROVIDER_load(failed_ctx, "missing-bhash-provider") && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!OSSL_PROVIDER_available(failed_ctx, "default"));
+    CHECK(!EVP_MD_fetch(failed_ctx, "SHA256", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(OSSL_PROVIDER_available(fallback_ctx, "default"));
+    OSSL_PROVIDER *reloaded = OSSL_PROVIDER_load(failed_ctx, "default");
+    CHECK(reloaded && OSSL_PROVIDER_available(failed_ctx, "default"));
+    md = EVP_MD_fetch(failed_ctx, "SHA256", NULL);
+    CHECK(md);
+    EVP_MD_free(md);
+    CHECK(OSSL_PROVIDER_unload(reloaded));
+
+    reloaded = OSSL_PROVIDER_load(explicit_ctx, "default");
+    CHECK(reloaded && OSSL_PROVIDER_available(explicit_ctx, "default"));
+    EVP_CIPHER *cipher = EVP_CIPHER_fetch(explicit_ctx, "AES-128-GCM", NULL);
+    CHECK(cipher);
+    EVP_CIPHER_free(cipher);
+    CHECK(OSSL_PROVIDER_unload(reloaded) && !OSSL_PROVIDER_available(explicit_ctx, "default"));
+    OSSL_LIB_CTX_free(explicit_ctx);
+    OSSL_LIB_CTX_free(fallback_ctx);
+    OSSL_LIB_CTX_free(failed_ctx);
+    puts("Default provider lifecycle passed");
 }
 
 static void check_ciphers(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int write) {
@@ -420,12 +492,14 @@ int main(int argc, char **argv) {
     EVP_MD *a = EVP_MD_fetch(first, "SHA-256", NULL);
     EVP_MD *b = EVP_MD_fetch(second, "SHA256", NULL);
     CHECK(a && b && a != b);
+    CHECK(OSSL_PROVIDER_available(first, "default") && OSSL_PROVIDER_available(second, "default"));
     EVP_MD_free(a);
     ERR_clear_error();
     CHECK(!EVP_MD_fetch(first, "missing-digest", NULL) && ERR_get_error());
     ERR_clear_error();
     CHECK(!EVP_MD_fetch(first, "SHA256", "provider=missing") && ERR_get_error());
     ERR_clear_error();
+    check_providers(file, write);
     check_properties(first, second);
     check_methods(first);
     check_key_contexts(first, second);
