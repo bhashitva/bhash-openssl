@@ -80,7 +80,7 @@ static int parse_clause(const char **input, struct compat_property *p) {
             s = skip_space(s + 1 + p->unequal);
             if (!parse_value(&s, p)) return 0;
         } else {
-            strcpy(p->value, "yes");
+            memcpy(p->value, "yes", sizeof("yes"));
         }
     }
     *input = s;
@@ -211,10 +211,10 @@ int EVP_default_properties_enable_fips(OSSL_LIB_CTX *libctx, int enable) {
     if (!*slot) {
         *slot = calloc(1, sizeof(**slot));
         if (!*slot) return compat_error(NO_MEMORY);
-        strcpy((*slot)->name, "fips");
+        memcpy((*slot)->name, "fips", sizeof("fips"));
     }
     (*slot)->optional = (*slot)->unequal = (*slot)->remove = 0;
-    strcpy((*slot)->value, "yes");
+    memcpy((*slot)->value, "yes", sizeof("yes"));
     return 1;
 }
 

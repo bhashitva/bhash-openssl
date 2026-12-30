@@ -238,9 +238,10 @@ const unsigned char *compat_der_field(const unsigned char **cursor, const unsign
                                       int tag, size_t *length);
 int compat_write_pem(BIO *bio, const char *label, const unsigned char *data, size_t length);
 EVP_PKEY *compat_pkcs8_decrypt(const unsigned char *data, size_t length, pem_password_cb *callback,
-                               void *userdata, OSSL_LIB_CTX *libctx);
+                               void *userdata, OSSL_LIB_CTX *libctx, const char *propq);
 int compat_pkcs8_write(BIO *bio, const EVP_PKEY *key, const EVP_CIPHER *cipher, const char *password,
-                       int length, pem_password_cb *callback, void *userdata, OSSL_LIB_CTX *libctx, int pem);
+                       int length, pem_password_cb *callback, void *userdata, OSSL_LIB_CTX *libctx,
+                       const char *propq, int pem);
 
 struct X509_name_st {
     const unsigned char *der;
