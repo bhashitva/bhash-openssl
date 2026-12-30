@@ -25,6 +25,7 @@ src/pki_slh.bhash
 src/pki_dgst.bhash
 src/pki_mac.bhash
 src/pki_kdf.bhash
+src/pki_list.bhash
 src/pki_rand.bhash
 src/pki_x509_cli.bhash
 src/pki_x509_display.bhash

@@ -516,6 +516,7 @@ try {
     }
     Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_mac.py'),$pki,$OpenSsl)
     Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_kdf.py'),$pki,$OpenSsl)
+    Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_list.py'),$pki,$OpenSsl)
     foreach ($alg in 'RSA','EC') {
         Invoke-Checked $pki @('dgst','-sha256','-sign',"native-$alg.pem",'-out',"native-$alg.sig",'digest-large')
         Invoke-Checked $OpenSsl @('dgst','-sha256','-verify',"pub-$alg.pem",'-signature',"native-$alg.sig",'digest-large')
