@@ -102,7 +102,7 @@ void OSSL_LIB_CTX_free(OSSL_LIB_CTX *ctx) {
     if (ctx && atomic_fetch_sub(&ctx->refs, 1) == 1) free(ctx);
 }
 
-static EVP_MD *digest_by_name(OSSL_LIB_CTX *ctx, const char *name) {
+EVP_MD *compat_digest_in_context(OSSL_LIB_CTX *ctx, const char *name) {
     if (compat_same_name(name, "SHAKE128")) name = "SHAKE-128";
     else if (compat_same_name(name, "SHAKE256")) name = "SHAKE-256";
     else if (compat_same_name(name, "SHA-1")) name = "SHA1";
@@ -116,8 +116,8 @@ static EVP_MD *digest_by_name(OSSL_LIB_CTX *ctx, const char *name) {
     return NULL;
 }
 
-const EVP_MD *compat_digest_by_name(const char *name) { return digest_by_name(NULL, name); }
-const EVP_MD *EVP_get_digestbyname(const char *name) { return digest_by_name(NULL, name); }
+const EVP_MD *compat_digest_by_name(const char *name) { return compat_digest_in_context(NULL, name); }
+const EVP_MD *EVP_get_digestbyname(const char *name) { return compat_digest_in_context(NULL, name); }
 
 const EVP_MD *EVP_sha256(void) { return &sha256; }
 const EVP_MD *EVP_sha384(void) { return &sha384; }
@@ -130,7 +130,7 @@ const EVP_MD *EVP_shake128(void) { return &shake128; }
 const EVP_MD *EVP_shake256(void) { return &shake256; }
 
 EVP_MD *EVP_MD_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *properties) {
-    EVP_MD *md = (!properties || !*properties) ? digest_by_name(libctx, name) : NULL;
+    EVP_MD *md = (!properties || !*properties) ? compat_digest_in_context(libctx, name) : NULL;
     if (!EVP_MD_up_ref(md)) compat_error(BAD_DIGEST);
     return md;
 }
@@ -177,13 +177,13 @@ EVP_KDF *EVP_KDF_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *
     return NULL;
 }
 
-static int retain_context(OSSL_LIB_CTX *ctx) {
+int compat_libctx_up_ref(OSSL_LIB_CTX *ctx) {
     if (ctx) atomic_fetch_add(&ctx->refs, 1);
     return 1;
 }
 
 int EVP_MD_up_ref(EVP_MD *md) {
-    return md && retain_context(md->owner);
+    return md && compat_libctx_up_ref(md->owner);
 }
 
 void EVP_MD_free(EVP_MD *md) {
@@ -191,7 +191,7 @@ void EVP_MD_free(EVP_MD *md) {
 }
 
 int EVP_CIPHER_up_ref(EVP_CIPHER *cipher) {
-    return cipher && retain_context(cipher->owner);
+    return cipher && compat_libctx_up_ref(cipher->owner);
 }
 
 void EVP_CIPHER_free(EVP_CIPHER *cipher) {
@@ -199,7 +199,7 @@ void EVP_CIPHER_free(EVP_CIPHER *cipher) {
 }
 
 int EVP_MAC_up_ref(EVP_MAC *mac) {
-    return mac && retain_context(mac->owner);
+    return mac && compat_libctx_up_ref(mac->owner);
 }
 
 void EVP_MAC_free(EVP_MAC *mac) {
@@ -207,7 +207,7 @@ void EVP_MAC_free(EVP_MAC *mac) {
 }
 
 int EVP_KDF_up_ref(EVP_KDF *kdf) {
-    return kdf && retain_context(kdf->owner);
+    return kdf && compat_libctx_up_ref(kdf->owner);
 }
 
 void EVP_KDF_free(EVP_KDF *kdf) {
@@ -215,7 +215,7 @@ void EVP_KDF_free(EVP_KDF *kdf) {
 }
 
 int EVP_MD_is_a(const EVP_MD *md, const char *name) {
-    const EVP_MD *match = digest_by_name(NULL, name);
+    const EVP_MD *match = compat_digest_in_context(NULL, name);
     return md && match && md->type == match->type;
 }
 
@@ -507,7 +507,7 @@ static int digest_signature_init(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, OSSL_LIB_
     int ok;
     if (key->type == EVP_PKEY_RSA || key->type == EVP_PKEY_EC) {
         ok = sign ? EVP_PKEY_sign_init(next) : EVP_PKEY_verify_init(next);
-        ok = ok && EVP_PKEY_CTX_set_signature_md(next, md ? md : EVP_sha256()) &&
+        ok = ok && EVP_PKEY_CTX_set_signature_md(next, md ? md : compat_digest_in_context(libctx, "SHA256")) &&
              (!params || EVP_PKEY_CTX_set_params(next, params)) &&
              EVP_PKEY_CTX_get_signature_md(next, &md) && EVP_DigestInit_ex(ctx, md, NULL);
     } else {
@@ -536,14 +536,14 @@ int EVP_DigestVerifyInit(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const EVP_MD *md,
 
 int EVP_DigestSignInit_ex(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const char *mdname, OSSL_LIB_CTX *libctx,
                           const char *propq, EVP_PKEY *key, const OSSL_PARAM params[]) {
-    const EVP_MD *md = mdname ? compat_digest_by_name(mdname) : NULL;
+    const EVP_MD *md = mdname ? compat_digest_in_context(libctx, mdname) : NULL;
     if (mdname && !md) return compat_error(BAD_DIGEST);
     return digest_signature_init(ctx, pctx, libctx, propq, key, md, params, 1);
 }
 
 int EVP_DigestVerifyInit_ex(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx, const char *mdname, OSSL_LIB_CTX *libctx,
                             const char *propq, EVP_PKEY *key, const OSSL_PARAM params[]) {
-    const EVP_MD *md = mdname ? compat_digest_by_name(mdname) : NULL;
+    const EVP_MD *md = mdname ? compat_digest_in_context(libctx, mdname) : NULL;
     if (mdname && !md) return compat_error(BAD_DIGEST);
     return digest_signature_init(ctx, pctx, libctx, propq, key, md, params, 0);
 }

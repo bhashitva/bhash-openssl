@@ -42,6 +42,7 @@ static const struct variant variants[] = {
 
 enum operation { NONE, KEYGEN, IMPORT, ENCAPSULATE, DECAPSULATE, SIGN, VERIFY, DERIVE };
 struct evp_pkey_ctx_st {
+    OSSL_LIB_CTX *libctx;
     const struct variant *variant;
     EVP_PKEY *key;
     enum operation operation;
@@ -119,7 +120,7 @@ int EVP_PKEY_get_size(const EVP_PKEY *key) {
     return (int)v->output_size;
 }
 
-static EVP_PKEY_CTX *new_context(const struct variant *v, EVP_PKEY *key) {
+static EVP_PKEY_CTX *new_context(OSSL_LIB_CTX *libctx, const struct variant *v, EVP_PKEY *key) {
     if (!v) {
         compat_error(BAD_KEY);
         return NULL;
@@ -129,6 +130,8 @@ static EVP_PKEY_CTX *new_context(const struct variant *v, EVP_PKEY *key) {
         compat_error(NO_MEMORY);
         return NULL;
     }
+    compat_libctx_up_ref(libctx);
+    ctx->libctx = libctx;
     ctx->variant = v;
     if (key) EVP_PKEY_up_ref(key);
     ctx->key = key;
@@ -136,20 +139,20 @@ static EVP_PKEY_CTX *new_context(const struct variant *v, EVP_PKEY *key) {
 }
 
 EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_name(OSSL_LIB_CTX *libctx, const char *name, const char *propq) {
-    if (!libctx && (!propq || !*propq)) {
+    if (!propq || !*propq) {
         for (size_t i = 0; i < sizeof(variants)/sizeof(variants[0]); i++)
-            if (compat_same_name(name, variants[i].name)) return new_context(&variants[i], NULL);
+            if (compat_same_name(name, variants[i].name)) return new_context(libctx, &variants[i], NULL);
     }
     compat_error(BAD_ARGUMENT);
     return NULL;
 }
 
 EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_pkey(OSSL_LIB_CTX *libctx, EVP_PKEY *key, const char *propq) {
-    if (libctx || !key || (propq && *propq)) {
+    if (!key || (propq && *propq)) {
         compat_error(BAD_ARGUMENT);
         return NULL;
     }
-    return new_context(by_id(key->type), key);
+    return new_context(libctx, by_id(key->type), key);
 }
 
 EVP_PKEY_CTX *EVP_PKEY_CTX_new(EVP_PKEY *key, ENGINE *engine) {
@@ -165,7 +168,11 @@ EVP_PKEY_CTX *EVP_PKEY_CTX_new_id(int id, ENGINE *engine) {
         compat_error(BAD_ARGUMENT);
         return NULL;
     }
-    return new_context(by_id(id), NULL);
+    return new_context(NULL, by_id(id), NULL);
+}
+
+OSSL_LIB_CTX *EVP_PKEY_CTX_get0_libctx(EVP_PKEY_CTX *ctx) {
+    return ctx ? ctx->libctx : NULL;
 }
 
 static void assign_digest(const EVP_MD **slot, const EVP_MD *md) {
@@ -181,6 +188,7 @@ void EVP_PKEY_CTX_free(EVP_PKEY_CTX *ctx) {
     EVP_PKEY_free(ctx->key);
     assign_digest(&ctx->rsa.digest, NULL);
     assign_digest(&ctx->rsa.mgf, NULL);
+    OSSL_LIB_CTX_free(ctx->libctx);
     compat_clear(ctx, sizeof(*ctx));
     free(ctx);
 }
@@ -329,7 +337,7 @@ static int rsa_signature_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
         } else return compat_error(BAD_ARGUMENT);
 
         if (!strcmp(p->key, OSSL_SIGNATURE_PARAM_DIGEST) || !strcmp(p->key, OSSL_SIGNATURE_PARAM_MGF1_DIGEST)) {
-            const EVP_MD *md = compat_digest_by_name(name);
+            const EVP_MD *md = compat_digest_in_context(ctx->libctx, name);
             if (!rsa_digest(md)) return compat_error(BAD_DIGEST);
             if (!strcmp(p->key, OSSL_SIGNATURE_PARAM_DIGEST)) next.digest = md;
             else {
@@ -396,7 +404,7 @@ static int ec_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM *p) {
     if (p[1].key || !param_name_string(p, name)) return compat_error(BAD_ARGUMENT);
     if (!strcmp(p->key, OSSL_PKEY_PARAM_GROUP_NAME)) return EVP_PKEY_CTX_set_group_name(ctx, name);
     if (!strcmp(p->key, OSSL_SIGNATURE_PARAM_DIGEST))
-        return EVP_PKEY_CTX_set_signature_md(ctx, compat_digest_by_name(name));
+        return EVP_PKEY_CTX_set_signature_md(ctx, compat_digest_in_context(ctx->libctx, name));
     return compat_error(BAD_ARGUMENT);
 }
 

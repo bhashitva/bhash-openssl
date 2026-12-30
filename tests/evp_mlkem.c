@@ -6,7 +6,7 @@ struct variant {
 };
 
 static void encapsulate(const struct variant *v, EVP_PKEY *key, unsigned char *ciphertext, unsigned char *secret) {
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, key, NULL);
     CHECK(ctx && EVP_PKEY_encapsulate_init(ctx, NULL) > 0);
     size_t n = 0, m = 0;
     CHECK(EVP_PKEY_encapsulate(ctx, NULL, &n, NULL, &m) > 0 && n == v->ciphertext && m == 32);
@@ -17,7 +17,7 @@ static void encapsulate(const struct variant *v, EVP_PKEY *key, unsigned char *c
 static void decapsulate(const struct variant *v, EVP_PKEY *key, const unsigned char *ciphertext,
                         const unsigned char *expected) {
     unsigned char secret[32];
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libctx, key, NULL);
     CHECK(ctx && EVP_PKEY_decapsulate_init(ctx, NULL) > 0);
     size_t n = 0;
     CHECK(EVP_PKEY_decapsulate(ctx, NULL, &n, ciphertext, v->ciphertext) > 0 && n == 32);
@@ -28,7 +28,7 @@ static void decapsulate(const struct variant *v, EVP_PKEY *key, const unsigned c
 
 static void produce(const struct variant *v, const char *prefix) {
     unsigned char seed[64], pub[1568], priv[3168], ciphertext[1568], secret[32];
-    EVP_PKEY *key = EVP_PKEY_Q_keygen(NULL, NULL, v->name);
+    EVP_PKEY *key = EVP_PKEY_Q_keygen(libctx, NULL, v->name);
     CHECK(key && EVP_PKEY_is_a(key, v->name) && EVP_PKEY_get_size(key) == (int)v->ciphertext);
     extract(key, OSSL_PKEY_PARAM_ML_KEM_SEED, seed, sizeof(seed));
     extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, v->pub);
@@ -50,7 +50,7 @@ static void consume(const struct variant *v, const char *prefix, const char *pee
     fixture(peer, v->name, "priv", priv, v->priv, 0);
     fixture(peer, v->name, "ct", ciphertext, v->ciphertext, 0);
     fixture(peer, v->name, "ss", secret, sizeof(secret), 0);
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, v->name, NULL);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(libctx, v->name, NULL);
     OSSL_PARAM params[] = {OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_KEM_SEED, seed, sizeof(seed)),
                            OSSL_PARAM_construct_end()};
     EVP_PKEY *key = NULL;
@@ -87,7 +87,7 @@ static void verify_reply(const struct variant *v, const char *prefix, const char
 #if defined(BHASH_OPENSSL_EVP_H) && !defined(BHASH_REFERENCE)
 static void rejection_tests(const struct variant *v) {
     unsigned char pub[1568], priv[3168], ciphertext[1568], secret[32], rejected[32];
-    EVP_PKEY *key = EVP_PKEY_Q_keygen(NULL, NULL, v->name);
+    EVP_PKEY *key = EVP_PKEY_Q_keygen(libctx, NULL, v->name);
     CHECK(key);
     extract(key, OSSL_PKEY_PARAM_PUB_KEY, pub, v->pub);
     extract(key, OSSL_PKEY_PARAM_PRIV_KEY, priv, v->priv);
@@ -118,7 +118,7 @@ static void rejection_tests(const struct variant *v) {
     decapsulate(v, key, ciphertext, rejected);
     EVP_PKEY_free(key);
     EVP_PKEY_CTX_free(ctx);
-    ctx = EVP_PKEY_CTX_new_from_name(NULL, v->name, NULL);
+    ctx = EVP_PKEY_CTX_new_from_name(libctx, v->name, NULL);
     CHECK(ctx && EVP_PKEY_fromdata_init(ctx) > 0);
     EVP_PKEY *invalid = NULL;
     pub[0] = 255;
@@ -135,6 +135,8 @@ static void rejection_tests(const struct variant *v) {
 #endif
 
 int main(int argc, char **argv) {
+    libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
     static const struct variant variants[] = {
         {"ML-KEM-512", 800, 1632, 768}, {"ML-KEM-768", 1184, 2400, 1088}, {"ML-KEM-1024", 1568, 3168, 1568}
     };
@@ -150,7 +152,11 @@ int main(int argc, char **argv) {
             consume(v, argv[2], argv[3]);
         } else if (argc == 4 && !strcmp(argv[1], "verify")) {
             verify_reply(v, argv[2], argv[3]);
-        } else return 1;
+        } else {
+            OSSL_LIB_CTX_free(libctx);
+            return 1;
+        }
     }
+    OSSL_LIB_CTX_free(libctx);
     return 0;
 }

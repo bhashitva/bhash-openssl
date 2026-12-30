@@ -147,6 +147,16 @@ Each operation context retains its method. Release each fetch with the matching
 the library context with `OSSL_LIB_CTX_free` after its operations.
 [Interoperability fixture](tests/evp_libctx.c)
 
+`EVP_PKEY_CTX_new_from_name`, `EVP_PKEY_CTX_new_from_pkey` and `EVP_PKEY_Q_keygen`
+accept either library context for RSA, EC, Ed25519, X25519, ML-KEM, ML-DSA and
+SLH-DSA. Pass `NULL` or an empty string for the property query. For example,
+`EVP_PKEY_Q_keygen(libctx, NULL, "EC", "prime256v1")` generates a P-256 key.
+
+`EVP_PKEY_CTX_get0_libctx` returns the borrowed context supplied at construction,
+or `NULL` for the default. Keep the library context alive until you finish using
+its keys and operations. A key operation can use a different context from the one
+that generated the key.
+
 ### SHA-3 digests
 
 Include `<openssl/evp.h>`. Use `EVP_sha3_224()`, `EVP_sha3_256()`, `EVP_sha3_384()`
@@ -419,7 +429,7 @@ and exchanges ciphertext and tags with OpenSSL in both directions.
 
 Generate a key pair with `EVP_PKEY_Q_keygen(NULL, NULL, "ML-KEM-512")` or use
 `EVP_PKEY_CTX_new_from_name`, `EVP_PKEY_keygen_init` and `EVP_PKEY_generate`.
-The default library context and an empty property query are supported.
+Use an explicit or default library context and an empty property query.
 To reproduce a key pair, set the 64-byte `seed` with `EVP_PKEY_CTX_set_params`
 after key generation initialization.
 

@@ -21,10 +21,10 @@ static int verify_message(EVP_PKEY *key, const unsigned char *message, size_t le
     return ok;
 }
 
-static void check_message_api(EVP_PKEY *private_key, EVP_PKEY *public_key) {
+static void check_message_api(OSSL_LIB_CTX *libctx, EVP_PKEY *private_key, EVP_PKEY *public_key) {
     EVP_SIGNATURE *algorithm = EVP_SIGNATURE_fetch(NULL, "ED25519", NULL);
-    EVP_PKEY_CTX *sign = EVP_PKEY_CTX_new_from_pkey(NULL, private_key, NULL);
-    EVP_PKEY_CTX *verify = EVP_PKEY_CTX_new_from_pkey(NULL, public_key, NULL);
+    EVP_PKEY_CTX *sign = EVP_PKEY_CTX_new_from_pkey(libctx, private_key, NULL);
+    EVP_PKEY_CTX *verify = EVP_PKEY_CTX_new_from_pkey(libctx, public_key, NULL);
     CHECK(algorithm && sign && verify);
     CHECK(EVP_PKEY_sign_message_init(sign, algorithm, NULL) == 1);
     CHECK(EVP_PKEY_verify_message_init(verify, algorithm, NULL) == 1);
@@ -97,19 +97,22 @@ static void check_messages(const char *peer, EVP_PKEY *private_key, EVP_PKEY *pu
 
 int main(int argc, char **argv) {
     CHECK(argc == 3);
+    OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
     const char *peer = argv[2];
     EVP_PKEY *private_key = NULL, *public_key = NULL;
     if (!strcmp(argv[1], "generate")) {
-        private_key = generate_key(peer);
+        private_key = generate_key(libctx, peer);
     } else {
         CHECK(!strcmp(argv[1], "verify"));
         check_imports(peer, &private_key, &public_key);
         check_errors(private_key, public_key);
-        check_message_api(private_key, public_key);
+        check_message_api(libctx, private_key, public_key);
     }
     check_messages(peer, private_key, public_key);
     EVP_PKEY_free(private_key);
     EVP_PKEY_free(public_key);
+    OSSL_LIB_CTX_free(libctx);
     printf("EVP Ed25519 %s %s passed\n", argv[1], peer);
     return 0;
 }

@@ -1,4 +1,5 @@
 #include <openssl/core_names.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
@@ -58,15 +59,17 @@ static void same_key(EVP_PKEY *a, EVP_PKEY *b) {
     CHECK(size > 0 && size == i2d_PUBKEY(b, &q) && !memcmp(first, second, (size_t)size));
 }
 
-static EVP_PKEY *generate(const char *name) {
-    if (!strcmp(name, "RSA")) return EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048);
-    if (!strcmp(name, "P256")) return EVP_PKEY_Q_keygen(NULL, NULL, "EC", "prime256v1");
-    if (!strcmp(name, "P384")) return EVP_PKEY_Q_keygen(NULL, NULL, "EC", "secp384r1");
-    return EVP_PKEY_Q_keygen(NULL, NULL, name);
+static EVP_PKEY *generate(OSSL_LIB_CTX *libctx, const char *name) {
+    if (!strcmp(name, "RSA")) return EVP_PKEY_Q_keygen(libctx, NULL, "RSA", (size_t)2048);
+    if (!strcmp(name, "P256")) return EVP_PKEY_Q_keygen(libctx, NULL, "EC", "prime256v1");
+    if (!strcmp(name, "P384")) return EVP_PKEY_Q_keygen(libctx, NULL, "EC", "secp384r1");
+    return EVP_PKEY_Q_keygen(libctx, NULL, name);
 }
 
 static void write_files(const char *peer, const char *name, const EVP_CIPHER *cipher) {
-    EVP_PKEY *key = generate(name);
+    OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+    CHECK(libctx);
+    EVP_PKEY *key = generate(libctx, name);
     CHECK(key);
     BIO *bio = file(peer, name, "public.pem", "wb");
     CHECK(PEM_write_bio_PUBKEY(bio, key) == 1);
@@ -80,6 +83,7 @@ static void write_files(const char *peer, const char *name, const EVP_CIPHER *ci
     CHECK(i2d_PKCS8PrivateKey_bio(bio, key, cipher, binary_password, sizeof(binary_password), NULL, NULL) == 1);
     BIO_free(bio);
     EVP_PKEY_free(key);
+    OSSL_LIB_CTX_free(libctx);
 }
 
 static int binary_cb(char *buf, int size, int writing, void *userdata) {
