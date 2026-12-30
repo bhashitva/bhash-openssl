@@ -11,6 +11,7 @@ src/pki_cms_format.bhash
 src/pki_cms_sign.bhash
 src/pki_cms_multipart.bhash
 src/pki_cms_rsa.bhash
+src/pki_cms_ec.bhash
 src/pki_pfx.bhash
 src/pki_tls_cli.bhash
 src/pki_tls_io.bhash

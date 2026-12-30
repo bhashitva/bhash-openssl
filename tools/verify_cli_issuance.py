@@ -440,6 +440,94 @@ def check_cms():
         raise RuntimeError("Failed CMS operation published output")
 
 
+def check_cms_encryption():
+    message = "issue-cms-encrypt.bin"
+    payload = b"CMS authenticated encryption\x00\xff\r\n" + bytes(range(256)) * 5
+    Path(message).write_bytes(payload)
+    recipients = {}
+    for name in ("rsa", "p256", "p384"):
+        cert = f"issue-cms-recipient-{name}.pem"
+        usage = "keyEncipherment" if name == "rsa" else "keyAgreement"
+        run(openssl, "req", "-new", "-x509", "-key", keys[name], "-subj", f"/CN=Recipient-{name}",
+            "-days", "1", "-addext", "keyUsage=critical," + usage, "-out", cert)
+        recipients[name] = (cert, keys[name])
+    # A second P-256 recipient exercises key-only selection within one curve.
+    second = "issue-cms-recipient-second.pem"
+    other = "issue-pfx-p256-other.pem"
+    run(openssl, "req", "-new", "-x509", "-key", other, "-subj", "/CN=Second", "-days", "1", "-out", second)
+    recipients["second"] = (second, other)
+
+    def exchange(producer, label, names, form, *options):
+        consumer = openssl if producer == bhash else bhash
+        path = f"issue-envelope-{label}.{form.lower()}"
+        args = ["cms", "-encrypt", "-binary", "-aes-256-gcm", "-in", message, "-outform", form, "-out", path]
+        for name in names:
+            args.extend(["-recip", recipients[name][0]])
+        run(producer, *args, *options)
+        for name in names:
+            cert, key = recipients[name]
+            output = path + "." + name
+            args = ["cms", "-decrypt", "-binary", "-inform", form, "-in", path, "-inkey", key]
+            run(consumer, *args, "-recip", cert, "-out", output)
+            if Path(output).read_bytes() != payload:
+                raise RuntimeError(f"{name} recovered different content from {path}")
+            if consumer == bhash:
+                run(bhash, *args, "-out", output + ".key")
+                if Path(output + ".key").read_bytes() != payload:
+                    raise RuntimeError(f"Key-only decryption failed for {name} in {path}")
+        return path
+
+    for name, md in (("p256", "sha256"), ("p384", "sha384")):
+        path = exchange(bhash, name + "-native", [name], "DER")
+        exchange(openssl, name + "-peer", [name], "DER", "-keyopt", "ecdh_kdf_md:" + md)
+        exchange(openssl, name + "-default", [name], "DER")
+        run(bhash, "cms", "-decrypt", "-in", path, "-inkey", f"issue-sec1-{name}.pem",
+            "-out", path + ".sec1")
+        if Path(path + ".sec1").read_bytes() != payload:
+            raise RuntimeError(f"SEC1 key failed for {name}")
+        print(f"CMS encryption interoperability passed for {name}", flush=True)
+
+    names = ("p384", "rsa", "p256", "second")
+    mixed = exchange(bhash, "mixed", names, "DER")
+    exchange(openssl, "peer-mixed", names, "DER")
+    exchange(bhash, "mixed", names, "PEM")
+    exchange(openssl, "peer-mixed", names, "SMIME")
+    exchange(bhash, "mixed", names, "SMIME")
+    exchange(openssl, "peer-mixed", names, "PEM")
+    exchange(openssl, "peer-sha512", ["p256"], "DER", "-keyopt", "ecdh_kdf_md:sha512")
+
+    der = Path(mixed).read_bytes()
+    if der.count(bytes.fromhex("060960864801650304012d")) != 3:
+        raise RuntimeError("Expected a separate AES-256 wrap for each EC recipient")
+    if der.count(bytes.fromhex("06062b8104010b01")) != 2 or der.count(bytes.fromhex("06062b8104010b02")) != 1:
+        raise RuntimeError("Wrong ECDH digest identifiers")
+    invalid = "issue-envelope-rejected.bin"
+    for cert in ("issue-cms-p256.pem", "issue-cms-p384.pem", "issue-cms-ed.pem"):
+        run(bhash, "cms", "-encrypt", "-aes-256-gcm", "-in", message, "-recip", cert,
+            "-out", invalid, reject=True)
+    for cert, key in ((recipients["p256"][0], keys["p384"]), (recipients["p384"][0], keys["rsa"]),
+                      ("issue-cms-p256.pem", keys["p256"])):
+        run(bhash, "cms", "-decrypt", "-in", mixed, "-recip", cert, "-inkey", key,
+            "-out", invalid, reject=True)
+    run(bhash, "cms", "-decrypt", "-in", mixed, "-inkey", "issue-pfx-p384-other.pem", "-out", invalid, reject=True)
+    if Path(invalid).exists():
+        raise RuntimeError("Rejected CMS operation published output")
+
+    path = "issue-envelope-p256-native.der"
+    der = Path(path).read_bytes()
+    point = der.index(bytes.fromhex("03420004")) + 4
+    wrapped = der.index(bytes.fromhex("0428"), point + 64) + 2
+    for label, damaged in (("point", der[:point] + bytes(64) + der[point + 64:]),
+                           ("wrap", der[:wrapped] + bytes([der[wrapped] ^ 1]) + der[wrapped + 1:]),
+                           ("tag", der[:-1] + bytes([der[-1] ^ 1]))):
+        bad = f"issue-envelope-bad-{label}.der"
+        Path(bad).write_bytes(damaged)
+        Path(invalid).write_bytes(b"previous output")
+        run(bhash, "cms", "-decrypt", "-in", bad, "-inkey", keys["p256"], "-out", invalid, reject=True)
+        if Path(invalid).read_bytes() != b"previous output":
+            raise RuntimeError(f"Failed decryption overwrote output for {label}")
+
+
 prepare()
 check_matrix()
 check_chain()
@@ -451,3 +539,5 @@ check_pfx()
 print("Mixed-key PKCS#12 interoperability passed with OpenSSL", flush=True)
 check_cms()
 print("Mixed-key CMS interoperability passed with OpenSSL", flush=True)
+check_cms_encryption()
+print("Mixed RSA and EC CMS encryption interoperability passed with OpenSSL", flush=True)
