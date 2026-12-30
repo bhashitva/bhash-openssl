@@ -109,7 +109,7 @@ initialization. The caller owns the inputs. A standalone store accepts
 PEM trust files, hashed directories and explicit roots. See the
 [shared tests](tests/openssl_compat.c) for chain ownership and error handling.
 
-### Library contexts and digest lookup
+### Library contexts, providers and digest lookup
 
 Include `<openssl/crypto.h>` and `<openssl/evp.h>`. For KDFs, include
 `<openssl/kdf.h>` as well. Create an independent
@@ -123,6 +123,20 @@ in either context.
 | `EVP_CIPHER_fetch` | AES-128, AES-192 and AES-256 in CBC or GCM mode, ChaCha20-Poly1305 |
 | `EVP_MAC_fetch` | HMAC |
 | `EVP_KDF_fetch` | HKDF, PBKDF2 |
+
+Include `<openssl/provider.h>` to manage the built-in `default` provider.
+`OSSL_PROVIDER_available(libctx, "default")` or the first algorithm fetch
+activates it automatically unless an explicit load was attempted first.
+An explicit load attempt, even a failed one, disables that automatic fallback
+in the selected context. Provider names are case-sensitive. Only `default`
+can be loaded, and unavailable names return `NULL` and record an error.
+
+Use `OSSL_PROVIDER_load(libctx, "default")` to obtain a handle.
+`OSSL_PROVIDER_get0_name` returns its borrowed name. Call `OSSL_PROVIDER_unload`
+once for each successful load. After the last explicit unload, a context
+without automatic activation requires another explicit load before new fetches
+can succeed. Previously fetched methods remain usable.
+[OpenSSL default provider](https://docs.openssl.org/3.5/man7/OSSL_PROVIDER-default/)
 
 The built-in algorithms match `provider=default` and `fips=no`. A missing
 property compares as `no`. Use comma-separated clauses with `=` or `!=`.
