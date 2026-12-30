@@ -50,7 +50,7 @@ def check_hkdf():
                                                "hexkey:" + prk.hex(), *info])
         if expanded != compare("HKDF", size + 1, base + info + ["mode:EXTRACT_AND_EXPAND"]):
             raise RuntimeError(f"HKDF split modes disagree for {digest}")
-        compare("hkdf", size + 3, [f"digest:{digest}", "key:secret"])
+        compare("hkdf", size + 3, [f"digest:{digest}", "key:secret", "mode:extract_and_expand"])
         compare("HKDF", size + 2, [f"digest:{digest}", "key:" + "k" * 150, "salt:" + "s" * 137,
                                    "info:" + "i" * 300])
     # RFC 5869 test case 1.
