@@ -109,6 +109,23 @@ enum compat_error {
 int compat_error_at(enum compat_error code, const char *file, int line, const char *function);
 #define compat_error(code) compat_error_at((code), __FILE__, __LINE__, __func__)
 void compat_clear(void *ptr, size_t length);
+struct evp_cipher_st {
+    const char *name, *alias;
+    int key_length, mode;
+    OSSL_LIB_CTX *owner;
+};
+
+struct evp_mac_st {
+    const char *name;
+    OSSL_LIB_CTX *owner;
+};
+
+struct evp_kdf_st {
+    const char *name, *description;
+    enum { COMPAT_HKDF, COMPAT_PBKDF2 } kind;
+    OSSL_LIB_CTX *owner;
+};
+
 int compat_same_name(const char *a, const char *b);
 const EVP_MD *compat_digest_by_name(const char *name);
 int compat_hmac_set_key(EVP_MAC_CTX *ctx, const EVP_MD *md, const unsigned char *key, size_t keylen);

@@ -1,6 +1,9 @@
+#include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/kdf.h>
+#include <openssl/params.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +50,139 @@ static void check_methods(OSSL_LIB_CTX *ctx) {
     }
 }
 
+static void compare_output(FILE *file, int write, const unsigned char *data, size_t length) {
+    unsigned char expected[EVP_MAX_MD_SIZE];
+    CHECK(length <= sizeof(expected));
+    if (write) CHECK(fwrite(data, 1, length, file) == length);
+    else {
+        CHECK(fread(expected, 1, length, file) == length);
+        CHECK(!memcmp(data, expected, length));
+    }
+}
+
+static void check_ciphers(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int write) {
+    static const char *const names[] = {
+        "AES-128-CBC", "aes-192-cbc", "AES-256-CBC", "AES-128-GCM", "AES-192-GCM", "AES-256-GCM",
+        "ChaCha20-Poly1305"
+    };
+    unsigned char key[32] = {1}, iv[16] = {2};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        EVP_CIPHER *cipher = EVP_CIPHER_fetch(first, names[i], "");
+        EVP_CIPHER *other = EVP_CIPHER_fetch(second, names[i], NULL);
+        EVP_CIPHER *builtin = EVP_CIPHER_fetch(NULL, names[i], NULL);
+        CHECK(cipher && other && builtin && cipher != other && cipher != builtin);
+        CHECK(EVP_CIPHER_is_a(cipher, names[i]) && EVP_CIPHER_up_ref(cipher));
+        CHECK(!strcmp(EVP_CIPHER_get0_name(cipher), EVP_CIPHER_get0_name(builtin)));
+        CHECK(EVP_CIPHER_get_key_length(cipher) == EVP_CIPHER_get_key_length(builtin));
+        CHECK(EVP_CIPHER_get_iv_length(cipher) == EVP_CIPHER_get_iv_length(builtin));
+        int aead = EVP_CIPHER_get_mode(cipher) != EVP_CIPH_CBC_MODE;
+        EVP_CIPHER_free(builtin);
+        EVP_CIPHER_free(cipher);
+
+        EVP_CIPHER_CTX *enc = EVP_CIPHER_CTX_new(), *copy = EVP_CIPHER_CTX_new();
+        CHECK(enc && copy && EVP_CipherInit_ex2(enc, cipher, key, iv, 1, NULL));
+        EVP_CIPHER_free(cipher);
+        CHECK(EVP_CIPHER_CTX_copy(copy, enc));
+        EVP_CIPHER_CTX_free(enc);
+        CHECK(EVP_CIPHER_is_a(EVP_CIPHER_CTX_get0_cipher(copy), names[i]));
+        unsigned char ciphertext[64], tag[16], plain[64];
+        int count = 0, tail = 0;
+        CHECK(EVP_CipherUpdate(copy, ciphertext, &count, message, sizeof(message)));
+        CHECK(EVP_CipherFinal_ex(copy, ciphertext + count, &tail));
+        int length = count + tail;
+        compare_output(file, write, ciphertext, length);
+        if (aead) {
+            CHECK(EVP_CIPHER_CTX_ctrl(copy, EVP_CTRL_AEAD_GET_TAG, sizeof(tag), tag));
+            compare_output(file, write, tag, sizeof(tag));
+        }
+        CHECK(EVP_CIPHER_CTX_reset(copy));
+        CHECK(EVP_CipherInit_ex2(copy, other, key, iv, 0, NULL));
+        EVP_CIPHER_free(other);
+        CHECK(EVP_CipherUpdate(copy, plain, &count, ciphertext, length));
+        if (aead) CHECK(EVP_CIPHER_CTX_ctrl(copy, EVP_CTRL_AEAD_SET_TAG, sizeof(tag), tag));
+        CHECK(EVP_CipherFinal_ex(copy, plain + count, &tail));
+        CHECK((size_t)(count + tail) == sizeof(message) && !memcmp(plain, message, sizeof(message)));
+        EVP_CIPHER_CTX_free(copy);
+    }
+}
+
+static void check_mac(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int write) {
+    EVP_MAC *mac = EVP_MAC_fetch(first, "hmac", ""), *other = EVP_MAC_fetch(second, "HMAC", NULL);
+    CHECK(mac && other && mac != other && EVP_MAC_is_a(mac, "HMAC") && EVP_MAC_up_ref(mac));
+    EVP_MAC_free(other);
+    EVP_MAC_free(mac);
+    EVP_MAC_CTX *ctx = EVP_MAC_CTX_new(mac);
+    CHECK(ctx);
+    EVP_MAC_free(mac);
+    char digest[] = "SHA256";
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, digest, 0),
+        OSSL_PARAM_construct_end()
+    };
+    unsigned char key[32] = {3}, output[32], expected[32];
+    size_t length = 0;
+    CHECK(EVP_MAC_CTX_set_params(ctx, params));
+    CHECK(EVP_MAC_init(ctx, key, sizeof(key), NULL));
+    CHECK(EVP_MAC_update(ctx, message, 5));
+    EVP_MAC_CTX *copy = EVP_MAC_CTX_dup(ctx);
+    EVP_MAC_CTX_free(ctx);
+    CHECK(copy && EVP_MAC_CTX_get0_mac(copy) == mac);
+    CHECK(EVP_MAC_update(copy, message + 5, sizeof(message) - 5));
+    CHECK(EVP_MAC_final(copy, output, &length, sizeof(output)) && length == sizeof(output));
+    EVP_MAC_CTX_free(copy);
+    CHECK(EVP_Q_mac(second, "HMAC", NULL, digest, NULL, key, sizeof(key), message, sizeof(message),
+                    expected, sizeof(expected), &length));
+    CHECK(length == sizeof(output) && !memcmp(output, expected, length));
+    compare_output(file, write, output, length);
+}
+
+static void check_kdf(OSSL_LIB_CTX *first, OSSL_LIB_CTX *second, FILE *file, int write, const char *name) {
+    EVP_KDF *kdf = EVP_KDF_fetch(first, name, ""), *other = EVP_KDF_fetch(second, name, NULL);
+    CHECK(kdf && other && kdf != other && EVP_KDF_is_a(kdf, name) && EVP_KDF_up_ref(kdf));
+    EVP_KDF_free(other);
+    EVP_KDF_free(kdf);
+    EVP_KDF_CTX *ctx = EVP_KDF_CTX_new(kdf);
+    CHECK(ctx);
+    EVP_KDF_free(kdf);
+    char digest[] = "SHA256";
+    unsigned char key[32] = {4}, salt[16] = {5}, output[32];
+    unsigned int rounds = 2048;
+    int hkdf = EVP_KDF_is_a(kdf, "HKDF");
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest, 0),
+        OSSL_PARAM_construct_octet_string(hkdf ? OSSL_KDF_PARAM_KEY : OSSL_KDF_PARAM_PASSWORD, key, sizeof(key)),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, salt, sizeof(salt)),
+        hkdf ? OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, key, 8)
+             : OSSL_PARAM_construct_uint(OSSL_KDF_PARAM_ITER, &rounds),
+        OSSL_PARAM_construct_end()
+    };
+    CHECK(EVP_KDF_CTX_set_params(ctx, params));
+    EVP_KDF_CTX *copy = EVP_KDF_CTX_dup(ctx);
+    EVP_KDF_CTX_free(ctx);
+    CHECK(copy && EVP_KDF_CTX_kdf(copy) == kdf);
+    CHECK(EVP_KDF_derive(copy, output, sizeof(output), NULL));
+    compare_output(file, write, output, sizeof(output));
+    EVP_KDF_CTX_reset(copy);
+    CHECK(EVP_KDF_CTX_kdf(copy) == kdf);
+    EVP_KDF_CTX_free(copy);
+}
+
+static void check_fetch_errors(OSSL_LIB_CTX *ctx) {
+    ERR_clear_error();
+    CHECK(!EVP_CIPHER_fetch(ctx, "missing-cipher", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_CIPHER_fetch(ctx, "AES-128-GCM", "provider=missing") && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_MAC_fetch(ctx, "missing-mac", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_MAC_fetch(ctx, "HMAC", "provider=missing") && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_KDF_fetch(ctx, "missing-kdf", NULL) && ERR_get_error());
+    ERR_clear_error();
+    CHECK(!EVP_KDF_fetch(ctx, "HKDF", "provider=missing") && ERR_get_error());
+    ERR_clear_error();
+}
+
 static void check_lifetime(OSSL_LIB_CTX *ctx, FILE *file, int write) {
     EVP_MD *md = EVP_MD_fetch(ctx, "SHA256", NULL);
     EVP_MD_CTX *active = EVP_MD_CTX_new();
@@ -74,11 +210,8 @@ static void check_lifetime(OSSL_LIB_CTX *ctx, FILE *file, int write) {
     CHECK(length == sizeof(digest) && !memcmp(digest, expected, sizeof(digest)));
     EVP_MD_free(retained);
 
-    if (write) CHECK(fwrite(digest, 1, sizeof(digest), file) == sizeof(digest));
-    else {
-        CHECK(fread(expected, 1, sizeof(expected), file) == sizeof(expected));
-        CHECK(!memcmp(digest, expected, sizeof(digest)) && fgetc(file) == EOF && !ferror(file));
-    }
+    compare_output(file, write, digest, sizeof(digest));
+    if (!write) CHECK(fgetc(file) == EOF && !ferror(file));
 }
 
 int main(int argc, char **argv) {
@@ -105,6 +238,12 @@ int main(int argc, char **argv) {
     CHECK(!EVP_MD_fetch(first, "SHA256", "provider=missing") && ERR_get_error());
     ERR_clear_error();
     check_methods(first);
+    check_fetch_errors(first);
+    check_ciphers(first, second, file, write);
+    check_mac(first, second, file, write);
+    check_kdf(first, second, file, write, "HKDF");
+    check_kdf(first, second, file, write, "pbkdf2");
+    puts("EVP cipher, MAC and KDF contexts passed");
     OSSL_LIB_CTX_free(first);
     CHECK(EVP_MD_is_a(b, "SHA2-256"));
     EVP_MD_free(b);

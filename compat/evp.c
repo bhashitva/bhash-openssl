@@ -1,5 +1,6 @@
 #include "internal.h"
 #include <openssl/core_names.h>
+#include <openssl/kdf.h>
 
 int compat_same_name(const char *a, const char *b) {
     if (!a || !b) return 0;
@@ -38,11 +39,39 @@ static EVP_MD *const digests[] = {
     &sha1, &sha256, &sha384, &sha512, &sha3_224, &sha3_256, &sha3_384, &sha3_512, &shake128, &shake256
 };
 
+static EVP_CIPHER cbc128 = {"AES-128-CBC", "AES128", 16, EVP_CIPH_CBC_MODE, NULL};
+static EVP_CIPHER cbc192 = {"AES-192-CBC", "AES192", 24, EVP_CIPH_CBC_MODE, NULL};
+static EVP_CIPHER cbc256 = {"AES-256-CBC", "AES256", 32, EVP_CIPH_CBC_MODE, NULL};
+static EVP_CIPHER aes128 = {"AES-128-GCM", "id-aes128-GCM", 16, EVP_CIPH_GCM_MODE, NULL};
+static EVP_CIPHER aes192 = {"AES-192-GCM", "id-aes192-GCM", 24, EVP_CIPH_GCM_MODE, NULL};
+static EVP_CIPHER aes256 = {"AES-256-GCM", "id-aes256-GCM", 32, EVP_CIPH_GCM_MODE, NULL};
+static EVP_CIPHER chacha = {"ChaCha20-Poly1305", NULL, 32, EVP_CIPH_STREAM_CIPHER, NULL};
+
+const EVP_CIPHER *EVP_aes_128_cbc(void) { return &cbc128; }
+const EVP_CIPHER *EVP_aes_192_cbc(void) { return &cbc192; }
+const EVP_CIPHER *EVP_aes_256_cbc(void) { return &cbc256; }
+const EVP_CIPHER *EVP_aes_128_gcm(void) { return &aes128; }
+const EVP_CIPHER *EVP_aes_192_gcm(void) { return &aes192; }
+const EVP_CIPHER *EVP_aes_256_gcm(void) { return &aes256; }
+const EVP_CIPHER *EVP_chacha20_poly1305(void) { return &chacha; }
+
+static EVP_CIPHER *const ciphers[] = {
+    &cbc128, &cbc192, &cbc256, &aes128, &aes192, &aes256, &chacha
+};
+
+static EVP_MAC hmac = {"HMAC", NULL};
+static EVP_KDF hkdf = {OSSL_KDF_NAME_HKDF, "HMAC-based extract-and-expand key derivation", COMPAT_HKDF, NULL};
+static EVP_KDF pbkdf2 = {OSSL_KDF_NAME_PBKDF2, "Password-based key derivation with HMAC", COMPAT_PBKDF2, NULL};
+static EVP_KDF *const kdfs[] = {&hkdf, &pbkdf2};
+
 // Each context owns a stable set of methods. A fetched method or active
 // operation keeps its context alive until the last reference is released.
 struct ossl_lib_ctx_st {
     atomic_uint refs;
-    EVP_MD methods[sizeof(digests) / sizeof(digests[0])];
+    EVP_MD digests[sizeof(digests) / sizeof(digests[0])];
+    EVP_CIPHER ciphers[sizeof(ciphers) / sizeof(ciphers[0])];
+    EVP_MAC hmac;
+    EVP_KDF kdfs[sizeof(kdfs) / sizeof(kdfs[0])];
 };
 
 OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
@@ -53,8 +82,18 @@ OSSL_LIB_CTX *OSSL_LIB_CTX_new(void) {
     }
     atomic_init(&ctx->refs, 1);
     for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i) {
-        ctx->methods[i] = *digests[i];
-        ctx->methods[i].owner = ctx;
+        ctx->digests[i] = *digests[i];
+        ctx->digests[i].owner = ctx;
+    }
+    for (size_t i = 0; i < sizeof(ciphers) / sizeof(ciphers[0]); ++i) {
+        ctx->ciphers[i] = *ciphers[i];
+        ctx->ciphers[i].owner = ctx;
+    }
+    ctx->hmac = hmac;
+    ctx->hmac.owner = ctx;
+    for (size_t i = 0; i < sizeof(kdfs) / sizeof(kdfs[0]); ++i) {
+        ctx->kdfs[i] = *kdfs[i];
+        ctx->kdfs[i].owner = ctx;
     }
     return ctx;
 }
@@ -71,7 +110,7 @@ static EVP_MD *digest_by_name(OSSL_LIB_CTX *ctx, const char *name) {
     else if (compat_same_name(name, "SHA-384") || compat_same_name(name, "SHA2-384")) name = "SHA384";
     else if (compat_same_name(name, "SHA-512") || compat_same_name(name, "SHA2-512")) name = "SHA512";
     for (size_t i = 0; i < sizeof(digests) / sizeof(digests[0]); ++i) {
-        EVP_MD *md = ctx ? &ctx->methods[i] : digests[i];
+        EVP_MD *md = ctx ? &ctx->digests[i] : digests[i];
         if (compat_same_name(name, md->name)) return md;
     }
     return NULL;
@@ -96,14 +135,83 @@ EVP_MD *EVP_MD_fetch(OSSL_LIB_CTX *libctx, const char *name, const char *propert
     return md;
 }
 
-int EVP_MD_up_ref(EVP_MD *md) {
-    if (!md) return 0;
-    if (md->owner) atomic_fetch_add(&md->owner->refs, 1);
+int EVP_CIPHER_is_a(const EVP_CIPHER *cipher, const char *name) {
+    return cipher && (compat_same_name(cipher->name, name) || compat_same_name(cipher->alias, name));
+}
+
+EVP_CIPHER *EVP_CIPHER_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
+    if (!properties || !*properties) {
+        for (size_t i = 0; i < sizeof(ciphers) / sizeof(ciphers[0]); ++i) {
+            EVP_CIPHER *cipher = libctx ? &libctx->ciphers[i] : ciphers[i];
+            if (EVP_CIPHER_is_a(cipher, algorithm)) {
+                EVP_CIPHER_up_ref(cipher);
+                return cipher;
+            }
+        }
+    }
+    compat_error(BAD_CIPHER);
+    return NULL;
+}
+
+EVP_MAC *EVP_MAC_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
+    EVP_MAC *mac = libctx ? &libctx->hmac : &hmac;
+    if ((!properties || !*properties) && EVP_MAC_is_a(mac, algorithm)) {
+        EVP_MAC_up_ref(mac);
+        return mac;
+    }
+    compat_error(BAD_MAC);
+    return NULL;
+}
+
+EVP_KDF *EVP_KDF_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties) {
+    if (!properties || !*properties) {
+        for (size_t i = 0; i < sizeof(kdfs) / sizeof(kdfs[0]); ++i) {
+            EVP_KDF *kdf = libctx ? &libctx->kdfs[i] : kdfs[i];
+            if (EVP_KDF_is_a(kdf, algorithm)) {
+                EVP_KDF_up_ref(kdf);
+                return kdf;
+            }
+        }
+    }
+    compat_error(BAD_KDF);
+    return NULL;
+}
+
+static int retain_context(OSSL_LIB_CTX *ctx) {
+    if (ctx) atomic_fetch_add(&ctx->refs, 1);
     return 1;
+}
+
+int EVP_MD_up_ref(EVP_MD *md) {
+    return md && retain_context(md->owner);
 }
 
 void EVP_MD_free(EVP_MD *md) {
     if (md) OSSL_LIB_CTX_free(md->owner);
+}
+
+int EVP_CIPHER_up_ref(EVP_CIPHER *cipher) {
+    return cipher && retain_context(cipher->owner);
+}
+
+void EVP_CIPHER_free(EVP_CIPHER *cipher) {
+    if (cipher) OSSL_LIB_CTX_free(cipher->owner);
+}
+
+int EVP_MAC_up_ref(EVP_MAC *mac) {
+    return mac && retain_context(mac->owner);
+}
+
+void EVP_MAC_free(EVP_MAC *mac) {
+    if (mac) OSSL_LIB_CTX_free(mac->owner);
+}
+
+int EVP_KDF_up_ref(EVP_KDF *kdf) {
+    return kdf && retain_context(kdf->owner);
+}
+
+void EVP_KDF_free(EVP_KDF *kdf) {
+    if (kdf) OSSL_LIB_CTX_free(kdf->owner);
 }
 
 int EVP_MD_is_a(const EVP_MD *md, const char *name) {

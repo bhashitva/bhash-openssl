@@ -178,6 +178,8 @@ $evpImports = @('HMAC','EVP_sha256','EVP_aes_128_ecb','EVP_aes_128_gcm','EVP_CIP
     'EVP_DigestInit_ex','EVP_DigestInit_ex2','EVP_DigestUpdate','EVP_DigestFinal_ex','EVP_DigestFinal',
     'OSSL_PARAM_construct_uint','EVP_Digest','i2d_PrivateKey','i2d_PUBKEY','d2i_AutoPrivateKey','d2i_PUBKEY',
     'RAND_bytes','RAND_priv_bytes','ERR_peek_error','ERR_get_error','ERR_error_string',
+    'EVP_CIPHER_fetch','EVP_CIPHER_free','EVP_CIPHER_up_ref','EVP_CIPHER_is_a','EVP_CIPHER_get0_name',
+    'EVP_CIPHER_CTX_get0_cipher','EVP_KDF_up_ref','EVP_MAC_up_ref',
     'EVP_KDF_fetch','EVP_KDF_is_a','EVP_KDF_get0_name','EVP_KDF_free','EVP_KDF_CTX_new','EVP_KDF_CTX_free',
     'EVP_KDF_CTX_kdf','EVP_KDF_CTX_dup','EVP_KDF_CTX_reset','EVP_KDF_CTX_get_params','EVP_KDF_CTX_set_params',
     'EVP_KDF_CTX_get_kdf_size','EVP_KDF_derive','OSSL_PARAM_construct_uint64',
