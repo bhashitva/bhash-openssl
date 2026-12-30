@@ -514,6 +514,7 @@ try {
         Assert-Condition ((Get-FileHash "native-$alg.digest").Hash -eq (Get-FileHash "ref-$alg.digest").Hash) "dgst $alg binary mismatch."
         "Windows dgst $alg passed OpenSSL streaming, format and HMAC comparisons"
     }
+    Invoke-Checked python @((Join-Path $PSScriptRoot 'verify_cli_mac.py'),$pki,$OpenSsl)
     foreach ($alg in 'RSA','EC') {
         Invoke-Checked $pki @('dgst','-sha256','-sign',"native-$alg.pem",'-out',"native-$alg.sig",'digest-large')
         Invoke-Checked $OpenSsl @('dgst','-sha256','-verify',"pub-$alg.pem",'-signature',"native-$alg.sig",'digest-large')
