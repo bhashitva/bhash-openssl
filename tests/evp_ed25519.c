@@ -48,11 +48,11 @@ static void check_message_api(OSSL_LIB_CTX *libctx, const char *peer, EVP_PKEY *
     EVP_PKEY_CTX_free(verify);
 }
 
-static void check_errors(EVP_PKEY *private_key, EVP_PKEY *public_key) {
+static void check_errors(OSSL_LIB_CTX *libctx, EVP_PKEY *private_key, EVP_PKEY *public_key) {
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
     CHECK(ctx && EVP_DigestSignInit(ctx, NULL, EVP_sha512(), NULL, private_key) <= 0);
     ERR_clear_error();
-    CHECK(EVP_DigestSignInit_ex(ctx, NULL, NULL, NULL, NULL, private_key, NULL) == 1);
+    CHECK(EVP_DigestSignInit_ex(ctx, NULL, NULL, libctx, NULL, private_key, NULL) == 1);
     CHECK(EVP_DigestSignUpdate(ctx, "x", 1) <= 0);
     ERR_clear_error();
     CHECK(EVP_DigestVerifyInit(ctx, NULL, NULL, NULL, public_key) == 1);
@@ -66,6 +66,8 @@ static void check_errors(EVP_PKEY *private_key, EVP_PKEY *public_key) {
     ERR_clear_error();
     unsigned char identity[32] = {1};
     CHECK(!EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, identity, sizeof(identity)));
+    ERR_clear_error();
+    CHECK(!EVP_PKEY_new_raw_public_key_ex(libctx, "Ed25519", NULL, identity, sizeof(identity)));
     ERR_clear_error();
     ctx = EVP_MD_CTX_new();
     CHECK(ctx && EVP_DigestSignInit(ctx, NULL, NULL, NULL, private_key) == 1);
@@ -113,8 +115,8 @@ int main(int argc, char **argv) {
         private_key = generate_key(libctx, peer);
     } else {
         CHECK(!strcmp(argv[1], "verify"));
-        check_imports(peer, &private_key, &public_key);
-        check_errors(private_key, public_key);
+        check_imports(libctx, peer, &private_key, &public_key);
+        check_errors(libctx, private_key, public_key);
     }
     check_message_api(libctx, peer, private_key, public_key);
     check_messages(peer, private_key, public_key);
