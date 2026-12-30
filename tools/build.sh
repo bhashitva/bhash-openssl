@@ -3,18 +3,14 @@ set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 
-if [[ $(uname -sm) != "Linux x86_64" ]]; then
-    echo "This build requires Linux x86-64." >&2
-    exit 1
-fi
+source tools/linux_target.sh
 : "${BHASH_COMPILER_JAR:?Set BHASH_COMPILER_JAR to the Bhash 0.34.0 compiler JAR}"
 mkdir -p build
 sources=$(paste -sd, src/library_sources.txt)
 java -Dfile.encoding=UTF-8 --class-path "$BHASH_COMPILER_JAR" tools/EmitStatic.java \
     "$sources" src/exports.txt build/bhashopenssl.ll
-clang-18 --target=x86_64-unknown-linux-gnu -O2 -fPIC -mllvm -disable-loop-idiom-all \
-    -c build/bhashopenssl.ll -o build/bhashopenssl-core.o
-clang-18 --target=x86_64-unknown-linux-gnu -c tools/linux_syscall.S -o build/linux-syscall.o
+compile_linux_core build/bhashopenssl.ll build/bhashopenssl-core.o
+clang-18 --target="$linux_target" -c tools/linux_syscall.S -o build/linux-syscall.o
 ld -r build/bhashopenssl-core.o build/linux-syscall.o -o build/bhashopenssl.o
 objcopy --localize-symbol=bhash_linux_syscall build/bhashopenssl.o
 

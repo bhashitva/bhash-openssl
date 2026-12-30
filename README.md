@@ -3,16 +3,18 @@
 ## Precompiled downloads
 
 Choose the standalone CLI or the static library ZIP for your operating
-system. Both target x86-64. See [all releases](https://github.com/bhashitva/bhash-openssl/releases)
+system and architecture. See [all releases](https://github.com/bhashitva/bhash-openssl/releases)
 for earlier builds.
 
 | Platform | CLI | Library with headers |
 | --- | --- | --- |
 | Linux x86-64 | [bhash-openssl-linux-x86_64](https://github.com/bhashitva/bhash-openssl/releases/latest/download/bhash-openssl-linux-x86_64) | [Linux ZIP](https://github.com/bhashitva/bhash-openssl/releases/latest/download/bhash-openssl-lib-linux-x86_64.zip) |
+| Linux ARM64 | `bhash-openssl-linux-arm64` | `bhash-openssl-lib-linux-arm64.zip` |
 | Windows x86-64 | [bhash-openssl-windows-x86_64.exe](https://github.com/bhashitva/bhash-openssl/releases/latest/download/bhash-openssl-windows-x86_64.exe) | [Windows ZIP](https://github.com/bhashitva/bhash-openssl/releases/latest/download/bhash-openssl-lib-windows-x86_64.zip) |
 
-On Linux, run `chmod +x bhash-openssl-linux-x86_64` and then
-`./bhash-openssl-linux-x86_64 -help`. On Windows, run
+The ARM64 downloads will be included in the next binary release. On Linux,
+make the downloaded CLI executable with `chmod +x` and run it with `-help`.
+On Windows, run
 `.\bhash-openssl-windows-x86_64.exe -help` in PowerShell.
 
 Each ZIP includes both static libraries, the native and English headers,
@@ -32,7 +34,7 @@ both platforms and publishes the files with the Hindi PDFs. The
 हर [GitHub रिलीज़](https://github.com/bhashitva/bhash-openssl/releases) के साथ
 उसके टैग से बने दोनों PDF मिलते हैं।
 
-The Linux and Windows x86-64 static libraries provide memory and TCP socket BIOs, a generic
+The Linux x86-64, Linux ARM64 and Windows x86-64 static libraries provide memory and TCP socket BIOs, a generic
 PEM reader, and TLS 1.2, TLS 1.3 and DTLS 1.2 client and server handshakes with encrypted reads and
 writes. These features are implemented in Bhash. The C ABI is declared in
 [bhashopenssl.h](include/bhashopenssl.h).
@@ -55,7 +57,7 @@ path and link the separate compatibility archive. It includes the Bhash core
 and uses the host C runtime. Use one provider of the OpenSSL symbols per
 executable.
 
-- Linux x86-64 uses `build/libbhashopenssl_compat.a`.
+- Linux x86-64 and ARM64 use `build/libbhashopenssl_compat.a`.
 - Windows x86-64 uses `build/windows/bhashopenssl-compat.lib` and the
   same Windows system libraries as the native archive.
 
@@ -2958,7 +2960,7 @@ the client workflow. Use an external responder to issue responses.
 
 ## Certificate authority CLI
 
-Build the Linux x86-64 `bhash-openssl` executable with the same toolchain as
+Build the Linux x86-64 or ARM64 `bhash-openssl` executable with the same toolchain as
 the archive. The CLI uses the Bhash implementations of RSA, SHA-256, DER, and
 PEM. OpenSSL is used by the interoperability tests.
 
@@ -3167,7 +3169,7 @@ OPENSSL_CLI=/absolute/path/to/openssl bash tools/verify_pki.sh
 
 ## Encrypting files
 
-The Linux and Windows x86-64 CLIs support AES-256-GCM authenticated encryption
+The Linux x86-64, Linux ARM64 and Windows x86-64 CLIs support AES-256-GCM authenticated encryption
 and salted AES-256-CBC. Without `-pass`, the CLI prompts for a passphrase without
 echo and asks for confirmation when encrypting.
 
@@ -3393,8 +3395,8 @@ $env:OPENSSL_CLI = 'C:\path\to\openssl.exe'
 
 ## Build and verify
 
-On Linux x86-64, install a JDK 17 or newer, LLVM Clang 18, GNU binutils, and a C
-compiler. Use the [Bhash 0.34.0 compiler JAR](https://github.com/bhashitva/bhash/releases/download/bhash-0.34.0/bhash-compiler-0.34.0.jar).
+On Linux x86-64 or ARM64, install a native JDK 17 or newer, LLVM Clang 18,
+GNU binutils, Linux UAPI headers and a C compiler. Use the [Bhash 0.34.0 compiler JAR](https://github.com/bhashitva/bhash/releases/download/bhash-0.34.0/bhash-compiler-0.34.0.jar).
 
 ```sh
 export BHASH_COMPILER_JAR=/absolute/path/to/bhash-compiler.jar
@@ -3402,21 +3404,24 @@ bash tools/build.sh
 ```
 
 The archive is written to `build/libbhashopenssl.a`. It can be linked from a
-freestanding Linux x86-64 executable or an ordinary C program. Use
+freestanding Linux executable or an ordinary C program. Use
 `include/bhashopenssl.h` for the public interface.
 
 The build calls the Bhash compiler's frontend and scalar LLVM emitter. Its
 build-only Java adapter publishes the declared scalar exports and lowers the
-scalar primitives to LLVM loads, stores, and calls to a small Linux x86-64
-syscall bridge. Bhash manages allocation through anonymous memory mappings
+scalar primitives to LLVM loads, stores, and calls to a native Linux syscall
+bridge. On ARM64 the adapter translates the existing call numbers, file flags
+and status fields to the AArch64 ABI. The kernel event buffer uses the native
+16-byte epoll layout. Bhash manages allocation through anonymous memory mappings
 and implements overlap-safe copying. The library uses direct Linux syscalls
 for the realtime clock and secure random bytes. The build combines the
 Bhash code and syscall bridge into one archive member with no undefined
 symbols. [Linux syscall ABI](https://man7.org/linux/man-pages/man2/syscall.2.html)
 
 To run the differential tests, configure and build a separate OpenSSL 3.5
-source tree using `./Configure linux-x86_64 no-shared no-tests` and
-`make build_libs`. Then run:
+source tree using `./Configure no-shared no-tests` and `make build_sw` on the
+same architecture. GitHub CI runs the Linux tests on native x86-64 and ARM64
+runners. Then run:
 
 ```sh
 export OPENSSL_REFERENCE=/absolute/path/to/configured/openssl-3.5-source

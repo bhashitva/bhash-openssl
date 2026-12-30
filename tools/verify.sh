@@ -3,13 +3,13 @@ set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 : "${OPENSSL_REFERENCE:?Set OPENSSL_REFERENCE to a configured OpenSSL 3.5 tree with libcrypto.a}"
+source tools/linux_target.sh
 bash tools/build.sh
 # Only the reference test needs access to the QUIC CRYPTO stream buffers.
 cat src/exports.txt tests/quic_tls_exports.txt > build/quic_tls_exports.txt
 java -Dfile.encoding=UTF-8 --class-path "$BHASH_COMPILER_JAR" tools/EmitStatic.java \
     "$(paste -sd, src/library_sources.txt),tests/quic_tls_adapter.bhash" build/quic_tls_exports.txt build/quic_tls.ll
-clang-18 --target=x86_64-unknown-linux-gnu -O2 -fPIC -mllvm -disable-loop-idiom-all \
-    -c build/quic_tls.ll -o build/quic_tls.o
+compile_linux_core build/quic_tls.ll build/quic_tls.o
 cc -std=c17 -Wall -Wextra -Werror -I"$OPENSSL_REFERENCE/include" -Iinclude tests/quic_tls_reference.c \
     build/quic_tls.o build/linux-syscall.o "$OPENSSL_REFERENCE/libssl.a" "$OPENSSL_REFERENCE/libcrypto.a" \
     -pthread -ldl -o build/quic-tls-reference
@@ -52,7 +52,7 @@ cc -std=c17 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -fno-pie \
     -Wl,-Map,build/smoke.map -o build/smoke
 timeout 15s build/smoke
 readelf -h build/bhashopenssl.o > build/elf-header.txt
-grep -E 'Machine:.*X86-64' build/elf-header.txt
+grep -E "Machine:.*$elf_machine" build/elf-header.txt
 nm --undefined-only --format=posix -A build/libbhashopenssl.a > build/archive-imports.txt
 nm --undefined-only --format=posix build/smoke > build/smoke-imports.txt
 if [[ -s build/archive-imports.txt || -s build/smoke-imports.txt ]]; then
