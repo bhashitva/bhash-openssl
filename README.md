@@ -70,7 +70,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates, public keys and PKCS#8 private keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384, SHA-512, SHA-3 and SHAKE digests, RSA-2048, RSA-3072 and RSA-4096 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
+| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384, SHA-512, SHA-3 and SHAKE digests, RSA-2048, RSA-3072 and RSA-4096 key generation and signatures, P-256, P-384 and P-521 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -253,7 +253,7 @@ maximum security strength. [OpenSSL SHAKE](https://docs.openssl.org/3.5/man7/EVP
 
 Include `<openssl/pem.h>`. Use `PEM_write_bio_PUBKEY` and `PEM_read_bio_PUBKEY`
 for SubjectPublicKeyInfo in a `PUBLIC KEY` block. The supported keys are RSA-2048, RSA-3072, RSA-4096,
-P-256, P-384, Ed25519 and X25519. The corresponding `FILE *` functions are
+P-256, P-384, P-521, Ed25519 and X25519. The corresponding `FILE *` functions are
 `PEM_write_PUBKEY` and `PEM_read_PUBKEY`.
 
 The `_ex` variants of all four public key functions and the corresponding
@@ -316,14 +316,17 @@ instance is `Ed25519` with an empty context.
 ### EC key generation, ECDSA and ECDH
 
 Include `<openssl/ec.h>` and `<openssl/evp.h>`. Use `EVP_EC_gen("prime256v1")`
-or `EVP_EC_gen("secp384r1")`. The names `P-256` and `P-384` also work.
+or `EVP_EC_gen("secp384r1")` or `EVP_EC_gen("secp521r1")`. The names `P-256`,
+`P-384` and `P-521` also work.
 With an EC key generation context, select the group with `EVP_PKEY_CTX_set_group_name`,
 the `group` parameter or `EVP_PKEY_CTX_set_ec_paramgen_curve_nid` before generating.
 
 Use `EVP_DigestSign` and `EVP_DigestVerify` or their streaming forms with SHA-256,
 SHA-384 or SHA-512. Use `EVP_PKEY_sign` and `EVP_PKEY_verify` for precomputed hashes.
 ECDSA signatures are DER encoded. Allocate `EVP_PKEY_get_size(key)` bytes and use
-the actual length returned by signing.
+the actual length returned by signing. For P-521, `EVP_PKEY_get_bits` returns
+521 and `EVP_PKEY_get_size` returns 139. The uncompressed point occupies 133 bytes.
+For precomputed hashes longer than 521 bits, ECDSA uses the leftmost 521 bits.
 
 Import a public point with `EVP_PKEY_fromdata` using `group` and `pub` or exchange
 DER keys using `i2d_PUBKEY` and `d2i_PUBKEY`. The supported points are uncompressed.
@@ -332,7 +335,9 @@ Private keys use SEC1 DER or unencrypted PKCS#8 on input and SEC1 DER on output.
 For ECDH, create a context from the private key, call `EVP_PKEY_derive_init` and
 set the peer with `EVP_PKEY_derive_set_peer`. Both keys must use the same curve.
 Call `EVP_PKEY_derive` with a null buffer to query the size, then with a buffer
-of that size. The raw shared secret is 32 bytes for P-256 or 48 for P-384.
+of that size. The raw shared secret is 32 bytes for P-256, 48 for P-384 or 66
+for P-521, including leading zero bytes. P-521 support applies to the English EVP
+key operations and key formats.
 
 ### RSA key generation and signatures
 

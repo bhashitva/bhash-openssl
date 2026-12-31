@@ -730,8 +730,10 @@ EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
         type = rsa_size ? 1 : 0;
     }
     if (!type) {
-        compat_error(BAD_KEY);
-        return NULL;
+        // The TLS key classifier only recognizes P-256 and P-384.
+        EVP_PKEY *ec = compat_ec_private(der, length);
+        if (!ec) compat_error(BAD_KEY);
+        return ec;
     }
     if (type >= 4) return compat_mldsa_key(types[type], (const unsigned char *)bhash_compat_mldsa_seed((uintptr_t)der, length));
     if (type == 2) return compat_ec_private(der, length);

@@ -117,7 +117,7 @@ int EVP_PKEY_is_a(const EVP_PKEY *key, const char *name) {
 
 int EVP_PKEY_get_bits(const EVP_PKEY *key) {
     if (!key) return 0;
-    if (key->type == EVP_PKEY_EC) return (int)(8 * key->ec_size);
+    if (key->type == EVP_PKEY_EC) return key->ec_size == 66 ? 521 : (int)(8 * key->ec_size);
     if (key->type == EVP_PKEY_X25519) return 253;
     if (key->type == EVP_PKEY_ED25519) return 256;
     return key->type == EVP_PKEY_RSA ? key->rsa_size * 8 : 0;
@@ -126,7 +126,7 @@ int EVP_PKEY_get_bits(const EVP_PKEY *key) {
 int EVP_PKEY_get_size(const EVP_PKEY *key) {
     const struct variant *v = key ? by_id(key->type) : NULL;
     if (!v) return 0;
-    if (v->family == EC_KEY) return (int)(2 * key->ec_size + 8);
+    if (v->family == EC_KEY) return key->ec_size == 66 ? 139 : (int)(2 * key->ec_size + 8);
     if (v->family == RSA_KEY) return key->rsa_size;
     return (int)v->output_size;
 }
@@ -429,6 +429,7 @@ int EVP_PKEY_CTX_set_group_name(EVP_PKEY_CTX *ctx, const char *name) {
 int EVP_PKEY_CTX_set_ec_paramgen_curve_nid(EVP_PKEY_CTX *ctx, int nid) {
     if (nid == NID_X9_62_prime256v1) return EVP_PKEY_CTX_set_group_name(ctx, "prime256v1");
     if (nid == NID_secp384r1) return EVP_PKEY_CTX_set_group_name(ctx, "secp384r1");
+    if (nid == NID_secp521r1) return EVP_PKEY_CTX_set_group_name(ctx, "secp521r1");
     return compat_error(BAD_ARGUMENT);
 }
 
