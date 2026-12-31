@@ -64,6 +64,7 @@ static EVP_PKEY *generate(OSSL_LIB_CTX *libctx, const char *name) {
     if (!strcmp(name, "RSA")) return EVP_PKEY_Q_keygen(libctx, NULL, "RSA", (size_t)2048);
     if (!strcmp(name, "P256")) return EVP_PKEY_Q_keygen(libctx, NULL, "EC", "prime256v1");
     if (!strcmp(name, "P384")) return EVP_PKEY_Q_keygen(libctx, NULL, "EC", "secp384r1");
+    if (!strcmp(name, "P521")) return EVP_PKEY_Q_keygen(libctx, NULL, "EC", "P-521");
     return EVP_PKEY_Q_keygen(libctx, NULL, name);
 }
 
@@ -275,9 +276,9 @@ int main(int argc, char **argv) {
     const char *peer = argv[2];
     int generate_files = !strcmp(argv[1], "generate");
     CHECK(generate_files || !strcmp(argv[1], "verify"));
-    const char *names[] = {"RSA", "P256", "P384", "ED25519", "X25519"};
+    const char *names[] = {"RSA", "P256", "P384", "P521", "ED25519", "X25519"};
     const EVP_CIPHER *ciphers[] = {EVP_aes_256_cbc(), EVP_aes_128_cbc(), EVP_aes_192_cbc(),
-                                   EVP_aes_256_cbc(), EVP_aes_128_cbc()};
+                                   EVP_aes_256_cbc(), EVP_aes_256_cbc(), EVP_aes_128_cbc()};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (generate_files) write_files(peer, names[i], ciphers[i]);
         else read_files(peer, names[i]);

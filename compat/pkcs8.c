@@ -13,13 +13,6 @@ static const unsigned char aes[] = {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 1};
 static const unsigned char rsa_algorithm[] = {
     0x30, 0x0d, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1, 5, 0
 };
-static const unsigned char p256_algorithm[] = {
-    0x30, 0x13, 6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 8, 0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7
-};
-static const unsigned char p384_algorithm[] = {
-    0x30, 0x10, 6, 7, 0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1, 6, 5, 0x2b, 0x81, 4, 0, 0x22
-};
-
 struct der {
     const unsigned char *data;
     size_t size;
@@ -210,8 +203,11 @@ static unsigned char *encode_info(const EVP_PKEY *key, unsigned char *end) {
     if (i2d_PrivateKey(key, &p) != size || p != end) return NULL;
     p = wrap(end - size, end, OCTETS);
     if (key->type == EVP_PKEY_RSA) p = prepend(p, rsa_algorithm, sizeof(rsa_algorithm));
-    else if (key->ec_size == 32) p = prepend(p, p256_algorithm, sizeof(p256_algorithm));
-    else p = prepend(p, p384_algorithm, sizeof(p384_algorithm));
+    else {
+        unsigned char algorithm[24];
+        size_t length = compat_ec_algorithm(algorithm, key->ec_size);
+        p = prepend(p, algorithm, length);
+    }
     static const unsigned char version[] = {INTEGER, 1, 0};
     return wrap(prepend(p, version, sizeof(version)), end, SEQUENCE);
 }
