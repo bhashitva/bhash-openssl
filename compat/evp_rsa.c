@@ -2,11 +2,11 @@
 #include <openssl/crypto.h>
 #include <openssl/rsa.h>
 
-enum { RSA_DER_CAPACITY = 2048, RSA_BYTES = 256 };
+enum { RSA_DER_CAPACITY = 4096, RSA_MAX_BYTES = 512 };
 
-EVP_PKEY *compat_rsa_generate(void) {
+EVP_PKEY *compat_rsa_generate(int bits) {
     unsigned char der[RSA_DER_CAPACITY];
-    int64_t length = bhash_compat_rsa_generate((uintptr_t)der, sizeof(der));
+    int64_t length = bhash_compat_rsa_generate_sized((uintptr_t)der, sizeof(der), bits / 8);
     EVP_PKEY *key = length > 0 ? compat_key(der, (size_t)length) : NULL;
     compat_clear(der, sizeof(der));
     if (!key) compat_error(BAD_KEY);
@@ -31,15 +31,17 @@ static EVP_PKEY *read_key(EVP_PKEY **out, const unsigned char **data, long lengt
     EVP_PKEY *key = compat_25519_decode(*data, size, public_key);
     if (public_key && !key) key = compat_ec_spki(*data, size);
     if (public_key && !key) {
-        key = calloc(1, sizeof(*key) + RSA_BYTES);
+        key = calloc(1, sizeof(*key) + RSA_MAX_BYTES);
         if (!key) {
             compat_error(NO_MEMORY);
             return NULL;
         }
         atomic_init(&key->refs, 1);
         key->type = EVP_PKEY_RSA;
-        key->length = RSA_BYTES;
-        if (!bhash_compat_rsa_read_public((uintptr_t)key->data, (uintptr_t)*data, size)) {
+        key->rsa_size = (int)bhash_compat_rsa_read_public_sized((uintptr_t)key->data, (uintptr_t)*data,
+                                                              size, RSA_MAX_BYTES);
+        key->length = (size_t)key->rsa_size;
+        if (!key->rsa_size) {
             EVP_PKEY_free(key);
             key = NULL;
         }
@@ -82,8 +84,8 @@ static int write_key(const EVP_PKEY *key, unsigned char **out, int public_key) {
     if (key->type == EVP_PKEY_ED25519 || key->type == EVP_PKEY_X25519)
         length = compat_25519_encode(key, der, public_key);
     else if (key->type == EVP_PKEY_EC) length = compat_ec_encode(key, der, public_key);
-    else length = (int)bhash_compat_rsa_encode((uintptr_t)der, sizeof(der), (uintptr_t)key->data,
-                                               key->der_length, public_key);
+    else length = (int)bhash_compat_rsa_encode_sized((uintptr_t)der, sizeof(der), (uintptr_t)key->data,
+                                                     key->der_length, public_key, key->rsa_size);
     if (length > 0 && out) {
         if (*out) {
             memcpy(*out, der, (size_t)length);
@@ -110,9 +112,10 @@ int compat_rsa_signature(const EVP_PKEY *key, const struct rsa_options *options,
     if (size <= 0 || length != (size_t)size || !digest) return compat_error(BAD_DIGEST);
     int salt = options->saltlen;
     if (salt == RSA_PSS_SALTLEN_DIGEST || (sign && salt == RSA_PSS_SALTLEN_AUTO_DIGEST_MAX)) salt = size;
-    if (salt == RSA_PSS_SALTLEN_MAX || (sign && salt == RSA_PSS_SALTLEN_AUTO)) salt = RSA_BYTES - size - 2;
-    if (options->padding == RSA_PKCS1_PSS_PADDING && salt > RSA_BYTES - size - 2)
+    if (salt == RSA_PSS_SALTLEN_MAX || (sign && salt == RSA_PSS_SALTLEN_AUTO)) salt = key->rsa_size - size - 2;
+    if (options->padding == RSA_PKCS1_PSS_PADDING && salt > key->rsa_size - size - 2)
         return compat_error(BAD_ARGUMENT);
-    return (int)bhash_compat_rsa_signature((uintptr_t)key->data, key->der_length, (uintptr_t)signature,
-                                          (uintptr_t)digest, size, mgf_size, options->padding, salt, sign);
+    return (int)bhash_compat_rsa_signature_sized((uintptr_t)key->data, key->der_length, (uintptr_t)signature,
+                                                (uintptr_t)digest, size, mgf_size, options->padding, salt,
+                                                sign, key->rsa_size);
 }

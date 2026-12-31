@@ -19,7 +19,7 @@ static const struct variant variants[] = {
     {"X25519", EVP_PKEY_X25519, 0, 32, 32, 32, 0, 32, X25519_KEY, 0},
     {"ED25519", EVP_PKEY_ED25519, 0, 32, 32, 64, 0, 32, ED25519_KEY, 0},
     {"EC", EVP_PKEY_EC, 0, 0, 0, 0, 0, 0, EC_KEY, 0},
-    {"RSA", EVP_PKEY_RSA, 0, 256, 0, 256, 0, 0, RSA_KEY, 0},
+    {"RSA", EVP_PKEY_RSA, 0, 0, 0, 0, 0, 0, RSA_KEY, 0},
     {"ML-KEM-512", EVP_PKEY_ML_KEM_512, 2, 800, 1632, 768, 64, 768, ML_KEM, 0},
     {"ML-KEM-768", EVP_PKEY_ML_KEM_768, 3, 1184, 2400, 1088, 64, 1152, ML_KEM, 0},
     {"ML-KEM-1024", EVP_PKEY_ML_KEM_1024, 4, 1568, 3168, 1568, 64, 1536, ML_KEM, 0},
@@ -49,6 +49,7 @@ struct evp_pkey_ctx_st {
     EVP_PKEY *key;
     enum operation operation;
     struct rsa_options rsa;
+    int rsa_bits;
     size_t ec_size;
     EVP_PKEY *peer;
     unsigned char seed[96];
@@ -119,13 +120,14 @@ int EVP_PKEY_get_bits(const EVP_PKEY *key) {
     if (key->type == EVP_PKEY_EC) return (int)(8 * key->ec_size);
     if (key->type == EVP_PKEY_X25519) return 253;
     if (key->type == EVP_PKEY_ED25519) return 256;
-    return key->type == EVP_PKEY_RSA ? 2048 : 0;
+    return key->type == EVP_PKEY_RSA ? key->rsa_size * 8 : 0;
 }
 
 int EVP_PKEY_get_size(const EVP_PKEY *key) {
     const struct variant *v = key ? by_id(key->type) : NULL;
     if (!v) return 0;
     if (v->family == EC_KEY) return (int)(2 * key->ec_size + 8);
+    if (v->family == RSA_KEY) return key->rsa_size;
     return (int)v->output_size;
 }
 
@@ -230,6 +232,7 @@ static int init(EVP_PKEY_CTX *ctx, enum operation op) {
     EVP_SIGNATURE_free(ctx->signature);
     ctx->signature = NULL;
     ctx->ec_size = 0;
+    ctx->rsa_bits = 2048;
     ctx->operation = op;
     assign_digest(&ctx->rsa.digest, NULL);
     assign_digest(&ctx->rsa.mgf, NULL);
@@ -281,10 +284,16 @@ static int rsa_digest(const EVP_MD *md) {
     return type == NID_sha256 || type == NID_sha384 || type == NID_sha512;
 }
 
-int EVP_PKEY_CTX_set_rsa_keygen_bits(EVP_PKEY_CTX *ctx, int bits) {
-    if (!ctx || ctx->variant->family != RSA_KEY || ctx->operation != KEYGEN || bits != 2048)
+static int set_rsa_bits(EVP_PKEY_CTX *ctx, size_t bits) {
+    if (!ctx || ctx->variant->family != RSA_KEY || ctx->operation != KEYGEN ||
+        (bits != 2048 && bits != 3072 && bits != 4096))
         return compat_error(BAD_ARGUMENT);
+    ctx->rsa_bits = (int)bits;
     return 1;
+}
+
+int EVP_PKEY_CTX_set_rsa_keygen_bits(EVP_PKEY_CTX *ctx, int bits) {
+    return set_rsa_bits(ctx, (size_t)bits);
 }
 
 int EVP_PKEY_CTX_set_signature_md(EVP_PKEY_CTX *ctx, const EVP_MD *md) {
@@ -312,9 +321,13 @@ int EVP_PKEY_CTX_get_rsa_padding(EVP_PKEY_CTX *ctx, int *padding) {
     return 1;
 }
 
+static int rsa_salt_limit(const EVP_PKEY_CTX *ctx, const EVP_MD *digest) {
+    return ctx->key->rsa_size - (digest ? EVP_MD_get_size(digest) : 32) - 2;
+}
+
 int EVP_PKEY_CTX_set_rsa_pss_saltlen(EVP_PKEY_CTX *ctx, int saltlen) {
     if (!rsa_operation(ctx) || ctx->rsa.padding != RSA_PKCS1_PSS_PADDING ||
-        saltlen < RSA_PSS_SALTLEN_AUTO_DIGEST_MAX || saltlen > 222) return compat_error(BAD_ARGUMENT);
+        saltlen < RSA_PSS_SALTLEN_AUTO_DIGEST_MAX || saltlen > rsa_salt_limit(ctx, ctx->rsa.digest)) return compat_error(BAD_ARGUMENT);
     ctx->rsa.saltlen = saltlen;
     return 1;
 }
@@ -347,7 +360,7 @@ static int rsa_keygen_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM *p) {
     size_t bits = 0;
     if (p->data_size != sizeof(unsigned int) && p->data_size != sizeof(bits)) return compat_error(BAD_ARGUMENT);
     memcpy(&bits, p->data, p->data_size);
-    return EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bits == 2048 ? 2048 : 0);
+    return set_rsa_bits(ctx, bits);
 }
 
 static int rsa_signature_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
@@ -387,11 +400,11 @@ static int rsa_signature_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]) {
                 else {
                     char *end;
                     long value = strtol(name, &end, 10);
-                    if (end == name || *end || value < 0 || value > 222) return compat_error(BAD_ARGUMENT);
+                    if (end == name || *end || value < 0 || value > rsa_salt_limit(ctx, next.digest)) return compat_error(BAD_ARGUMENT);
                     number = (int)value;
                 }
             }
-            if (number < RSA_PSS_SALTLEN_AUTO_DIGEST_MAX || number > 222) return compat_error(BAD_ARGUMENT);
+            if (number < RSA_PSS_SALTLEN_AUTO_DIGEST_MAX || number > rsa_salt_limit(ctx, next.digest)) return compat_error(BAD_ARGUMENT);
             next.saltlen = number;
             pss_setting = 1;
         } else return compat_error(BAD_ARGUMENT);
@@ -738,7 +751,7 @@ int EVP_PKEY_generate(EVP_PKEY_CTX *ctx, EVP_PKEY **key) {
     } else if (ctx->variant->family == EC_KEY) {
         if (!ctx->ec_size) return compat_error(BAD_ARGUMENT);
         next = compat_ec_generate(ctx->ec_size);
-    } else if (ctx->variant->family == RSA_KEY) next = compat_rsa_generate();
+    } else if (ctx->variant->family == RSA_KEY) next = compat_rsa_generate(ctx->rsa_bits);
     else next = generate(ctx->variant, ctx->seeded ? ctx->seed : NULL);
     if (!next) return 0;
     EVP_PKEY_free(*key);
@@ -758,7 +771,7 @@ EVP_PKEY *EVP_PKEY_Q_keygen(OSSL_LIB_CTX *libctx, const char *propq, const char 
             va_start(args, type);
             size_t bits = va_arg(args, size_t);
             va_end(args);
-            ok = EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bits == 2048 ? 2048 : 0);
+            ok = set_rsa_bits(ctx, bits);
         }
         if (ctx->variant->family == EC_KEY) {
             va_list args;
@@ -1026,14 +1039,15 @@ int EVP_PKEY_sign(EVP_PKEY_CTX *ctx, unsigned char *sig, size_t *siglen, const u
         if (*siglen < maximum) return compat_error(BAD_ARGUMENT);
         return compat_ec_sign(ctx->key, sig, siglen, msg, msglen);
     }
+    size_t maximum = (size_t)EVP_PKEY_get_size(ctx->key);
     if (sig) {
-        if (*siglen < v->output_size) return compat_error(BAD_ARGUMENT);
+        if (*siglen < maximum) return compat_error(BAD_ARGUMENT);
         if (v->family == RSA_KEY) {
             if (!compat_rsa_signature(ctx->key, &ctx->rsa, 1, sig, msg, msglen)) return compat_error(BAD_KEY);
         } else if (!signature_operation(ctx, ctx->key->data, msg, msglen, sig))
             return compat_error(BAD_KEY);
     }
-    *siglen = v->output_size;
+    *siglen = maximum;
     return 1;
 }
 
@@ -1045,7 +1059,7 @@ int EVP_PKEY_verify(EVP_PKEY_CTX *ctx, const unsigned char *sig, size_t siglen,
     }
     const struct variant *v = ctx->variant;
     if (v->family == EC_KEY) return compat_ec_verify(ctx->key, sig, siglen, msg, msglen);
-    if (siglen != v->output_size) return 0;
+    if (siglen != (size_t)EVP_PKEY_get_size(ctx->key)) return 0;
     if (v->family == RSA_KEY)
         return compat_rsa_signature(ctx->key, &ctx->rsa, 0, (unsigned char *)sig, msg, msglen);
     return signature_operation(ctx, public_key(v, ctx->key), msg, msglen, sig);

@@ -724,6 +724,11 @@ EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
     static const int types[] = {0, EVP_PKEY_RSA, EVP_PKEY_EC, EVP_PKEY_ED25519, EVP_PKEY_ML_DSA_65,
                                 EVP_PKEY_ML_DSA_44, EVP_PKEY_ML_DSA_87};
     int type = (int)bhash_compat_key_type((uintptr_t)der, length);
+    int rsa_size = 0;
+    if (type == 0 || type == 1) {
+        rsa_size = (int)bhash_compat_rsa_private_size((uintptr_t)der, length);
+        type = rsa_size ? 1 : 0;
+    }
     if (!type) {
         compat_error(BAD_KEY);
         return NULL;
@@ -738,6 +743,7 @@ EVP_PKEY *compat_key(const unsigned char *der, size_t length) {
     }
     atomic_init(&key->refs, 1);
     key->type = types[type];
+    key->rsa_size = rsa_size;
     key->length = length;
     key->der = key->data;
     key->der_length = length;
