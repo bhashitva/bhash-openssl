@@ -21,11 +21,14 @@ int64_t bhash_compat_ec_point(uintptr_t point, int64_t width);
 int64_t bhash_compat_ec_sign(uintptr_t out, uintptr_t key, uintptr_t digest, int64_t width);
 int64_t bhash_compat_ec_verify(uintptr_t sig, int64_t length, uintptr_t point, uintptr_t digest, int64_t width);
 int64_t bhash_compat_ec_derive(uintptr_t out, uintptr_t key, uintptr_t point, int64_t width);
-int64_t bhash_compat_rsa_generate(uintptr_t out, int64_t capacity);
-int64_t bhash_compat_rsa_read_public(uintptr_t modulus, uintptr_t der, int64_t length);
-int64_t bhash_compat_rsa_encode(uintptr_t out, int64_t capacity, uintptr_t key, int64_t length, int64_t public_key);
-int64_t bhash_compat_rsa_signature(uintptr_t key, int64_t keylen, uintptr_t signature, uintptr_t digest,
-                                  int64_t size, int64_t mgf_size, int64_t padding, int64_t saltlen, int64_t sign);
+int64_t bhash_compat_rsa_generate_sized(uintptr_t out, int64_t capacity, int64_t width);
+int64_t bhash_compat_rsa_private_size(uintptr_t der, int64_t length);
+int64_t bhash_compat_rsa_read_public_sized(uintptr_t modulus, uintptr_t der, int64_t length, int64_t capacity);
+int64_t bhash_compat_rsa_encode_sized(uintptr_t out, int64_t capacity, uintptr_t key, int64_t length,
+                                     int64_t public_key, int64_t width);
+int64_t bhash_compat_rsa_signature_sized(uintptr_t key, int64_t keylen, uintptr_t signature, uintptr_t digest,
+                                        int64_t size, int64_t mgf_size, int64_t padding, int64_t saltlen,
+                                        int64_t sign, int64_t width);
 int64_t bhash_compat_random(uintptr_t dest, int64_t length);
 int64_t bhash_compat_file(uintptr_t path, uintptr_t dest, int64_t capacity);
 uintptr_t bhash_compat_bio_data(bhash_bio bio);
@@ -310,6 +313,7 @@ struct evp_pkey_st {
     OSSL_LIB_CTX *owner;
     int type;
     size_t ec_size;
+    int rsa_size;
     size_t length;
     unsigned char *der;
     size_t der_length;
@@ -334,7 +338,7 @@ int compat_ec_sign(const EVP_PKEY *key, unsigned char *sig, size_t *siglen, cons
 int compat_ec_verify(const EVP_PKEY *key, const unsigned char *sig, size_t siglen, const unsigned char *digest, size_t length);
 size_t compat_ec_group(const char *name);
 int compat_ec_derive(const EVP_PKEY *key, const EVP_PKEY *peer, unsigned char *secret, size_t *length);
-EVP_PKEY *compat_rsa_generate(void);
+EVP_PKEY *compat_rsa_generate(int bits);
 int compat_digest_operation(const EVP_PKEY_CTX *ctx, int sign);
 int compat_rsa_signature(const EVP_PKEY *key, const struct rsa_options *options, int sign,
                          unsigned char *signature, const unsigned char *digest, size_t length);

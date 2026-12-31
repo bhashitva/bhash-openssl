@@ -70,7 +70,7 @@ TLS 1.3 connection and shows object ownership, retry handling and shutdown.
 | `ssl.h` | TLS 1.2 and 1.3 client and server, TLS 1.2 and 1.3 mutual authentication, certificate chains, CA files and directories, DNS verification, SNI, ALPN, record I/O and close_notify |
 | `bio.h` | Memory buffers, borrowed views and connected TCP sockets |
 | `x509.h`, `pem.h` | DER certificates, PEM certificates, public keys and PKCS#8 private keys, subject and issuer common names, fingerprints and TLS identity checks |
-| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384, SHA-512, SHA-3 and SHAKE digests, RSA-2048 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
+| `evp.h`, `rsa.h`, `ec.h`, `params.h`, `core_names.h` | SHA-256, SHA-384, SHA-512, SHA-3 and SHAKE digests, RSA-2048, RSA-3072 and RSA-4096 key generation and signatures, P-256 and P-384 key generation, ECDSA and ECDH, Ed25519 key generation and signatures, X25519 key generation and agreement, standalone ML-KEM, ML-DSA and SLH-DSA |
 | `err.h` | Per-thread errors with Bhash reason codes and text |
 
 Configure each context before creating connections. Set the expected DNS name
@@ -252,7 +252,7 @@ maximum security strength. [OpenSSL SHAKE](https://docs.openssl.org/3.5/man7/EVP
 ### PEM public keys and encrypted PKCS#8
 
 Include `<openssl/pem.h>`. Use `PEM_write_bio_PUBKEY` and `PEM_read_bio_PUBKEY`
-for SubjectPublicKeyInfo in a `PUBLIC KEY` block. The supported keys are RSA-2048,
+for SubjectPublicKeyInfo in a `PUBLIC KEY` block. The supported keys are RSA-2048, RSA-3072, RSA-4096,
 P-256, P-384, Ed25519 and X25519. The corresponding `FILE *` functions are
 `PEM_write_PUBKEY` and `PEM_read_PUBKEY`.
 
@@ -336,10 +336,13 @@ of that size. The raw shared secret is 32 bytes for P-256 or 48 for P-384.
 
 ### RSA key generation and signatures
 
-Include `<openssl/evp.h>` and `<openssl/rsa.h>`. Generate an RSA-2048 key with
-`EVP_RSA_gen(2048)` or use `EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL)`,
-`EVP_PKEY_keygen_init`, `EVP_PKEY_CTX_set_rsa_keygen_bits` and `EVP_PKEY_generate`.
-The supported profile uses public exponent 65537. Release the key with `EVP_PKEY_free`.
+Include `<openssl/evp.h>` and `<openssl/rsa.h>`. The English EVP API supports
+2048, 3072 and 4096 bits with public exponent 65537. For example, use
+`EVP_RSA_gen(3072)` or `EVP_PKEY_Q_keygen(libctx, NULL, "RSA", (size_t)4096)`.
+With `EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL)`, call `EVP_PKEY_keygen_init`,
+set the size with `EVP_PKEY_CTX_set_rsa_keygen_bits` or `OSSL_PKEY_PARAM_RSA_BITS`,
+then call `EVP_PKEY_generate`. The default is 2048 bits. Release the key with
+`EVP_PKEY_free`. The CLI and TLS private-key profiles continue to use RSA-2048.
 
 Use `EVP_DigestSignInit` and `EVP_DigestVerifyInit` with SHA-256, SHA-384 or SHA-512.
 The default padding is PKCS#1 v1.5. For PSS, set `RSA_PKCS1_PSS_PADDING` on the
@@ -351,7 +354,9 @@ and automatic salt detection when verifying.
 Use `EVP_DigestSign` and `EVP_DigestVerify` for a single buffer or the corresponding
 `Update` and `Final` calls for streaming. For a precomputed digest, use `EVP_PKEY_sign`
 or `EVP_PKEY_verify` after initialization and `EVP_PKEY_CTX_set_signature_md`.
-A signature occupies 256 bytes. Verification succeeds only when the return value is 1.
+Use `EVP_PKEY_get_size` to allocate 256, 384 or 512 signature bytes for the three
+respective key sizes. The maximum PSS salt length is the signature size minus the
+digest size and two bytes. Verification succeeds only when the return value is 1.
 
 The RSA DER helpers `i2d_PrivateKey` and `d2i_AutoPrivateKey` handle PKCS#1 private
 keys. The decoder also accepts unencrypted PKCS#8. Include `<openssl/x509.h>` for

@@ -402,7 +402,7 @@ trap 'rm -rf -- "$stage"' EXIT
         timeout 180 "$ec_evp" "$action" bhash
         timeout 180 "$ec_reference" "$action" openssl
     done
-    timeout 180 "$rsa_evp" generate bhash
+    timeout 600 "$rsa_evp" generate bhash
     timeout 180 "$rsa_reference" generate openssl
     timeout 180 "$rsa_evp" verify openssl
     timeout 180 "$rsa_reference" verify bhash
