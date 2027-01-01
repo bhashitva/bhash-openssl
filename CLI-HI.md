@@ -119,7 +119,10 @@ bhash-openssl rand -out secret.bin 1K
 
 ```text
 bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem
+bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out rsa3072.pem
+bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -outform DER -out rsa4096.der
 bhash-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.pem
+bhash-openssl genpkey -algorithm EC -pkeyopt group:secp521r1 -out p521.pem
 bhash-openssl genpkey -algorithm ED25519 -out ed.pem
 bhash-openssl genpkey -algorithm ML-KEM-768 -out kem.pem
 bhash-openssl genpkey -algorithm ML-DSA-65 -outform DER -out signing.der
@@ -127,9 +130,17 @@ bhash-openssl genpkey -algorithm SLH-DSA-SHAKE-128f -out slh.pem
 bhash-openssl genrsa -out ca.key 2048
 ```
 
-RSA में 2048 बिट और सार्वजनिक घातांक 65537 हैं। EC के लिए `P-256`, `prime256v1` और `secp256r1` एक ही वक्र के नाम हैं। Ed25519 को अतिरिक्त विकल्प नहीं चाहिए। `genrsa` पुराने RSA कार्यप्रवाह के लिए उपयोगी है। निजी कुंजियाँ बिना पासवर्ड के लिखी जाती हैं। `genpkey` में `-outform DER` बाइनरी फ़ाइल देता है। निजी कुंजी की फ़ाइल किसी दूसरे व्यक्ति को न भेजें।
+RSA के लिए `genpkey` का मूल आकार 2048 बिट और सार्वजनिक घातांक 65537 है। `rsa_keygen_bits` से 3072 या 4096 बिट भी चुन सकते हैं। EC के लिए `P-256`, `prime256v1` और `secp256r1` एक ही वक्र के नाम हैं। P-521 के लिए `P-521` या `secp521r1` दें। वक्र चुनने के लिए `ec_paramgen_curve` या `group` विकल्प इस्तेमाल करें। Ed25519 को अतिरिक्त विकल्प नहीं चाहिए। `genrsa` पुराने RSA कार्यप्रवाह के लिए उपयोगी है। निजी कुंजियाँ बिना पासवर्ड के लिखी जाती हैं। `genpkey` में `-outform DER` बाइनरी फ़ाइल देता है। निजी कुंजी की फ़ाइल किसी दूसरे व्यक्ति को न भेजें।
 
 ### pkey
+
+RSA-3072, RSA-4096 और P-521 की निजी कुंजियाँ PEM और DER में पढ़ और लिख सकते हैं। `pkey` सामान्य रूप से बिना पासवर्ड वाली PKCS#8 कुंजी लिखता है। RSA के लिए PKCS#1 और EC के लिए SEC1 चुनने के लिए `-traditional` दें। `-check` निजी कुंजी की जाँच करता है और `-pubout` सार्वजनिक कुंजी निकालता है।
+
+```text
+bhash-openssl pkey -inform DER -in rsa4096.der -check -traditional -out rsa4096.pem
+bhash-openssl pkey -in p521.pem -pubout -outform DER -out p521-public.der
+bhash-openssl pkey -pubin -inform DER -in p521-public.der -pubcheck -noout
+```
 
 SLH-DSA के लिए `SLH-DSA-SHA2-` या `SLH-DSA-SHAKE-` के बाद `128s`, `128f`, `192s`, `192f`, `256s` या `256f` लिखें। सभी 12 विकल्पों में निजी कुंजी बिना पासवर्ड के PKCS#8 प्रारूप में और सार्वजनिक कुंजी SubjectPublicKeyInfo प्रारूप में मिलती है। दोनों के लिए PEM और DER उपलब्ध हैं। निजी कुंजी पढ़ते समय `pkey` सार्वजनिक मूल मान की दोबारा गणना करता है और अंतर मिलने पर कुंजी अस्वीकार करता है।
 
