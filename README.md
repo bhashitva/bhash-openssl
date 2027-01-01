@@ -2618,7 +2618,12 @@ the supported options. These commands use unencrypted private keys.
 
 ```sh
 bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem
+bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out rsa3072.pem
+bhash-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -outform DER -out rsa4096.der
 bhash-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out ec.pem
+bhash-openssl genpkey -algorithm EC -pkeyopt group:secp521r1 -out p521.pem
+bhash-openssl pkey -inform DER -in rsa4096.der -check -traditional -out rsa4096.pem
+bhash-openssl pkey -in p521.pem -pubout -outform DER -out p521-public.der
 bhash-openssl genpkey -algorithm ED25519 -out ed.pem
 bhash-openssl genpkey -algorithm SLH-DSA-SHAKE-128f -out slh.pem
 bhash-openssl pkey -in slh.pem -check -noout
@@ -2636,9 +2641,11 @@ bhash-openssl pkey -in ec.pem -pubout -outform DER -out ec-public.der
 bhash-openssl pkey -pubin -inform DER -in ec-public.der -pubcheck -text_pub -noout
 ```
 
-RSA generation uses 2048 bits and exponent 65537. For EC, select the
+For RSA, `genpkey` uses exponent 65537 and defaults to 2048 bits. Set
+`rsa_keygen_bits` to 3072 or 4096 for a larger key. For EC, select the
 named curve with `ec_paramgen_curve` or `group`. The names `P-256`,
-`prime256v1` and `secp256r1` select the same curve. Ed25519 needs no
+`prime256v1` and `secp256r1` select the same curve. Use `P-521` or
+`secp521r1` for P-521. Ed25519 needs no
 parameters. Each command writes to stdout unless you give it a new
 file with `-out`. Private output files use owner-only permissions on
 Linux and protected ACLs on Windows. Existing files are preserved.
@@ -2665,8 +2672,11 @@ Use `-inform DER` or `-outform DER` for binary keys. Private output
 uses PKCS#8. The reader also accepts PKCS#1 RSA and SEC1 EC private
 keys. Use `-traditional` to write those formats. Public keys use
 SubjectPublicKeyInfo. Use `-pubin` for public input and `-pubout` to
-extract the public key from a private key. The public reader also
-supports RSA-3072 and RSA-4096 with exponent 65537.
+extract the public key from a private key. The `pkey` command converts
+RSA-2048, RSA-3072, RSA-4096, P-256 and P-521 private keys between PEM
+and DER in both PKCS#8 and traditional formats. For P-521, use an
+uncompressed public point. These larger key profiles apply to `genpkey`
+and `pkey`.
 
 `-check` validates private key consistency. `-pubcheck` checks the
 public key, including curve point validity for EC and Ed25519. Use

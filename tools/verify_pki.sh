@@ -63,6 +63,7 @@ gcm_reference=$PWD/build/evp-aead-reference
 gcm_fixture=$PWD/tests/enc_gcm.b64
 cli_groups=$PWD/tools/verify_cli_groups.py
 cli_pq=$PWD/tools/verify_cli_pq.py
+cli_wide_keys=$PWD/tools/verify_cli_wide_keys.py
 cli_ocsp=$PWD/tools/verify_cli_ocsp.py
 cli_pkcs8=$PWD/tools/verify_cli_pkcs8.py
 cli_mac=$PWD/tools/verify_cli_mac.py
@@ -118,6 +119,7 @@ trap 'rm -rf -- "$stage"' EXIT
     echo 'Linux rand passed OpenSSL Base64 and hex key interoperability, size and output protection checks'
 
     python3 "$cli_pq" "$pki" "$reference"
+    python3 "$cli_wide_keys" "$pki" "$reference"
 
     # Verify each private key with OpenSSL and compare the public DER byte for byte.
     for algorithm in RSA EC ED25519; do
